@@ -47,8 +47,8 @@ def main() -> int:
             print("Owners: two-step sign-in is now required. At your next sign-in you will be asked")
             print("to set it up with an authenticator app on your phone. Have it ready.")
             return 0
-        if settings.ENVIRONMENT == "production":
-            print("Refused: this computer is set to production. Test sign-in is only for trying the system out.")
+        if not settings.test_sign_in_allowed:
+            print(f"Refused: this computer is set to {settings.ENVIRONMENT}. Test sign-in is only for trying the system out.")
             return 1
         users = db.scalars(select(User).where(User.is_active.is_(True))).all()
         hashed = hash_password(TEST_PASSWORD)

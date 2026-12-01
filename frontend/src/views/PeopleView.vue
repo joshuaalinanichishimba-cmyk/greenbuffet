@@ -139,6 +139,7 @@ function time(iso: string | null) {
       <h1>Clocking</h1>
       <p class="lead">Clock in when you start and out when you finish.</p>
       <MyClocking />
+      <p class="muted">Forgot to clock, or worked past the rota? <RouterLink to="/hours">Ask for a correction or claim overtime</RouterLink>.</p>
     </template>
     <template v-else>
     <h1>Staff</h1>

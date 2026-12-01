@@ -1,0 +1,118 @@
+# Runs every test on each push and pull request, against a throwaway
+# PostgreSQL that lives only for the length of the run. Render deploys only
+# a commit whose checks passed (autoDeployTrigger: checksPass in render.yaml),
+# so a red result here stops a broken version reaching the restaurant.
+#
+# No real secret is used or needed. The database password, the signing key
+# and the test owner's password are made up fresh for each run and thrown
+# away with the machine. No payment provider variable is ever set; the tests
+# refuse to run if one is.
+name: Checks
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: API tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: gb_app_test
+          POSTGRES_PASSWORD: throwaway-ci-database-password
+          POSTGRES_DB: greenbuffet_test_ci
+        # The tests only accept the isolated test port.
+        ports: ["55432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U gb_app_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    defaults:
+      run:
+        working-directory: backend
+    env:
+      ENVIRONMENT: test
+      GB_TEST_MODE: "1"
+      DATABASE_URL: postgresql+psycopg://gb_app_test:throwaway-ci-database-password@127.0.0.1:55432/greenbuffet_test_ci
+      GB_BASE: http://127.0.0.1:18000/api/v1
+      APP_URL: http://127.0.0.1:18000
+      CORS_ORIGINS: http://127.0.0.1:18000
+      EMAIL_MODE: file
+      EMAIL_FILE_DIR: ${{ github.workspace }}/ci-mail
+      LOGIN_RATE_PER_MINUTE: "400"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - name: Install
+        run: pip install -r requirements.txt
+      - name: Make this run's throwaway keys
+        run: |
+          echo "JWT_SECRET=$(python -c 'import secrets; print(secrets.token_urlsafe(48))')" >> "$GITHUB_ENV"
+          echo "GB_PASSWORD=$(python -c 'import secrets; print(secrets.token_urlsafe(18))')" >> "$GITHUB_ENV"
+          mkdir -p "$EMAIL_FILE_DIR"
+      - name: Build the test database
+        run: python tests/prepare_test_db.py
+      - name: Start the API
+        run: |
+          nohup python -m uvicorn app.main:app --host 127.0.0.1 --port 18000 > "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 40); do curl -sf http://127.0.0.1:18000/api/v1/health && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/api.log"; exit 1
+      - name: Tests
+        run: python -m pytest -q -p no:cacheprovider
+      - name: Customer security probe
+        run: PYTHONPATH=. python tests/probe_customer_security.py
+      - name: API log if something failed
+        if: failure()
+        run: tail -n 200 "$RUNNER_TEMP/api.log"
+
+  frontend:
+    name: Screens type check and build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      # Built once as Vercel would build it, against a made-up API address,
+      # and checked that the page carries its security policy.
+      - name: Build
+        env:
+          VITE_API_BASE_URL: https://api.example.invalid/api/v1
+        run: |
+          npm run build
+          grep -q 'connect-src .self. https://api.example.invalid' dist/index.html
+
+  secrets:
+    name: No secrets in the repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Look for environment files and private keys
+        run: |
+          bad=$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.example$|frontend/\.env\.development$' || true)
+          if [ -n "$bad" ]; then echo "Environment files must not be committed:"; echo "$bad"; exit 1; fi
+          if git grep -nE -e '-----BEGIN [A-Z ]*PRIVATE KEY-----' -e 'postgres(ql)?://[^:@/ ]+:[^@ ]{8,}@[a-z0-9.-]+\.render\.com' -- . ':!.github/workflows/checks.yml'; then
+            echo "A private key or a hosted database address with its password is in the repository."; exit 1
+          fi

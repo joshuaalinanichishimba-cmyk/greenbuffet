@@ -22,14 +22,20 @@ from sqlalchemy import select, text, update
 from app.core.database import SessionLocal
 from app.models.access import EmailChallenge, User
 
-BASE = "http://localhost:8000/api/v1"
-OWNER = {"email": "owner@greenbuffet.zm", "password": "greenbuffet2026"}
+from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
 MAIL = Path(os.environ.get("EMAIL_FILE_DIR", "/tmp/claude-0/-home-claude/3ae775c2-97b3-536f-9598-87ad6854b09c/scratchpad/mail"))
 
 
 def api(method, path, token=None, **kwargs):
     headers = {"Authorization": f"Bearer {token}"} if token else {}
-    return requests.request(method, BASE + path, headers=headers, timeout=20, **kwargs)
+    r = requests.request(method, BASE + path, headers=headers, timeout=20, **kwargs)
+    if r.status_code == 429 and path.startswith("/auth/password"):
+        # The password routes are rate limited per address, and every test
+        # here comes from the same one. Waiting out the minute is what a
+        # person would have to do too.
+        time.sleep(61)
+        r = requests.request(method, BASE + path, headers=headers, timeout=20, **kwargs)
+    return r
 
 
 def login(email_, password):
@@ -45,6 +51,14 @@ def last_mail(to):
         if msg["To"] == to:
             return msg["Subject"], msg.get_payload(decode=True).decode()
     raise AssertionError(f"No email to {to}")
+
+
+def _mails(to):
+    """Every message to an address, newest first: (subject, body)."""
+    for path in sorted(MAIL.glob("*.eml"), reverse=True):
+        msg = email.message_from_bytes(path.read_bytes())
+        if msg["To"] == to:
+            yield msg["Subject"], msg.get_payload(decode=True).decode()
 
 
 def code_in(to):
@@ -221,6 +235,103 @@ def test_weak_passwords_are_refused(owner):
         assert r.status_code in (400, 422), weak
 
 
+def _reset_token(address):
+    body = next(b for subject, b in _mails(address) if subject == "Reset your Green Buffet password")
+    # The token sits after a "#", so the browser never sends it to a server.
+    assert "/reset-password#token=" in body and "?token=" not in body
+    return re.search(r"#token=([\w-]+)", body).group(1)
+
+
+def test_a_link_can_be_checked_before_the_password_is_typed(owner):
+    u = make_user(owner)
+    confirm_address(u)
+    asked = api("POST", "/auth/password/forgot", json={"email": u["email"]}).json()
+    # a ten minute link, and the screen is told so it can count down
+    assert asked["expires_in_seconds"] == 600 and "10 minutes" in asked["message"]
+    token = _reset_token(u["email"])
+    first = api("POST", "/auth/password/reset/check", json={"token": token}).json()
+    assert first["usable"] is True and "@" in first["email"] and u["email"] != first["email"]
+    assert 570 <= first["seconds_left"] <= 600
+    # checking is free: it does not use the link up
+    assert api("POST", "/auth/password/reset/check", json={"token": token}).json()["usable"] is True
+    assert api("POST", "/auth/password/reset/check", json={"token": "x" * 43}).json()["usable"] is False
+    assert api("POST", "/auth/password/reset", json={"token": token, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 200
+    used = api("POST", "/auth/password/reset/check", json={"token": token}).json()
+    assert used["usable"] is False and "already been used" in used["reason"]
+
+
+def test_a_newer_link_replaces_the_older_one(owner):
+    u = make_user(owner)
+    confirm_address(u)
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    old = _reset_token(u["email"])
+    age_last_code(u["email"], "reset", 120)
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    new = _reset_token(u["email"])
+    assert old != new
+    assert "newer link" in api("POST", "/auth/password/reset/check", json={"token": old}).json()["reason"]
+    assert api("POST", "/auth/password/reset", json={"token": old, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 400
+    assert api("POST", "/auth/password/reset", json={"token": new, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 200
+
+
+def test_no_link_goes_to_an_unconfirmed_address_and_the_answer_is_the_same(owner):
+    u = make_user(owner)  # address never confirmed
+    before = len(list(MAIL.glob("*.eml")))
+    a = api("POST", "/auth/password/forgot", json={"email": u["email"]}).json()
+    b = api("POST", "/auth/password/forgot", json={"email": f"nobody-{uuid.uuid4().hex[:5]}@test.zm"}).json()
+    assert a == b
+    assert not any(email.message_from_bytes(p.read_bytes())["To"] == u["email"]
+                   for p in sorted(MAIL.glob("*.eml"))[before:])
+
+
+def test_a_suspended_account_cannot_use_a_link(owner):
+    u = make_user(owner)
+    confirm_address(u)
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    token = _reset_token(u["email"])
+    assert api("POST", f"/team/{u['id']}/suspend", owner, json={"reason": "Left the business"}).status_code == 200
+    assert api("POST", "/auth/password/reset/check", json={"token": token}).json()["usable"] is False
+    assert api("POST", "/auth/password/reset", json={"token": token, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 400
+
+
+def test_a_reset_lifts_a_lockout_and_the_new_password_works(owner):
+    u = make_user(owner)
+    confirm_address(u)
+    for _ in range(6):
+        api("POST", "/auth/login", json={"email": u["email"], "password": "wrong-password-1"})
+    assert api("POST", "/auth/login", json={"email": u["email"], "password": u["password"]}).status_code != 200
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    new_pw = "Kp-" + uuid.uuid4().hex[:12]
+    assert api("POST", "/auth/password/reset", json={"token": _reset_token(u["email"]), "new_password": new_pw}).status_code == 200
+    assert login(u["email"], new_pw)["token"]
+    assert api("POST", "/auth/login", json={"email": u["email"], "password": u["password"]}).status_code == 401
+
+
+def test_a_sign_in_code_is_not_a_reset_link(owner):
+    u = make_user(owner)
+    confirm_address(u)
+    # The six-digit address code is a different purpose and too short anyway.
+    assert api("POST", "/auth/password/reset", json={"token": "1" * 20, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 400
+
+
+def test_one_owner_cannot_set_the_others_password():
+    from testenv import OWNER2
+    a = login(OWNER["email"], OWNER["password"])["token"]
+    with SessionLocal() as db:
+        other = db.scalar(select(User).where(User.email == OWNER2["email"]))
+    r = api("POST", f"/admin/users/{other.id}/reset-password", a)
+    assert r.status_code == 409 and "Forgot your password" in r.json()["detail"]
+
+
+def test_tokens_are_blanked_in_the_access_log():
+    import logging
+    from app.main import _HideSecretsInUrls
+    rec = logging.LogRecord("uvicorn.access", 20, "", 0, '%s - "%s %s HTTP/%s" %d',
+                            ("127.0.0.1", "GET", "/reset-password?token=AbC_123-xyz&next=1", "1.1", 200), None)
+    _HideSecretsInUrls().filter(rec)
+    assert "AbC_123" not in rec.getMessage() and "token=[hidden]" in rec.getMessage()
+
+
 # ---- changing an address ----------------------------------------------------------
 
 def test_email_change_needs_both_addresses(owner):
@@ -279,3 +390,29 @@ def test_it_test_email_goes_only_to_their_own_confirmed_address(owner):
     confirm_address(it)
     r = api("POST", "/it/email/test", it["token"]).json()
     assert r["ok"] and last_mail(it["email"])[0] == "Green Buffet test email"
+
+
+def test_the_server_can_explain_why_a_reset_link_did_not_arrive(owner):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    u = make_user(owner)  # never confirmed
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+
+    def why(address):
+        run = subprocess.run([sys.executable, "-m", "app.email_why", address], capture_output=True, text=True,
+                             timeout=60, cwd=Path(__file__).resolve().parents[1])
+        assert run.returncode == 0, run.stderr
+        return run.stdout
+
+    out = why(u["email"])
+    assert "never been confirmed" in out and "EMAIL_MODE" in out
+    assert "No account uses this address" in why(f"nobody-{uuid.uuid4().hex[:6]}@test.zm")
+
+    confirm_address(u)
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    out = why(u["email"])
+    assert "reset      sent" in out and "still usable" in out
+    # nothing secret is ever printed
+    assert "token" not in out.lower() and "#" not in out

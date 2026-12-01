@@ -21,9 +21,17 @@
 - Auth and access: `backend/app/core/security.py`, `backend/app/core/config.py`, auth-related API routes and `backend/tests/test_security.py`, `test_email.py`, `test_it.py`.
 - Money: order/payment/shift/accounting models, corresponding routers/services, `backend/tests/test_money_flows.py`.
 - Offline cash synchronization: offline API and frontend service-worker/offline queue code; test idempotency and ownership rules before changing it.
-- Integrations/deployment: `docker-compose.yml`/deployment files, `.env.example`, frontend production environment, email and payment integration modules. Local configuration currently does not establish a Vercel/Render/Lenco production deployment.
+- Accounting recovery: `backend/app/services/recovery.py` (`post_safely`, `retry`), `AccountingTask` in `models/ops.py`, routes under `/books/accounting-tasks` in `api/v1/expenses.py`; `tests/test_critical.py`.
+- Dual-owner approval: `backend/app/services/dual.py`, `models/approvals.py`, `api/v1/owner.py`; actions registered with `dual.register` in `expenses.py`, `admin.py`, `team.py`, `settings_api.py`, `sales.py`, `books.py`, `people.py`. Frontend: a 202 answer becomes `PendingApproval` in `services/api.ts`; `views/OwnerApprovalsView.vue`. `tests/test_dual.py`.
+- Hours: `api/v1/hours.py`, `models/hours.py`, overtime pay in `people.py` (`overtime_policy`, `overtime_pay`, `prepare_run`); `views/HoursView.vue`; `tests/test_hours.py`.
+- Bank reconciliation: `api/v1/banking.py`, `models/banking.py`; `views/BankView.vue`; `tests/test_banking.py`.
+- Lenco (off by default): `services/lenco.py`, `api/v1/lenco.py`, `models/lenco.py`, settings in `core/config.py`; `tests/test_lenco.py`. Plan: `LENCO-INTEGRATION-PLAN.md`.
+- Business analytics (read-only): `backend/app/services/analytics/` (metrics, periods, figures, sections_a/b, forecast, targets, insights, alerts, drill, export), routes in `api/v1/analytics.py`, tables in `models/analytics.py`; screen `views/BusinessAnalyticsView.vue` with `components/analytics/`; `tests/test_analytics.py`. Guide: `BUSINESS-ANALYTICS-GUIDE.md`.
+- Integrations/deployment: `docker-compose.yml`/deployment files, `.env.example`, frontend production environment, email and payment integration modules. Local configuration does not establish a Vercel/Render production deployment, and Lenco is `off` unless configured.
 
 ## Safe local verification
 
 Run pytest only with the guard variables and disposable loopback resources described in `backend/tests/safety.py`; pytest now refuses unsafe execution. Do not copy production credentials into test settings. Frontend build is `npm run build` from `frontend/`. Do not run seed/update/restore scripts against a business database during ordinary development.
+
+On the isolated stack: `tests/prepare_test_db.py` builds the synthetic database (it refuses any database not named `greenbuffet_test_*`), then `python -m pytest -q -p no:cacheprovider` from `backend/` with the test settings loaded.
 

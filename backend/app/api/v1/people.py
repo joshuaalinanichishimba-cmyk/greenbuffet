@@ -16,6 +16,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.permissions import current_user, requires
 from app.models.access import Setting, User
+from app.models.hours import OvertimeRecord
 from app.models.people import LEAVE_KINDS, Attendance, Employee, LeaveRequest, PayrollRun, Payslip
 from app.services.audit import record
 from app.services.numbering import numbered
@@ -71,11 +72,39 @@ def paye(taxable: int, bands: list) -> int:
     return round(tax)
 
 
-def calculate(basic: int, allowances: int, rates: dict, unpaid_days: int = 0) -> dict:
-    """One employee's month. Every figure the payslip shows comes from here."""
+def overtime_policy(db: Session) -> dict:
+    """The overtime rules the owners have set. Nothing is assumed: until both
+    the rate and the hours per month are set, overtime is not paid."""
+    from app.services.approvals import setting
+
+    def number(key: str) -> int:
+        try:
+            return int(setting(db, key, "") or 0)
+        except ValueError:
+            return 0
+
+    multiplier, sunday, hours = (number("overtime.multiplier_percent"), number("overtime.sunday_multiplier_percent"),
+                                 number("payroll.hours_per_month"))
+    return {"multiplier": multiplier, "sunday": sunday or multiplier, "hours": hours, "ready": bool(multiplier and hours)}
+
+
+def overtime_pay(basic_ngwee: int, minutes: int, rest_day: bool, policy: dict) -> int:
+    """Hourly rate = monthly basic / hours per month; times the overtime
+    percentage. Whole ngwee, rounded down, worked in integers throughout."""
+    if not policy["ready"] or minutes <= 0:
+        return 0
+    percent = policy["sunday"] if rest_day else policy["multiplier"]
+    return basic_ngwee * minutes * percent // (policy["hours"] * 60 * 100)
+
+
+def calculate(basic: int, allowances: int, rates: dict, unpaid_days: int = 0, overtime: int = 0) -> dict:
+    """One employee's month. Every figure the payslip shows comes from here.
+
+    Approved overtime pay is added to gross pay, so PAYE and NAPSA follow
+    it; it is not reduced for unpaid leave, being pay for hours worked."""
     working_days = max(int(rates.get("working_days", 26)), 1)
     deduction = round((basic + allowances) * unpaid_days / working_days) if unpaid_days else 0
-    gross = max(basic + allowances - deduction, 0)
+    gross = max(basic + allowances - deduction, 0) + max(overtime, 0)
     napsa_base = min(gross, int(rates["napsa_ceiling_ngwee"]))
     napsa_emp = round(napsa_base * rates["napsa_percent"] / 100)
     # NHIMA is charged on basic pay only, after any unpaid leave.
@@ -187,6 +216,8 @@ class PayslipOut(BaseModel):
     nhima_employer_ngwee: int
     net_ngwee: int
     days_worked: int
+    overtime_minutes: int = 0
+    overtime_ngwee: int = 0
 
 
 class RunOut(BaseModel):
@@ -202,6 +233,7 @@ class RunOut(BaseModel):
     created_by: str | None
     approved_by: str | None
     paid_by: str | None
+    warnings: list[str] = []
     payslips: list[PayslipOut]
 
 
@@ -496,6 +528,7 @@ def _run_out(run: PayrollRun) -> RunOut:
         net_ngwee=run.net_ngwee, paye_ngwee=run.paye_ngwee, napsa_ngwee=run.napsa_ngwee,
         nhima_ngwee=run.nhima_ngwee, employer_cost_ngwee=run.employer_cost_ngwee,
         created_by=run.created_by, approved_by=run.approved_by, paid_by=run.paid_by,
+        warnings=[w for w in (run.warnings or "").split("\n") if w],
         payslips=[
             PayslipOut(**{c: getattr(p, c) for c in PayslipOut.model_fields})
             for p in sorted(run.payslips, key=lambda p: p.employee_name)
@@ -522,6 +555,9 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
         raise HTTPException(status.HTTP_409_CONFLICT, f"{body.period} is already {run.status} and cannot be recalculated.")
     if run:
         run.payslips.clear()
+        # Overtime this draft had taken goes back, to be counted again below.
+        for ot in db.scalars(select(OvertimeRecord).where(OvertimeRecord.payroll_run_id == run.id)).all():
+            ot.payroll_run_id, ot.pay_ngwee = None, 0
         db.flush()
     else:
         run = PayrollRun(period=body.period, created_by=user.name)
@@ -533,6 +569,8 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
     if not staff:
         raise HTTPException(status.HTTP_409_CONFLICT, "Add employees before running payroll.")
     totals = {"gross": 0, "net": 0, "paye": 0, "napsa": 0, "nhima": 0, "employer": 0}
+    policy = overtime_policy(db)
+    warnings: list[str] = []
     for employee in staff:
         unpaid = db.scalar(
             select(func.coalesce(func.sum(LeaveRequest.days), 0)).where(
@@ -545,7 +583,22 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
                 Attendance.employee_id == employee.id, Attendance.day >= start, Attendance.day <= end,
             )
         ) or 0
-        figures = calculate(employee.basic_ngwee, employee.allowances_ngwee, rates, unpaid)
+        # Approved overtime not yet paid, worked up to the end of this month.
+        overtime = db.scalars(select(OvertimeRecord).where(
+            OvertimeRecord.employee_id == employee.id, OvertimeRecord.status == "approved",
+            OvertimeRecord.payroll_run_id.is_(None), OvertimeRecord.day <= end)).all()
+        ot_minutes = ot_pay = 0
+        if overtime and not policy["ready"]:
+            warnings.append(f"{employee.name}: {sum(o.minutes for o in overtime)} minutes of approved overtime not paid, "
+                            "because the overtime rate or hours per month are not set in Settings. It stays approved "
+                            "and is paid in the first payroll after they are set.")
+        elif overtime:
+            for o in overtime:
+                o.pay_ngwee = overtime_pay(employee.basic_ngwee, o.minutes, o.rest_day, policy)
+                o.payroll_run_id = run.id
+                ot_minutes += o.minutes
+                ot_pay += o.pay_ngwee
+        figures = calculate(employee.basic_ngwee, employee.allowances_ngwee, rates, unpaid, ot_pay)
         db.add(Payslip(
             run_id=run.id, employee_id=employee.id, employee_name=employee.name,
             employee_number=employee.number, job_title=employee.job_title,
@@ -555,7 +608,7 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
             gross_ngwee=figures["gross"], paye_ngwee=figures["paye"],
             napsa_employee_ngwee=figures["napsa_employee"], napsa_employer_ngwee=figures["napsa_employer"],
             nhima_employee_ngwee=figures["nhima_employee"], nhima_employer_ngwee=figures["nhima_employer"],
-            net_ngwee=figures["net"], days_worked=worked,
+            net_ngwee=figures["net"], days_worked=worked, overtime_minutes=ot_minutes, overtime_ngwee=ot_pay,
         ))
         totals["gross"] += figures["gross"]
         totals["net"] += figures["net"]
@@ -567,6 +620,7 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
     run.gross_ngwee, run.net_ngwee, run.paye_ngwee = totals["gross"], totals["net"], totals["paye"]
     run.napsa_ngwee, run.nhima_ngwee, run.employer_cost_ngwee = totals["napsa"], totals["nhima"], totals["employer"]
     run.rates_used = json.dumps(rates)
+    run.warnings = "\n".join(warnings)
     record(db, user.name, "people", "Payroll prepared", f"{body.period}: {len(staff)} people, net {totals['net']} ngwee", body.period)
     db.commit()
     db.refresh(run)
@@ -584,6 +638,24 @@ def approve_run(run_id: str, db: Session = Depends(get_db), user: User = Depends
         raise HTTPException(status.HTTP_409_CONFLICT, f"That payroll is already {run.status}.")
     if run.created_by == user.name:
         raise HTTPException(status.HTTP_409_CONFLICT, "Payroll is approved by someone other than whoever prepared it.")
+    # When the owners have switched it on (Settings, payroll.dual_approval),
+    # payroll needs both of them.
+    from app.services.approvals import setting
+    if setting(db, "payroll.dual_approval", "false") == "true":
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        req = dual.ask(db, user, "approve_payroll", run.id,
+                       f"Approve payroll {run.period}: net K{run.net_ngwee / 100:,.2f}", {"run_id": run.id})
+        db.commit()
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+    _approve_run(db, run, user.name)
+    db.commit()
+    db.refresh(run)
+    return _run_out(run)
+
+
+def _approve_run(db: Session, run: PayrollRun, who: str) -> None:
     employer_napsa = sum(p.napsa_employer_ngwee for p in run.payslips)
     employer_nhima = sum(p.nhima_employer_ngwee for p in run.payslips)
     try:
@@ -595,16 +667,28 @@ def approve_run(run_id: str, db: Session = Depends(get_db), user: User = Depends
                 ("2210", 0, run.paye_ngwee, "PAYE"),
                 ("2220", 0, run.napsa_ngwee, "NAPSA, both shares"),
                 ("2230", 0, run.nhima_ngwee, "NHIMA, both shares"),
-            ], f"Payroll {run.period}", source="payroll", reference=run.period, who=user.name)
+            ], f"Payroll {run.period}", source="payroll", reference=run.period, who=who)
     except Unbalanced as problem:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"The payroll does not balance: {problem}")
     run.status = "approved"
-    run.approved_by = user.name
+    run.approved_by = who[:80]
     run.approved_at = datetime.now(timezone.utc)
-    record(db, user.name, "people", "Payroll approved", run.period, run.period)
-    db.commit()
-    db.refresh(run)
-    return _run_out(run)
+    record(db, who, "people", "Payroll approved", run.period, run.period)
+
+
+def _register_dual() -> None:
+    from app.services import dual
+
+    @dual.register("approve_payroll", "Approve payroll")
+    def _run(db: Session, payload: dict, approver: User, requester: User) -> str:
+        run = db.get(PayrollRun, payload["run_id"])
+        if not run or run.status != "draft":
+            raise HTTPException(status.HTTP_409_CONFLICT, "That payroll is no longer a draft.")
+        _approve_run(db, run, f"{requester.name}, approved by {approver.name}")
+        return f"Payroll {run.period} approved."
+
+
+_register_dual()
 
 
 @router.post("/payroll/runs/{run_id}/pay", response_model=RunOut)

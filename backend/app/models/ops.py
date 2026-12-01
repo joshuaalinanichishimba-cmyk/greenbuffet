@@ -152,3 +152,40 @@ class SecurityEvent(Base):
     status: Mapped[str] = mapped_column(String(10), default="open", nullable=False)   # open, reviewed
     note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     reviewed_by: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+
+
+# ---- accounting that could not be posted --------------------------------------
+
+class AccountingTask(Base):
+    """A journal entry that should exist and does not yet.
+
+    When a sale, refund, till count or delivery is recorded but its journal
+    entry cannot be written (a closed month, a missing account, a database
+    hiccup), the business record stands, because the money really moved,
+    and one of these is kept instead of the error being lost. It stays open
+    across restarts until someone retries it successfully or records how it
+    was put right. Each posting function refuses a reference that is already
+    in the books, so a retry can never post twice.
+    """
+
+    __tablename__ = "accounting_tasks"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    # What should have been posted: sale, cost_of_sales, refund, ...
+    kind: Mapped[str] = mapped_column(String(24), nullable=False)
+    # The business record it belongs to (an order, payment, shift ...).
+    object_id: Mapped[str] = mapped_column(String(40), nullable=False)
+    # The number people know it by, such as an order number.
+    reference: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    # The day the entry belongs to, as the business record says.
+    entry_day: Mapped[str] = mapped_column(String(10), default="", nullable=False)
+    # Anything else the posting needs again (JSON), such as "reverse".
+    detail: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    error: Mapped[str] = mapped_column(String(400), default="", nullable=False)
+    status: Mapped[str] = mapped_column(String(12), default="open", nullable=False, index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
+    last_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolved_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    resolution: Mapped[str] = mapped_column(String(300), default="", nullable=False)

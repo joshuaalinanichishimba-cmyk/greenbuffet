@@ -10,7 +10,8 @@ This is an evidence checklist, not a declaration that the system is ready. Mark 
 
 ## Data safety and recovery
 
-- [ ] Remove destructive cleanup from routine initialization through a reviewed versioned migration plan.
+- [x] Remove destructive cleanup from routine initialization. Evidence: `keep_retired` in `schema_update.py`; `test_critical.py::test_no_destructive_sql_in_the_application`, `test_retired_history_is_kept_and_only_made_optional`. (A versioned migration plan is still open, next item.)
+- [ ] Versioned migration history (Alembic baseline from an isolated copy).
 - [ ] Inventory schema and representative historical records; compare legacy and target structures.
 - [ ] Create independent encrypted backups with checksums and retention policy.
 - [ ] Restore into an isolated database and verify rows, relationships, balances, sequences and app reads.
@@ -18,8 +19,8 @@ This is an evidence checklist, not a declaration that the system is ready. Mark 
 
 ## Authentication and cybersecurity
 
-- [ ] Fail startup closed for missing/default/weak JWT signing secrets and unsafe environment combinations.
-- [ ] Prove demo/test sign-in and 2FA bypass cannot activate in staging or production.
+- [x] Fail startup closed for missing/default/weak JWT signing secrets and unsafe environment combinations. Evidence: `Settings._safe_for_environment`; five tests in `test_critical.py`. Not yet observed on a real staging host.
+- [x] Prove demo/test sign-in and 2FA bypass cannot activate in staging or production. Evidence: `settings.test_sign_in_allowed`; `test_critical.py::test_test_sign_in_never_applies_in_staging_or_production`.
 - [ ] Verify password, email verification/change, recovery, two-step, session revocation, owner rules and IT permissions against specification.
 - [ ] Review browser token storage/XSS exposure, CORS, rate limits, uploads, logs, CSP and security headers.
 - [ ] Confirm secrets use deployment secret stores and are absent from images, logs, source and client bundles.
@@ -28,9 +29,16 @@ This is an evidence checklist, not a declaration that the system is ready. Mark 
 
 - [ ] Prove server-authoritative prices, cash/split flows, refunds, duplicate prevention, journal balance, shifts, stock deduction, offline sync and report reconciliation.
 - [ ] Test concurrent sale/payment/offline retries and database uniqueness under contention.
-- [ ] Verify Lenco sandbox callbacks, signatures, replay prevention, amount/currency/order matching and settlement reconciliation before any live keys.
+- [ ] Verify Lenco sandbox callbacks, signatures, replay prevention, amount/currency/order matching and settlement reconciliation before any live keys. Partly: the rules are built and tested against a fake Lenco (`test_lenco.py`, 11 tests); nothing tested against Lenco's sandbox yet. See LENCO-INTEGRATION-PLAN.md.
 - [ ] Verify accounting, ZRA Smart Invoice, payroll and statutory calculations against the specification and current authoritative rules.
 - [ ] Complete role workflows for owner, manager, cashier, kitchen, accountant and IT; hardware-dependent items require physical-device evidence.
+
+- [x] Concurrent refunds cannot exceed what was paid; a repeated refund request refunds once. Evidence: `test_critical.py` refund tests (four simultaneous refunds).
+- [x] Accounting failures are kept and block month end instead of being ignored. Evidence: `recovery.py`; `test_critical.py` accounting task tests.
+- [x] Sensitive actions need both owners (no self-approval, no double approval, expiry, exact execution). Evidence: `dual.py`; `test_dual.py` (12 tests).
+- [x] Clocking corrections and overtime decided by someone else, original times kept, final payroll not changed. Evidence: `test_hours.py` (11 tests).
+- [x] Bank reconciliation with a second approver and locking. Evidence: `test_banking.py` (9 tests).
+- [ ] Owners set the overtime policy (rates are not assumed).
 
 ## Infrastructure and release
 

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
-import { ApiError, api, type BookAccount, type JournalEntry, type LedgerRow } from '../services/api'
+import { ApiError, PendingApproval, api, type BookAccount, type JournalEntry, type LedgerRow } from '../services/api'
 import { kwacha, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 
@@ -12,6 +12,18 @@ const tab = ref<'journal' | 'accounts'>('journal')
 const sourceFilter = ref('')
 const loading = ref(true)
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const busyId = ref('')
 
 const mayWrite = computed(() => session.canAny('journal.post', 'books.edit'))
@@ -54,7 +66,7 @@ async function load() {
     entries.value = e
     accounts.value = a
   } catch (err) {
-    error.value = err instanceof ApiError ? err.message : 'Could not load the journal.'
+    report(err, 'Could not load the journal.')
   } finally {
     loading.value = false
   }
@@ -98,7 +110,7 @@ async function saveDraft() {
     draft.open = false
     await load()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not write the entry.'
+    report(e, 'Could not write the entry.')
   } finally {
     draft.saving = false
   }
@@ -111,7 +123,7 @@ async function approve(entry: JournalEntry) {
     await api.approveJournalEntry(entry.id)
     await load()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not approve that entry.'
+    report(e, 'Could not approve that entry.')
   } finally {
     busyId.value = ''
   }
@@ -126,7 +138,7 @@ async function reverse(entry: JournalEntry) {
     await api.reverseJournalEntry(entry.id, reason.trim())
     await load()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not reverse that entry.'
+    report(e, 'Could not reverse that entry.')
   } finally {
     busyId.value = ''
   }
@@ -137,7 +149,7 @@ async function openLedger(account: BookAccount) {
   try {
     ledger.value = { account, rows: await api.ledger(account.code) }
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not open that ledger.'
+    report(e, 'Could not open that ledger.')
   }
 }
 </script>
@@ -151,6 +163,7 @@ async function openLedger(account: BookAccount) {
     </p>
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
 
     <div class="tabs">
       <button :class="{ on: tab === 'journal' }" @click="tab = 'journal'">Entries</button>
@@ -355,6 +368,12 @@ async function openLedger(account: BookAccount) {
 .lines td { border: 0; padding: 0.18rem 0.5rem 0.18rem 0; font-size: 0.9rem; }
 .lines .code { width: 3.5rem; }
 .lines small { display: block; font-size: 0.76rem; }
+/* On the narrowest phones the four columns are tight: smaller figures and
+   less space between them keep the amounts on the card. */
+@media (max-width: 360px) {
+  .lines td { padding-right: .3rem; font-size: .82rem; }
+  .lines .code { width: 2.6rem; }
+}
 .entry > footer { display: flex; justify-content: space-between; gap: 0.8rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 0.5rem; }
 .entry > footer .muted { font-size: 0.82rem; }
 .actions { display: flex; gap: 0.4rem; }

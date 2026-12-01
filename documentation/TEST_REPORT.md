@@ -1,6 +1,48 @@
 # Test report
 
-## Current isolated regression checkpoint (28 November 2026)
+## Business analytics checkpoint (1 December 2026)
+
+The isolated stack is the same as for Stage 28B below. Synthetic data only.
+
+| Check | Result |
+|---|---|
+| Full backend suite (Stage 28B plus analytics plus the Lusaka-day fix) | **225 passed, 1 warning**, 158 s |
+| Customer security probe | **26 of 26** |
+| New file | `test_analytics.py`, 18 tests: a hand-worked week (net sales K215, 3 orders, average order K95, discount K15, refund K20, K50 waiting, 1 cancelled; heatmap cell, payment methods, drill-down totals, menu and loss counts, revenue and cost against journal lines read with plain SQL); this month against plain SQL and `/books/profit-and-loss`; every section for several periods; permissions; targets that cannot be back-dated; alerts raised once; exports; forecasts; unknown cost not shown as zero; read-only sessions; period arithmetic; 20,000 orders in a year answered within 8 s per section |
+| Changed test | `test_hours.py`: the after-payroll correction now uses day 18 of last month, because on the 1st of the month "three days before the 1st" fell on a day another test had already clocked |
+| Frontend | `vue-tsc` clean, build passes; the analytics screen was opened at 1280 px and 390 px, light and dark, for 10 tabs: no console errors and no sideways scrolling. Checked by hand: opening the records behind a figure, the table view of a chart, a custom range, and saving a target |
+
+**Found by running after midnight (fixed):** journal entries, the statement's default month, purchase numbers and offline receipt numbers used the UTC date. A sale between 00:00 and 02:00 in Kitwe was booked on the previous day, and on the 1st of a month, in the previous month. Three tests in `test_critical.py` and one in `test_it.py` failed for this reason, or because the synthetic 20,000-order year at first had no payments. All pass now.
+
+**Not proven:**
+- analytics on the restaurant's real data;
+- the restaurant PC;
+- more than 20,000 orders;
+- printing;
+- scheduled summaries, which do not exist (there is no scheduler).
+
+## Stage 28B checkpoint (30 November 2026)
+
+Run in a cloud workspace on a separate isolated stack built for this stage: PostgreSQL 16 on loopback port 55432, database `greenbuffet_test_stage28b`, role `gb_app_test`, API on `127.0.0.1:18000`, `ENVIRONMENT=test`, `GB_TEST_MODE=1`, email written to files, no payment keys. The guard in `backend/tests/safety.py` checked all of this before each run. No restaurant data was used.
+
+| Check | Result |
+|---|---|
+| Regression baseline, before any change | **133 passed**; customer security probe **26 of 26** |
+| Full backend suite after critical fixes, Stage 28B and Lenco | **207 passed, 1 warning** in 148 s (`-p no:cacheprovider`) |
+| Customer security probe, same run | **26 of 26** |
+| New tests in this stage | `test_critical.py` 31 (17 functions, some run for several environments), `test_dual.py` 12, `test_hours.py` 11, `test_banking.py` 9, `test_lenco.py` 11 |
+| Frontend | `vue-tsc --noEmit` clean; `npm run build` passed |
+| Browser | Owner approvals, Hours, Bank, Settings and Payroll opened at 1280 px and 390 px, light and dark: no console errors, no sideways scrolling. One bank line matched end to end through the screen ("Record and match") |
+
+The warning is Starlette's notice that its TestClient will want `httpx2`; it comes from `test_lenco.py` importing FastAPI's TestClient and does not affect results.
+
+**What the 133 to 207 difference is:** 74 new tests in the five files above (31 + 12 + 11 + 9 + 11). Existing tests changed in two ways: the hard-coded `localhost:8000` address and shared password were replaced by `tests/testenv.py`, which reads them from the test settings; and where behaviour changed on purpose: reopening a month now needs the second owner (`test_operations.py`), and `test_it.py::test_refused_access_is_logged` uses its own fresh account so it does not depend on run order.
+
+**Not proven by this run:** anything against Lenco itself (the Lenco tests use a fake inside the test process); the restaurant's Windows PC and its real database; a staging or production host; installed-PWA behaviour on the till devices; load beyond the concurrency tests; restore of a real backup.
+
+**To reproduce:** start the isolated PostgreSQL and API with test settings, run `python tests/prepare_test_db.py` from `backend/` (it refuses any database not named `greenbuffet_test_*`), then `python -m pytest -q -p no:cacheprovider` and `PYTHONPATH=. python tests/probe_customer_security.py`.
+
+## Earlier isolated regression checkpoint (28 November 2026, Codex audit)
 
 | Check | Result |
 |---|---|
@@ -46,6 +88,16 @@ $env:PYTEST_DISABLE_PLUGIN_AUTOLOAD = '1'
 The run's single pytest warning was the cache provider's inability to write `.pytest_cache` in this environment; it did not fail tests. A later Uvicorn log also contains a Starlette deprecation warning for `HTTP_422_UNPROCESSABLE_ENTITY`; that is a separate server warning and was not established as the one pytest summary warning. Re-run with `-p no:cacheprovider` to check whether the pytest warning is eliminated; that variation has not yet been run. Never point the API or test variables at a production or ordinary development database.
 
 These 115 integration tests are the current regression baseline. The baseline does not prove browser workflows, actual installed-PWA behavior, concurrent stress, migration safety, restore readiness, hardware behavior, or production configuration.
+
+## Stage 28, 30 November 2026 (running the restaurant; development sandbox, not the guarded stack)
+
+| Suite | Result |
+|---|---|
+| `tests/test_operations.py` (see `STAGE-28-REPORT.md`) | 18 passed |
+| All earlier suites | 115 passed |
+| `tests/probe_customer_security.py` | 29 passed |
+| Browser walk-through of the new screens | 10 / 10 |
+| Screen sweep: 63 screens × phone and desktop × light and dark | 252 / 252 clean |
 
 ## Stage 27, 25 November 2026 (installable app and offline cash sales)
 

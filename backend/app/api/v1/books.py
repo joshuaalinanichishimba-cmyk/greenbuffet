@@ -172,8 +172,8 @@ def _entry_out(entry: JournalEntry) -> EntryOut:
 
 
 def _month_bounds(month: str | None) -> tuple[date, date]:
-    """'2026-11' or nothing, which means this month."""
-    today = datetime.now(timezone.utc).date()
+    """'2026-11' or nothing, which means this month (in Lusaka)."""
+    today = datetime.now(timezone(timedelta(hours=2))).date()
     if month:
         try:
             year, mon = (int(part) for part in month.split("-")[:2])
@@ -326,15 +326,56 @@ def approve_entry(entry_id: str, db: Session = Depends(get_db), user: User = Dep
             status.HTTP_409_CONFLICT,
             "An entry is approved by someone other than whoever wrote it.",
         )
-    entry.status = "posted"
-    entry.posted_at = datetime.now(timezone.utc)
-    entry.posted_by = user.name
-    entry.approved_at = entry.posted_at
-    entry.approved_by = user.name
-    record(db, user.name, "money", "Journal entry approved", f"{entry.number}: {entry.memo}", entry.number)
+    from app.services.posting import month_closed
+    if month_closed(db, entry.entry_date):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"{entry.entry_date.strftime('%B %Y')} is closed. Change the entry's date, or ask an owner to reopen the month.",
+        )
+    # A large hand-written entry (Settings, journal.dual_over_ngwee; 0 is off)
+    # needs both owners rather than one approver.
+    from app.services.approvals import setting_int
+    size = sum(line.debit_ngwee for line in entry.lines)
+    dual_over = setting_int(db, "journal.dual_over_ngwee", 0)
+    if dual_over and size > dual_over:
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        req = dual.ask(db, user, "approve_journal", entry.id,
+                       f"Approve {entry.number} (K{size / 100:,.2f}): {entry.memo}", {"entry_id": entry.id})
+        db.commit()
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+    _post_entry(db, entry, user.name)
     db.commit()
     db.refresh(entry)
     return _entry_out(entry)
+
+
+def _post_entry(db: Session, entry: JournalEntry, who: str) -> None:
+    entry.status = "posted"
+    entry.posted_at = datetime.now(timezone.utc)
+    entry.posted_by = who[:80]
+    entry.approved_at = entry.posted_at
+    entry.approved_by = who[:80]
+    record(db, who, "money", "Journal entry approved", f"{entry.number}: {entry.memo}", entry.number)
+
+
+def _register_dual() -> None:
+    from app.services import dual
+    from app.services.posting import month_closed
+
+    @dual.register("approve_journal", "Approve a large journal entry")
+    def _run(db: Session, payload: dict, approver: User, requester: User) -> str:
+        entry = db.get(JournalEntry, payload["entry_id"])
+        if not entry or entry.status != "draft":
+            raise HTTPException(status.HTTP_409_CONFLICT, "That entry is no longer a draft.")
+        if month_closed(db, entry.entry_date):
+            raise HTTPException(status.HTTP_409_CONFLICT, f"{entry.entry_date.strftime('%B %Y')} has been closed since.")
+        _post_entry(db, entry, f"{requester.name}, approved by {approver.name}")
+        return f"{entry.number} is posted."
+
+
+_register_dual()
 
 
 @router.post("/journal/{entry_id}/reverse", response_model=EntryOut)
@@ -356,10 +397,13 @@ def reverse_entry(
         (line.account.code, line.credit_ngwee, line.debit_ngwee, f"Reversal: {line.memo}".strip())
         for line in entry.lines
     ]
-    reversal = post(
-        db, mirrored, f"Reverses {entry.number}: {body.reason.strip()}",
-        source=entry.source, reference=entry.reference, who=user.name,
-    )
+    try:
+        reversal = post(
+            db, mirrored, f"Reverses {entry.number}: {body.reason.strip()}",
+            source=entry.source, reference=entry.reference, who=user.name,
+        )
+    except Unbalanced as problem:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(problem))
     reversal.reverses_id = entry.id
     # The original stays posted. Both entries count, and together they come to
     # nothing — which is what a reversal means. Dropping the original would

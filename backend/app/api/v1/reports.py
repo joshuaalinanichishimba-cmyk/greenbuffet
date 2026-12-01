@@ -346,6 +346,132 @@ def _vat_report(db: Session, days: int):
     return ["Month", "Orders", "Sales before VAT (K)", "VAT (K)", "Total (K)"], rows
 
 
+def _discounts(db: Session, days: int):
+    """Every discount given at the till: who gave it, why, who approved it.
+    Totals per person at the bottom, so a pattern is easy to see."""
+    start, end = _range(days)
+    orders = db.scalars(
+        select(Order).where(Order.created_at >= start, Order.created_at <= end, Order.discount_ngwee > 0,
+                            Order.status.in_(("paid", "refunded", "part_refunded")))
+        .order_by(Order.created_at)
+    ).all()
+    rows, by_person = [], {}
+    for o in orders:
+        rows.append([o.created_at.astimezone(LUSAKA).strftime("%Y-%m-%d %H:%M"), o.number, o.created_by or "",
+                     o.discount_reason or "", o.discount_approved_by or "", money(o.subtotal_ngwee),
+                     money(o.discount_ngwee)])
+        person = by_person.setdefault(o.created_by or "", [0, 0])
+        person[0] += 1
+        person[1] += o.discount_ngwee
+    for name, (count, total) in sorted(by_person.items(), key=lambda kv: -kv[1][1]):
+        rows.append([f"Total for {name}", f"{count} order(s)", "", "", "", "", money(total)])
+    rows.append(["Total", f"{len(orders)} order(s)", "", "", "", money(sum(o.subtotal_ngwee for o in orders)),
+                 money(sum(o.discount_ngwee for o in orders))])
+    return ["When", "Order", "Given by", "Reason", "Approved by", "Before discount (K)", "Discount (K)"], rows
+
+
+def _spending(db: Session, days: int):
+    from app.models.operations import Expense
+
+    start, end = _range(days)
+    names = {a.code: a.name for a in db.scalars(select(Account)).all()}
+    items = db.scalars(select(Expense).where(Expense.spent_on >= start.astimezone(LUSAKA).date(),
+                                             Expense.spent_on <= end.astimezone(LUSAKA).date())
+                       .order_by(Expense.spent_on)).all()
+    rows = [[e.spent_on.isoformat(), e.number, names.get(e.account_code, e.account_code), e.payee, e.description,
+             names.get(e.paid_from, e.paid_from), e.status, e.recorded_by, e.decided_by or "", money(e.amount_ngwee)]
+            for e in items]
+    by: dict[str, int] = {}
+    for e in items:
+        if e.status == "posted":
+            by[names.get(e.account_code, e.account_code)] = by.get(names.get(e.account_code, e.account_code), 0) + e.amount_ngwee
+    for name, total in sorted(by.items(), key=lambda kv: -kv[1]):
+        rows.append([f"Total: {name}", "", "", "", "", "", "", "", "", money(total)])
+    rows.append(["Total in the books", "", "", "", "", "", "", "", "", money(sum(by.values()))])
+    return ["Date", "Number", "Spent on", "Paid to", "What", "Paid from", "Status", "Recorded by", "Approved by",
+            "Amount (K)"], rows
+
+
+def _temperatures(db: Session, days: int):
+    """The temperature log an inspector asks for."""
+    from app.models.operations import Equipment, TemperatureReading
+
+    start, end = _range(days)
+    names = {e.id: e.name for e in db.scalars(select(Equipment)).all()}
+    readings = db.scalars(select(TemperatureReading).where(TemperatureReading.at >= start, TemperatureReading.at <= end)
+                          .order_by(TemperatureReading.at)).all()
+    return ["When", "Equipment", "Reading (C)", "In range", "What was done", "Recorded by"], [
+        [r.at.astimezone(LUSAKA).strftime("%Y-%m-%d %H:%M"), names.get(r.equipment_id, ""), f"{r.tenths / 10:.1f}",
+         "Yes" if r.in_range else "NO", r.action, r.recorded_by] for r in readings]
+
+
+def _checklists(db: Session, days: int):
+    import json as _json
+
+    from app.models.operations import ChecklistRun, ChecklistTemplate
+
+    start, end = _range(days)
+    names = {t.id: t.name for t in db.scalars(select(ChecklistTemplate)).all()}
+    runs = db.scalars(select(ChecklistRun).where(ChecklistRun.day >= start.astimezone(LUSAKA).date(),
+                                                 ChecklistRun.day <= end.astimezone(LUSAKA).date())
+                      .order_by(ChecklistRun.day, ChecklistRun.created_at)).all()
+    rows = []
+    for r in runs:
+        results = _json.loads(r.results)
+        missed = "; ".join(f"{x['item']} ({x['note']})" for x in results if not x["done"])
+        rows.append([r.day.isoformat(), names.get(r.template_id, ""), r.done_by,
+                     f"{sum(1 for x in results if x['done'])}/{len(results)}", missed, r.note])
+    return ["Day", "Checklist", "Done by", "Ticked", "Not done, and why", "Note"], rows
+
+
+def _unposted(db: Session, days: int):
+    """Business records whose journal entries are missing, open or put right,
+    for reconciling the books against sales and payments."""
+    from app.models.ops import AccountingTask
+    from app.services.recovery import KINDS
+
+    start, _ = _range(days)
+    tasks = db.scalars(select(AccountingTask).where(
+        (AccountingTask.status == "open") | (AccountingTask.created_at >= start)).order_by(AccountingTask.created_at)).all()
+    return ["Noticed", "What", "Reference", "Belongs to day", "Status", "Attempts", "Why", "Put right"], [
+        [t.created_at.astimezone(LUSAKA).strftime("%Y-%m-%d %H:%M"), KINDS.get(t.kind, t.kind), t.reference,
+         t.entry_day, "OPEN" if t.status == "open" else "Resolved", t.attempts, t.error, t.resolution] for t in tasks]
+
+
+def _overtime(db: Session, days: int):
+    """Overtime claimed, approved, turned down and paid, with the cost."""
+    from app.models.hours import OvertimeRecord
+    from app.models.people import Employee, PayrollRun
+
+    start, _ = _range(days)
+    names = {e.id: e.name for e in db.scalars(select(Employee)).all()}
+    runs = {r.id: r.period for r in db.scalars(select(PayrollRun)).all()}
+    rows_ = db.scalars(select(OvertimeRecord).where(OvertimeRecord.day >= start.astimezone(LUSAKA).date())
+                       .order_by(OvertimeRecord.day)).all()
+    rows = [[o.day.isoformat(), names.get(o.employee_id, ""), o.scheduled_minutes, o.worked_minutes, o.minutes,
+             "Sunday" if o.rest_day else "", o.status, o.decided_by or "", runs.get(o.payroll_run_id, ""),
+             money(o.pay_ngwee)] for o in rows_]
+    rows.append(["Total", "", "", "", sum(o.minutes for o in rows_ if o.status == "approved"), "", "approved", "",
+                 "", money(sum(o.pay_ngwee for o in rows_))])
+    return ["Day", "Who", "On the rota (min)", "Worked (min)", "Overtime (min)", "Rest day", "Status",
+            "Decided by", "Paid in", "Paid (K)"], rows
+
+
+def _bank(db: Session, days: int):
+    """Bank reconciliations: each one prepared, its figures, and who approved it."""
+    from app.models.banking import BankAccount, Reconciliation
+
+    start, _ = _range(days)
+    names = {a.id: a.name for a in db.scalars(select(BankAccount)).all()}
+    recs = db.scalars(select(Reconciliation).where(Reconciliation.created_at >= start)
+                      .order_by(Reconciliation.statement_date)).all()
+    return ["Account", "Statement date", "Statement balance (K)", "Books balance (K)", "On statement, not in books (K)",
+            "In books, not on statement (K)", "Difference (K)", "Status", "Prepared by", "Approved by", "Note"], [
+        [names.get(r.bank_account_id, ""), r.statement_date.isoformat(), money(r.statement_balance_ngwee),
+         money(r.ledger_balance_ngwee), money(r.unmatched_statement_ngwee), money(r.unmatched_ledger_ngwee),
+         money(r.difference_ngwee), r.status, r.prepared_by, r.approved_by or "", r.note] for r in recs]
+
+
 REPORTS = {
     "sales-by-day": ("Sales by day", _sales_by_day, "reports.view"),
     "item-sales": ("What sells", _item_sales, "reports.view"),
@@ -357,6 +483,13 @@ REPORTS = {
     "payroll": ("Payroll", _payroll_report, "payroll.view"),
     "trial-balance": ("Trial balance", _trial_balance, "books.view"),
     "vat": ("VAT collected", _vat_report, "books.view"),
+    "discounts": ("Discounts given", _discounts, "reports.view"),
+    "spending": ("Spending", _spending, "expenses.approve"),
+    "temperatures": ("Temperature log", _temperatures, "safety.record"),
+    "checklists": ("Checklists done", _checklists, "safety.record"),
+    "unposted": ("Not yet in the books", _unposted, "books.view"),
+    "overtime": ("Overtime", _overtime, "attendance.manage"),
+    "bank": ("Bank reconciliations", _bank, "bank.reconcile"),
 }
 
 

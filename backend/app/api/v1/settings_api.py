@@ -45,8 +45,9 @@ def _is_dish_photo(doc: Document) -> bool:
     return doc.attached_to == "product" and doc.kind == "photo"
 LUSAKA = timezone(timedelta(hours=2))
 
-# backend/uploads, next to the code and inside what the backup script copies.
-UPLOADS = Path(__file__).resolve().parents[3] / "uploads"
+# backend/uploads, next to the code and inside what the backup script copies,
+# unless UPLOADS_DIR names a mounted disk (the cloud set-up).
+UPLOADS = Path(config.UPLOADS_DIR) if config.UPLOADS_DIR.strip() else Path(__file__).resolve().parents[3] / "uploads"
 BACKUPS = Path(__file__).resolve().parents[3].parent / "backups"
 
 MAX_BYTES = 8 * 1024 * 1024
@@ -96,6 +97,39 @@ BUSINESS_KEYS = {
     "hours.thu": "08:30-19:30",
     "hours.fri": "08:30-19:30",
     "hours.sat": "08:30-19:30",
+    # Spending (stage 28): above this, someone else approves it.
+    "expenses.approval_over_ngwee": "100000",
+    # Food safety (stage 28): fridge and freezer readings due every so many hours.
+    "safety.reading_every_hours": "4",
+    # Dual-owner approval (stage 28B). 0 means off. Changing any of the
+    # limits below is itself a request both owners approve.
+    "refunds.dual_over_ngwee": "0",
+    "journal.dual_over_ngwee": "0",
+    "payroll.dual_approval": "false",
+    # Overtime policy (stage 28B). Deliberately empty: the owners set these
+    # after checking the Employment Code Act 2019 and any contracts with a
+    # labour adviser. Until both rate and hours are set, overtime is recorded
+    # and approved but not paid.
+    "overtime.multiplier_percent": "",
+    "overtime.sunday_multiplier_percent": "",
+    "payroll.hours_per_month": "",
+    "overtime.minimum_minutes": "15",
+}
+
+# Settings that control money and pay. Changing any of them needs both
+# owners (services/dual.py); the change is saved as a request instead.
+CONTROL_KEYS = {
+    "till.variance_limit_ngwee", "till.discount_limit_percent", "expenses.approval_over_ngwee",
+    "refunds.dual_over_ngwee", "journal.dual_over_ngwee", "payroll.dual_approval",
+    "overtime.multiplier_percent", "overtime.sunday_multiplier_percent", "payroll.hours_per_month",
+    "tax.vat_registered", "vat_rate",
+}
+
+# Numbers that may be left empty (not decided yet), with their range.
+OPTIONAL_NUMBERS = {
+    "overtime.multiplier_percent": (100, 400),
+    "overtime.sunday_multiplier_percent": (100, 400),
+    "payroll.hours_per_month": (100, 300),
 }
 
 # Numbers that must stay numbers, with the range that makes sense for each.
@@ -107,6 +141,11 @@ WHOLE_NUMBERS = {
     "till.discount_limit_percent": (0, 100),
     "presence.away_minutes": (1, 120),
     "lock.after_minutes": (0, 240),
+    "expenses.approval_over_ngwee": (0, 100_000_000),
+    "safety.reading_every_hours": (1, 24),
+    "refunds.dual_over_ngwee": (0, 100_000_000),
+    "journal.dual_over_ngwee": (0, 1_000_000_000),
+    "overtime.minimum_minutes": (0, 240),
 }
 
 
@@ -188,8 +227,36 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
         if flag in body.values and body.values[flag] not in ("true", "false"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{flag} must be true or false.")
 
+    for key, (low, high) in OPTIONAL_NUMBERS.items():
+        if key in body.values and body.values[key].strip():
+            try:
+                number = int(body.values[key].strip())
+            except ValueError:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{key} must be a whole number, or empty.")
+            if not low <= number <= high:
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{key} must be between {low} and {high}.")
+    if "payroll.dual_approval" in body.values and body.values["payroll.dual_approval"] not in ("true", "false"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "payroll.dual_approval must be true or false.")
+
+    current = business_settings(db)
+    controls = {k: v.strip() for k, v in body.values.items() if k in CONTROL_KEYS and current.get(k) != v.strip()}
+    if controls:
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        what = ", ".join(f"{k} {current.get(k) or '(empty)'} to {v or '(empty)'}" for k, v in sorted(controls.items()))
+        req = dual.ask(db, user, "change_settings", ",".join(sorted(controls)), f"Change {what}",
+                       {"values": {k: v.strip() for k, v in body.values.items()}})
+        db.commit()
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+    after = _apply_settings(db, body.values, user.name)
+    db.commit()
+    return SettingsOut(values=after)
+
+
+def _apply_settings(db: Session, values: dict[str, str], who: str) -> dict[str, str]:
     before = business_settings(db)
-    for key, value in body.values.items():
+    for key, value in values.items():
         row = db.get(Setting, key)
         if row:
             row.value = value.strip()
@@ -205,11 +272,23 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
         for group in db.scalars(select(OptionGroup).where(OptionGroup.free_count > 0)).all():
             group.extra_ngwee = int(after["menu.topping_charge_ngwee"])
     if changed:
-        record(db, user.name, "settings", "Settings changed", ", ".join(changed),
+        record(db, who, "settings", "Settings changed", ", ".join(changed),
                before=json.dumps({k: v[0] for k, v in changed.items()}),
                after=json.dumps({k: v[1] for k, v in changed.items()}))
-    db.commit()
-    return SettingsOut(values=after)
+    return after
+
+
+def _register_dual() -> None:
+    from app.services import dual
+
+    @dual.register("change_settings", "Change money or pay settings")
+    def _run(db: Session, payload: dict, approver: User, requester: User) -> str:
+        values = {k: v for k, v in payload["values"].items() if k in BUSINESS_KEYS}
+        after = _apply_settings(db, values, f"{requester.name}, approved by {approver.name}")
+        return "Saved: " + ", ".join(f"{k} = {after[k] or '(empty)'}" for k in sorted(values) if k in CONTROL_KEYS)
+
+
+_register_dual()
 
 
 # ---------------------------------------------------------------------------
@@ -260,7 +339,8 @@ async def upload(
     note: str = Form(""),
     is_primary: bool = Form(False),
     db: Session = Depends(get_db),
-    user: User = Depends(requires("settings.edit", "menu.edit", "hr.manage", "purchases.manage")),
+    user: User = Depends(requires("settings.edit", "menu.edit", "hr.manage", "purchases.manage",
+                                  "expenses.record", "safety.manage", "bank.reconcile")),
 ):
     if kind not in KINDS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Kind must be one of: {', '.join(KINDS)}")

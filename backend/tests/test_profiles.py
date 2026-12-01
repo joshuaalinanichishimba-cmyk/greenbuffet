@@ -20,8 +20,7 @@ from app.core.database import SessionLocal
 from app.models.access import AuditLog, Setting, User, UserSession
 from app.services import twostep
 
-BASE = "http://localhost:8000/api/v1"
-OWNER = {"email": "owner@greenbuffet.zm", "password": "greenbuffet2026"}
+from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
 
 
 def api(method, path, token=None, **kwargs):

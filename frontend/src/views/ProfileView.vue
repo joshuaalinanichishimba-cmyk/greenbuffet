@@ -15,7 +15,7 @@ import QRCode from 'qrcode'
 import AppShell from '../components/AppShell.vue'
 import Avatar from '../components/Avatar.vue'
 import Icon from '../components/Icon.vue'
-import { ApiError, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
+import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
 import { kwacha } from '../services/money'
 import { ago, clock } from '../services/presence'
 import { session } from '../stores/session'
@@ -25,6 +25,18 @@ const router = useRouter()
 
 const profile = ref<Profile | null>(null)
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const notice = ref('')
 const busy = ref(false)
 
@@ -53,12 +65,12 @@ async function load() {
   try {
     profile.value = await api.get<Profile>(isMe.value ? '/profile/me' : `/team/${userId.value}`)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not load this profile.'
+    report(e, 'Could not load this profile.')
   }
 }
 
 function fail(e: unknown, fallback: string) {
-  error.value = e instanceof ApiError ? e.message : fallback
+  report(e, fallback)
 }
 
 // ---- the overview: my own contact details and photograph ----
@@ -357,6 +369,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 <template>
   <AppShell>
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
     <p v-if="!profile && !error" class="muted">Loading…</p>
 
     <template v-if="profile">

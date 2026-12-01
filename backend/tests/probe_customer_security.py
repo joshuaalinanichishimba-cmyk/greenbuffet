@@ -14,8 +14,11 @@ import uuid
 
 import requests
 
-BASE = os.environ.get("GB_BASE", "http://localhost:8000/api/v1")
-OWNER = (os.environ.get("GB_EMAIL", "owner@greenbuffet.zm"), os.environ.get("GB_PASSWORD", "greenbuffet2026"))
+from safety import validate_test_target  # noqa: E402
+from testenv import BASE, OWNER as _OWNER  # noqa: E402
+
+validate_test_target()
+OWNER = (_OWNER["email"], _OWNER["password"])
 
 passed, failed = 0, 0
 

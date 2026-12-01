@@ -6,18 +6,24 @@ know whether the system holds up:
     cd backend
     .\\.venv\\Scripts\\python.exe tests\\load_test.py
 
-It takes real orders and real payments, so run it on a test database or expect
-the day's figures to include them.
+It takes orders and payments, so it only runs against the isolated test stack:
+the same guard as the integration tests refuses anything else, and pytest never
+collects this file (pytest.ini only collects test_*.py).
 """
 
 import json, statistics, time, threading, uuid
 import requests
 
-B = "http://localhost:8000/api/v1"
+from safety import validate_test_target
+from testenv import BASE as B, OWNER as _OWNER
+
+validate_test_target()
+
+
 def login(email, password):
     return requests.post(f"{B}/auth/login", json={"email": email, "password": password}, timeout=20).json()["token"]
 
-owner = login("owner@greenbuffet.zm", "greenbuffet2026")
+owner = login(_OWNER["email"], _OWNER["password"])
 H = lambda t: {"Authorization": f"Bearer {t}"}
 
 products = requests.get(f"{B}/menu/products", headers=H(owner), timeout=20).json()

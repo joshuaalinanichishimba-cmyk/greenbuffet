@@ -8,7 +8,13 @@ The chart of accounts below is a small restaurant's: enough to keep real books
 without asking an owner to design one. Accounts can be added in the app; the
 ones marked system are the ones these rules post to by code.
 """
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+
+# The restaurant's own day. An entry made at 00:30 in Kitwe belongs to that
+# day, not to the previous day in UTC (which was the case until 1.28.2, and
+# put sales made between midnight and 02:00 on the wrong day, and at a month
+# end in the wrong month).
+LUSAKA = timezone(timedelta(hours=2))
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -98,6 +104,31 @@ class Unbalanced(ValueError):
     """Raised when an entry's debits and credits do not match."""
 
 
+class PeriodClosed(Unbalanced):
+    """Raised when an entry would land in a month that has been closed.
+
+    A kind of Unbalanced, so every caller that already turns a refused entry
+    into a message for the screen does the same with this one.
+    """
+
+
+# Entries the system writes by itself as things happen: a sale, a delivery,
+# a till count. Their date is when it happened, so one that arrives for a
+# closed month (an offline sale sent late, a refund of last month's order) is
+# dated today instead, with the reason in its memo. Anything a person writes
+# by hand into a closed month is refused instead: they choose another date or
+# ask an owner to reopen the month.
+AUTOMATIC_SOURCES = {"sale", "stock", "refund", "purchase", "cash", "shift", "collected", "failed",
+                     "catering", "payroll"}
+
+
+def month_closed(db: Session, day: date) -> bool:
+    from app.models.operations import AccountingPeriod
+
+    row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == day.strftime("%Y-%m")))
+    return bool(row and row.is_closed)
+
+
 def post(
     db: Session,
     lines: list[tuple[str, int, int, str]],
@@ -136,7 +167,17 @@ def post(
             f"Debits and credits must match: {debits} against {credits} ngwee."
         )
 
-    entry_date = when or datetime.now(timezone.utc).date()
+    entry_date = when or datetime.now(LUSAKA).date()
+    if month_closed(db, entry_date):
+        today = datetime.now(LUSAKA).date()
+        if source in AUTOMATIC_SOURCES and not month_closed(db, today):
+            memo = f"{memo} (dated today: {entry_date.strftime('%B %Y')} is closed)"[:200]
+            entry_date = today
+        else:
+            raise PeriodClosed(
+                f"{entry_date.strftime('%B %Y')} is closed, so nothing can be posted into it. "
+                "Use a date in an open month, or ask an owner to reopen it."
+            )
     entry = JournalEntry(
         number=_next_number(db, entry_date), entry_date=entry_date, memo=memo,
         source=source, reference=reference, status=status, created_by=who,
@@ -344,7 +385,7 @@ def post_catering_settlement(db: Session, booking, amount_ngwee: int, method: st
 def post_waste(db: Session, ingredient_name: str, value_ngwee: int, reference: str, who: str | None) -> JournalEntry | None:
     """Stock thrown away: out of stock, into the waste expense."""
     value = abs(value_ngwee)
-    if value <= 0:
+    if value <= 0 or already_posted(db, "stock", reference):
         return None
     return post(
         db,

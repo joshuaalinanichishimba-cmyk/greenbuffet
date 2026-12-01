@@ -1,4 +1,5 @@
 """User accounts, roles and permissions, and the audit log."""
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -12,6 +13,7 @@ from app.schemas.access import (
     UserCreateOut, UserOut, UserPatchIn,
 )
 from app.services.accounts import end_sessions, notify_owners
+from app.services import dual
 from app.services.audit import record
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -57,6 +59,10 @@ def create_role(body: RoleCreateIn, db: Session = Depends(get_db), user: User = 
     if bad:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unknown permission: {bad[0]}")
 
+    if set(body.permissions) & CRITICAL_PERMISSIONS:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "A new role cannot start with permissions that control the business (roles, staff, "
+                            "settings, security, approvals). Create it without them, then add them: both owners approve that.")
     role = Role(id=role_id, label=body.label.strip(), description=body.description, is_system=False)
     db.add(role)
     db.flush()
@@ -66,6 +72,21 @@ def create_role(body: RoleCreateIn, db: Session = Depends(get_db), user: User = 
     db.commit()
     db.refresh(role)
     return _role_out(role)
+
+
+# Permissions that decide who controls the business: changing who holds them,
+# or changing the owner or IT roles at all, needs both owners.
+CRITICAL_PERMISSIONS = {
+    "roles.manage", "staff.manage", "settings.edit", "security.manage", "audit.view", "periods.close",
+    "journal.approve", "payroll.approve", "expenses.approve", "bank.approve", "it.control", "it.repair",
+}
+
+
+def _role_change_is_critical(role_id: str, before: list[str], after: list[str]) -> bool:
+    if role_id in ("owner", "it"):
+        return True
+    changed = set(before) ^ set(after)
+    return bool(changed & CRITICAL_PERMISSIONS)
 
 
 @router.put("/roles/{role_id}", response_model=RoleOut)
@@ -84,23 +105,47 @@ def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db),
     if user.role_id == role_id and "roles.manage" not in codes:
         raise HTTPException(status.HTTP_409_CONFLICT, "You cannot remove role management from your own role.")
 
+    if _role_change_is_critical(role_id, role.permission_codes, codes):
+        added = sorted(set(codes) - set(role.permission_codes))
+        removed = sorted(set(role.permission_codes) - set(codes))
+        what = ", ".join(([f"add {', '.join(added)}"] if added else []) + ([f"remove {', '.join(removed)}"] if removed else []))
+        req = dual.ask(db, user, "change_role", role_id, f"{role.label}: {what or 'rename'}",
+                       {"role_id": role_id, "permissions": codes, "label": body.label or ""})
+        db.commit()
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+    _apply_role(db, role, codes, body.label or "", user.name, user.id)
+    db.commit()
+    db.refresh(role)
+    return _role_out(role)
+
+
+def _apply_role(db: Session, role: Role, codes: list[str], label: str, who: str, who_id: str | None) -> None:
     before = role.permission_codes
     role.permissions.clear()
     db.flush()
     for code in codes:
         db.add(RolePermission(role_id=role.id, permission_code=code))
-    if body.label:
-        role.label = body.label.strip()
-    record(db, user.name, "security", "Role permissions changed", role.label, role.id, before=before, after=codes)
+    if label:
+        role.label = label.strip()
+    record(db, who, "security", "Role permissions changed", role.label, role.id, before=before, after=codes)
     added = sorted(set(codes) - set(before or []))
     removed = sorted(set(before or []) - set(codes))
     if added or removed:
         notify_owners(db, "access_changed", f"{role.label} permissions changed",
                       (f"Added: {', '.join(added)}. " if added else "") + (f"Removed: {', '.join(removed)}. " if removed else "")
-                      + f"By {user.name}.", "/roles", exclude=user.id)
-    db.commit()
-    db.refresh(role)
-    return _role_out(role)
+                      + f"By {who}.", "/roles", exclude=who_id)
+
+
+@dual.register("change_role", "Change a role's permissions")
+def _change_role(db: Session, payload: dict, approver: User, requester: User) -> str:
+    role = db.get(Role, payload["role_id"])
+    if not role:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That role no longer exists.")
+    codes = [c for c in payload["permissions"] if c in ALL_PERMISSIONS]
+    if role.id == "owner" and "roles.manage" not in codes:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Owner must keep role management.")
+    _apply_role(db, role, codes, payload.get("label", ""), f"{requester.name}, approved by {approver.name}", None)
+    return f"{role.label} now has {len(codes)} permissions."
 
 
 @router.get("/users", response_model=list[UserOut])
@@ -245,6 +290,14 @@ def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Dep
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
+    # A temporary password chosen for someone else is a way into their
+    # account. Between the two owners that would let one take over the other,
+    # so an owner who has lost their password uses the emailed link, or
+    # scripts\reset-owner.ps1 on the server computer, which is recorded.
+    if target.role_id == "owner" and target.id != user.id:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "One owner cannot set a password for the other. They can use Forgot your password on "
+                            "the sign-in screen, or scripts\\reset-owner.ps1 on the server computer.")
     temporary = generate_temp_password()
     target.password_hash = hash_password(temporary)
     target.must_change_password = True

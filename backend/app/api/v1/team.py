@@ -810,18 +810,59 @@ def archive(user_id: str, body: ReasonIn, user: User = Depends(current_user), db
 
 
 @router.post("/team/{user_id}/two-step/reset")
-def reset_two_step(user_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    """For a lost phone. The person sets it up again at their next sign-in."""
+def reset_two_step(user_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    """For a lost phone. The person sets it up again at their next sign-in.
+
+    An owner's two-step sign-in is the lock on the whole business, so
+    resetting it is a request both owners approve: one owner cannot quietly
+    remove the other's protection. (The owner who lost their phone can
+    approve with a recovery code, or the server computer's reset-owner
+    script is the last resort.)"""
     t = _target(db, user_id)
+    # Owner to owner: never done by one alone (the guard below refuses it),
+    # but a lost phone is real, so one owner may ask and the other approves.
+    if t.role_id == "owner" and t.id != user.id and user.role_id == "owner":
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        req = dual.ask(db, user, "reset_owner_two_step", t.id, f"Reset {t.name}'s two-step sign-in", {"user_id": t.id})
+        db.commit()
+        return JSONResponse(status_code=202, content=dual.pending(req))
     _guard_action(db, user, t, "reset_two_step")
-    t.totp_enabled, t.totp_secret, t.recovery_codes = False, "", "[]"
-    record(db, user.name, "security", "Two-step sign-in reset", t.name, t.id)
-    notify(db, [t], "security", "Your two-step sign-in was reset", f"By {user.name}. Set it up again under Security.",
-           "/profile/security", "warn", optional=False)
-    notify_owners(db, "security_changed", f"{t.name}'s two-step sign-in reset", f"By {user.name}.",
-                  f"/team/{t.id}", exclude=user.id)
+    if t.role_id == "owner":
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        req = dual.ask(db, user, "reset_owner_two_step", t.id, f"Reset {t.name}'s two-step sign-in", {"user_id": t.id})
+        db.commit()
+        return JSONResponse(status_code=202, content=dual.pending(req))
+    _reset_two_step(db, t, user.name, user.id)
     db.commit()
     return _profile(db, user, t)
+
+
+def _reset_two_step(db: Session, t: User, who: str, who_id: str | None) -> None:
+    t.totp_enabled, t.totp_secret, t.recovery_codes = False, "", "[]"
+    record(db, who, "security", "Two-step sign-in reset", t.name, t.id)
+    notify(db, [t], "security", "Your two-step sign-in was reset", f"By {who}. Set it up again under Security.",
+           "/profile/security", "warn", optional=False)
+    notify_owners(db, "security_changed", f"{t.name}'s two-step sign-in reset", f"By {who}.",
+                  f"/team/{t.id}", exclude=who_id)
+
+
+def _register_dual() -> None:
+    from app.services import dual
+
+    @dual.register("reset_owner_two_step", "Reset an owner's two-step sign-in")
+    def _run(db: Session, payload: dict, approver: User, requester: User) -> str:
+        t = db.get(User, payload["user_id"])
+        if not t:
+            raise HTTPException(404, "That account no longer exists.")
+        _reset_two_step(db, t, f"{requester.name}, approved by {approver.name}", None)
+        return f"{t.name} sets up two-step sign-in again at their next sign-in."
+
+
+_register_dual()
 
 
 # ---- employment and pay ------------------------------------------------------------

@@ -18,8 +18,7 @@ from app.models.ops import RepairRun
 from app.models.sales import Order
 from app.services.ops import clean
 
-BASE = "http://localhost:8000/api/v1"
-OWNER = {"email": "owner@greenbuffet.zm", "password": "greenbuffet2026"}
+from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
 
 
 def api(method, path, token=None, key=False, **kwargs):
@@ -202,7 +201,10 @@ def test_error_messages_are_cleaned_of_secrets():
     assert "Sup3rSecret" not in cleaned and "hunter2" not in cleaned and "abc.def" not in cleaned
 
 
-def test_refused_access_is_logged(cashier, owner):
+def test_refused_access_is_logged(owner):
+    # A fresh account, so its first refusal is not held back by the
+    # five-minute de-duplication and is among the newest events listed.
+    cashier = make_user(owner, "cashier")
     api("GET", "/books/trial-balance", cashier["token"])
     events = api("GET", "/it/security", owner).json()
     assert any(e["kind"] == "access_refused" and e["account"] == cashier["email"] for e in events)

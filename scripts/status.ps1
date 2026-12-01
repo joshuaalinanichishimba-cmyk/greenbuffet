@@ -45,19 +45,23 @@ if (-not $listeners.Count) {
 # ---- 2. does it answer as us ---------------------------------------------------
 Head 'Answering'
 try {
-    $health = Invoke-RestMethod "http://localhost:$Port/api/v1/health" -TimeoutSec 4
+    $health = Invoke-RestMethod "http://127.0.0.1:$Port/api/v1/health" -TimeoutSec 4
     Line ("Yes: {0}, database {1}" -f $health.business, $health.database) Green
-    try {
-        $null = Invoke-WebRequest "http://localhost:$Port/api/v1/dashboard/service" -UseBasicParsing -TimeoutSec 4
-        Line 'Current version (stage 17 or later).' Green
-    } catch {
-        $code = $_.Exception.Response.StatusCode.value__
-        if ($code -eq 401 -or $code -eq 403) {
-            Line 'Current version (stage 17 or later).' Green
-        } else {
-            Line 'An OLDER version is answering. Something from before the last update is still running.' Red
-            Line 'Run .\scripts\update.ps1 again; it stops every old copy first.' Red
-        }
+    # The version installed on disk, read from the code itself, against the
+    # version the running server reports.
+    $opsFile = Join-Path $root 'backend\app\services\ops.py'
+    $installed = ''
+    if (Test-Path $opsFile) {
+        $match = Select-String -Path $opsFile -Pattern 'APP_VERSION\s*=\s*"([^"]+)"' | Select-Object -First 1
+        if ($match) { $installed = $match.Matches[0].Groups[1].Value }
+    }
+    if (-not $health.version) {
+        Line 'An OLDER version is answering (before 1.28). Something from before the last update is still running.' Red
+        Line 'Run .\scripts\update.ps1 again; it stops every old copy first.' Red
+    } elseif ($installed -and $health.version -ne $installed) {
+        Line ("Version {0} is answering, but {1} is installed. Run .\scripts\update.ps1 to restart it." -f $health.version, $installed) Red
+    } else {
+        Line ("Version {0}, the one installed." -f $health.version) Green
     }
 } catch {
     # A 503 still carries a body that says what is wrong.

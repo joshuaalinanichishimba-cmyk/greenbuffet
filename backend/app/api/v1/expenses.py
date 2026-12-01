@@ -1,0 +1,518 @@
+"""Spending and month end.
+
+Spending is money going out that is not stock (purchases) or pay (payroll):
+rent, gas, a plumber, cleaning things. Whoever paid records it with the
+receipt. Small amounts go straight into the books. Above the limit in
+Settings, a second person who is allowed to approve looks at it first, and
+the person who recorded it can never approve their own.
+
+Month end closes a month in the books. After that nothing can be written
+into it: hand-written entries are refused, and anything the system writes by
+itself for that month (a late offline sale, say) is dated today instead and
+says why. Only an owner can reopen a month, with a reason, and both are kept.
+"""
+import json
+from calendar import monthrange
+from datetime import date, datetime, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.core.database import get_db
+from app.core.permissions import requires
+from app.models.access import User
+from app.models.books import Account, JournalEntry, JournalLine
+from app.models.operations import AccountingPeriod, Expense
+from app.models.sales import Shift
+from app.services.accounts import LUSAKA, notify, notify_owners, people_who_can
+from app.services.approvals import setting_int
+from app.services.audit import record
+from app.services.numbering import numbered
+from app.services import dual, recovery
+from app.services.posting import Unbalanced, account_by_code, month_closed, post
+from app.models.ops import AccountingTask
+
+router = APIRouter(tags=["books"])
+
+can_record = requires("expenses.record")
+can_approve = requires("expenses.approve")
+can_see = requires("expenses.record", "expenses.approve", "books.view")
+can_close = requires("periods.close")
+can_see_periods = requires("periods.close", "books.view")
+
+# Where spending can be paid from. The drawer is left out on purpose: money
+# from the till is petty cash, recorded at the till against the shift.
+PAID_FROM = ("1005", "1010", "1020", "1030", "1040")
+# Accounts that have their own screens and must not be charged by hand here:
+# cost of food and waste come from stock, wages from payroll, depreciation
+# from the asset register.
+NOT_HERE = {"5000", "5100", "6000", "6010", "6800", "6950"}
+
+
+def _today() -> date:
+    return datetime.now(LUSAKA).date()
+
+
+def _k(ngwee: int) -> str:
+    return f"K{ngwee / 100:,.2f}"
+
+
+# ---- spending -------------------------------------------------------------
+
+class ExpenseIn(BaseModel):
+    spent_on: date
+    account_code: str = Field(min_length=4, max_length=8)
+    paid_from: str = Field(min_length=4, max_length=8)
+    payee: str = Field(default="", max_length=80)
+    description: str = Field(min_length=3, max_length=200)
+    amount_ngwee: int = Field(gt=0, le=1_000_000_000)
+    reference: str = Field(default="", max_length=40)
+    receipt_file_id: str | None = Field(default=None, max_length=32)
+
+
+class DecisionIn(BaseModel):
+    note: str = Field(default="", max_length=200)
+
+
+class VoidIn(BaseModel):
+    reason: str = Field(min_length=5, max_length=200)
+
+
+class ExpenseOut(BaseModel):
+    id: str
+    number: str
+    spent_on: date
+    account_code: str
+    account_name: str
+    paid_from: str
+    paid_from_name: str
+    payee: str
+    description: str
+    amount_ngwee: int
+    reference: str
+    receipt_file_id: str | None
+    status: str
+    recorded_by: str
+    created_at: datetime
+    decided_by: str | None
+    decided_at: datetime | None
+    decision_note: str
+    journal_number: str | None
+    voided_by: str | None
+    void_reason: str
+    # Whether the person asking may approve this one (not their own).
+    can_decide: bool = False
+
+
+def _names(db: Session) -> dict[str, str]:
+    return {a.code: a.name for a in db.scalars(select(Account)).all()}
+
+
+def _out(e: Expense, names: dict[str, str], viewer: User | None = None) -> ExpenseOut:
+    allowed = bool(viewer and "expenses.approve" in viewer.role.permission_codes
+                   and viewer.id != e.recorded_by_id and e.status == "waiting")
+    return ExpenseOut(
+        id=e.id, number=e.number, spent_on=e.spent_on, account_code=e.account_code,
+        account_name=names.get(e.account_code, e.account_code), paid_from=e.paid_from,
+        paid_from_name=names.get(e.paid_from, e.paid_from), payee=e.payee, description=e.description,
+        amount_ngwee=e.amount_ngwee, reference=e.reference, receipt_file_id=e.receipt_file_id,
+        status=e.status, recorded_by=e.recorded_by, created_at=e.created_at, decided_by=e.decided_by,
+        decided_at=e.decided_at, decision_note=e.decision_note, journal_number=e.journal_number,
+        voided_by=e.voided_by, void_reason=e.void_reason, can_decide=allowed,
+    )
+
+
+def _post_expense(db: Session, e: Expense, who: str) -> None:
+    """Into the books: the cost up, the money it came from down."""
+    try:
+        entry = post(
+            db,
+            [(e.account_code, e.amount_ngwee, 0, e.description[:120]),
+             (e.paid_from, 0, e.amount_ngwee, e.payee or e.description[:120])],
+            f"{e.number}: {e.description}"[:200], source="expense", reference=e.number,
+            when=e.spent_on, who=who,
+        )
+    except Unbalanced as problem:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(problem))
+    e.journal_number = entry.number
+    e.status = "posted"
+
+
+@router.get("/expenses/setup")
+def expense_setup(db: Session = Depends(get_db), user: User = Depends(can_see)):
+    """What the form offers: the accounts spending can go to, where it can be
+    paid from, and the approval limit."""
+    accounts = db.scalars(select(Account).where(Account.is_active.is_(True)).order_by(Account.sort)).all()
+    return {
+        "categories": [{"code": a.code, "name": a.name, "description": a.description}
+                       for a in accounts if a.type == "expense" and a.code not in NOT_HERE],
+        "paid_from": [{"code": a.code, "name": a.name} for a in accounts if a.code in PAID_FROM],
+        "approval_over_ngwee": setting_int(db, "expenses.approval_over_ngwee", 100_000),
+    }
+
+
+@router.get("/expenses", response_model=list[ExpenseOut])
+def list_expenses(
+    status_: str | None = Query(None, alias="status"),
+    start: date | None = None, end: date | None = None,
+    db: Session = Depends(get_db), user: User = Depends(can_see),
+):
+    stmt = select(Expense).order_by(Expense.spent_on.desc(), Expense.created_at.desc()).limit(500)
+    if status_:
+        stmt = stmt.where(Expense.status == status_)
+    if start:
+        stmt = stmt.where(Expense.spent_on >= start)
+    if end:
+        stmt = stmt.where(Expense.spent_on <= end)
+    names = _names(db)
+    return [_out(e, names, user) for e in db.scalars(stmt).all()]
+
+
+@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+def record_expense(body: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(can_record)):
+    account = account_by_code(db, body.account_code)
+    if not account or account.type != "expense" or account.code in NOT_HERE:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose what the money was spent on from the list.")
+    if body.paid_from not in PAID_FROM:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Choose where the money came from: the safe, the bank or a mobile money line.")
+    if body.spent_on > _today():
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Spending cannot be dated in the future.")
+    if month_closed(db, body.spent_on):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{body.spent_on.strftime('%B %Y')} is closed in the books. Use today's date and say "
+                            "in the description when it was paid, or ask an owner to reopen the month.")
+    if body.reference.strip():
+        repeat = db.scalar(select(Expense).where(
+            func.lower(Expense.reference) == body.reference.strip().lower(), Expense.payee == body.payee.strip(),
+            Expense.status.in_(("waiting", "posted"))))
+        if repeat:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"Receipt {body.reference.strip()} from {body.payee.strip() or 'this payee'} is already "
+                                f"recorded as {repeat.number}. The same receipt cannot be claimed twice.")
+
+    e = Expense(
+        number=numbered(db, f"EXP-{_today():%Y%m}-"), spent_on=body.spent_on, account_code=account.code,
+        paid_from=body.paid_from, payee=body.payee.strip(), description=body.description.strip(),
+        amount_ngwee=body.amount_ngwee, reference=body.reference.strip(),
+        receipt_file_id=body.receipt_file_id or None, status="waiting",
+        recorded_by=user.name, recorded_by_id=user.id, created_by=user.name,
+    )
+    db.add(e)
+    db.flush()
+    limit = setting_int(db, "expenses.approval_over_ngwee", 100_000)
+    if body.amount_ngwee <= limit:
+        _post_expense(db, e, user.name)
+        record(db, user.name, "money", "Spending recorded", f"{e.number}: {_k(e.amount_ngwee)} {e.description}", e.number)
+    else:
+        record(db, user.name, "money", "Spending waiting for approval",
+               f"{e.number}: {_k(e.amount_ngwee)} {e.description} (over the {_k(limit)} limit)", e.number)
+        notify(db, people_who_can(db, "expenses.approve", exclude=user.id), "expenses",
+               f"Spending to approve: {_k(e.amount_ngwee)}", f"{e.number}, {e.description}, recorded by {user.name}.",
+               link="/expenses", level="warning")
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+def _waiting(db: Session, expense_id: str, user: User) -> Expense:
+    e = db.get(Expense, expense_id)
+    if not e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Spending not found.")
+    if e.status != "waiting":
+        raise HTTPException(status.HTTP_409_CONFLICT, "That has already been decided.")
+    if e.recorded_by_id == user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Someone other than the person who recorded it has to decide.")
+    return e
+
+
+@router.post("/expenses/{expense_id}/approve", response_model=ExpenseOut)
+def approve_expense(expense_id: str, body: DecisionIn, db: Session = Depends(get_db),
+                    user: User = Depends(can_approve)):
+    e = _waiting(db, expense_id, user)
+    _post_expense(db, e, user.name)
+    e.decided_by, e.decided_at, e.decision_note = user.name, datetime.now(timezone.utc), body.note.strip()
+    record(db, user.name, "money", "Spending approved", f"{e.number}: {_k(e.amount_ngwee)}", e.number)
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+@router.post("/expenses/{expense_id}/reject", response_model=ExpenseOut)
+def reject_expense(expense_id: str, body: DecisionIn, db: Session = Depends(get_db),
+                   user: User = Depends(can_approve)):
+    e = _waiting(db, expense_id, user)
+    if len(body.note.strip()) < 5:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Say why, so the person who recorded it knows.")
+    e.status = "rejected"
+    e.decided_by, e.decided_at, e.decision_note = user.name, datetime.now(timezone.utc), body.note.strip()
+    record(db, user.name, "money", "Spending rejected", f"{e.number}: {body.note.strip()}", e.number)
+    recorder = db.get(User, e.recorded_by_id)
+    if recorder:
+        notify(db, [recorder], "expenses", f"{e.number} was not approved", body.note.strip(), link="/expenses")
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+@router.post("/expenses/{expense_id}/void", response_model=ExpenseOut)
+def void_expense(expense_id: str, body: VoidIn, db: Session = Depends(get_db), user: User = Depends(can_approve)):
+    """Takes a posted expense back out of the books with a mirror entry
+    dated today. Neither is deleted."""
+    e = db.get(Expense, expense_id)
+    if not e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Spending not found.")
+    if e.status != "posted":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only spending already in the books can be voided.")
+    try:
+        entry = post(
+            db,
+            [(e.paid_from, e.amount_ngwee, 0, f"Void of {e.number}"), (e.account_code, 0, e.amount_ngwee, body.reason.strip()[:120])],
+            f"Voids {e.number}: {body.reason.strip()}"[:200], source="expense", reference=e.number,
+            when=_today(), who=user.name,
+        )
+    except Unbalanced as problem:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(problem))
+    e.status, e.voided_by, e.void_reason = "voided", user.name, body.reason.strip()
+    record(db, user.name, "money", "Spending voided", f"{e.number}: {body.reason.strip()} ({entry.number})", e.number)
+    notify_owners(db, "expenses", f"{e.number} voided", f"{_k(e.amount_ngwee)}: {body.reason.strip()} (by {user.name})",
+                  link="/expenses", exclude=user.id)
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+# ---- month end --------------------------------------------------------------
+
+class PeriodOut(BaseModel):
+    month: str
+    label: str
+    is_closed: bool
+    can_close: bool
+    blockers: list[str]
+    closed_by: str | None = None
+    closed_at: datetime | None = None
+    reopened_by: str | None = None
+    reopen_reason: str = ""
+    income_ngwee: int
+    costs_ngwee: int
+
+
+class ReopenIn(BaseModel):
+    reason: str = Field(min_length=10, max_length=200)
+
+
+def _bounds(month: str) -> tuple[date, date]:
+    try:
+        year, mon = (int(x) for x in month.split("-"))
+        return date(year, mon, 1), date(year, mon, monthrange(year, mon)[1])
+    except (ValueError, TypeError):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A month looks like 2026-11.")
+
+
+def _totals(db: Session, first: date, last: date) -> tuple[int, int]:
+    rows = db.execute(
+        select(Account.type, func.coalesce(func.sum(JournalLine.credit_ngwee - JournalLine.debit_ngwee), 0))
+        .join(JournalLine.account).join(JournalLine.entry)
+        .where(JournalEntry.status == "posted", JournalEntry.entry_date >= first, JournalEntry.entry_date <= last,
+               Account.type.in_(("income", "expense")))
+        .group_by(Account.type)
+    ).all()
+    by = dict(rows)
+    return int(by.get("income", 0)), int(-by.get("expense", 0))
+
+
+def _blockers(db: Session, first: date, last: date) -> list[str]:
+    """What has to be finished before a month can be closed."""
+    found = []
+    if last >= _today():
+        found.append("The month has not ended yet.")
+    drafts = db.scalar(select(func.count(JournalEntry.id)).where(
+        JournalEntry.status == "draft", JournalEntry.entry_date >= first, JournalEntry.entry_date <= last)) or 0
+    if drafts:
+        found.append(f"{drafts} journal entr{'y is' if drafts == 1 else 'ies are'} still drafts: approve or delete them.")
+    waiting = db.scalar(select(func.count(Expense.id)).where(
+        Expense.status == "waiting", Expense.spent_on >= first, Expense.spent_on <= last)) or 0
+    if waiting:
+        found.append(f"{waiting} spending record{'' if waiting == 1 else 's'} still waiting for approval.")
+    start = datetime(first.year, first.month, first.day, tzinfo=LUSAKA)
+    end = datetime(last.year, last.month, last.day, 23, 59, 59, tzinfo=LUSAKA)
+    unposted = recovery.open_count(db, first, last)
+    if unposted:
+        found.append(f"{unposted} sale{'' if unposted == 1 else 's'} or other record{'' if unposted == 1 else 's'} from that "
+                     "month not yet in the books: retry or resolve them under Accounting to put right.")
+    tills = db.scalar(select(func.count(Shift.id)).where(
+        Shift.closed_at.is_(None), Shift.opened_at >= start, Shift.opened_at <= end)) or 0
+    if tills:
+        found.append(f"{tills} till{'' if tills == 1 else 's'} opened in that month {'is' if tills == 1 else 'are'} still open.")
+    return found
+
+
+def _period(db: Session, month: str) -> PeriodOut:
+    first, last = _bounds(month)
+    row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == month))
+    income, costs = _totals(db, first, last)
+    closed = bool(row and row.is_closed)
+    blockers = [] if closed else _blockers(db, first, last)
+    return PeriodOut(
+        month=month, label=first.strftime("%B %Y"), is_closed=closed, can_close=not closed and not blockers,
+        blockers=blockers, closed_by=row.closed_by if row else None, closed_at=row.closed_at if row else None,
+        reopened_by=row.reopened_by if row else None, reopen_reason=row.reopen_reason if row else "",
+        income_ngwee=income, costs_ngwee=costs,
+    )
+
+
+@router.get("/books/periods", response_model=list[PeriodOut])
+def list_periods(db: Session = Depends(get_db), user: User = Depends(can_see_periods)):
+    """The last twelve months, newest first."""
+    today = _today()
+    months = []
+    year, mon = today.year, today.month
+    for _ in range(12):
+        months.append(f"{year:04d}-{mon:02d}")
+        mon -= 1
+        if mon == 0:
+            year, mon = year - 1, 12
+    return [_period(db, m) for m in months]
+
+
+@router.post("/books/periods/{month}/close", response_model=PeriodOut)
+def close_period(month: str, db: Session = Depends(get_db), user: User = Depends(can_close)):
+    first, last = _bounds(month)
+    row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == month))
+    if row and row.is_closed:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{first.strftime('%B %Y')} is already closed.")
+    blockers = _blockers(db, first, last)
+    if blockers:
+        raise HTTPException(status.HTTP_409_CONFLICT, " ".join(blockers))
+    income, costs = _totals(db, first, last)
+    summary = json.dumps({"income_ngwee": income, "costs_ngwee": costs})
+    now = datetime.now(timezone.utc)
+    if row:
+        row.is_closed, row.closed_by, row.closed_at, row.summary = True, user.name, now, summary
+    else:
+        db.add(AccountingPeriod(month=month, is_closed=True, closed_by=user.name, closed_at=now, summary=summary,
+                                created_by=user.name))
+    record(db, user.name, "money", "Month closed", f"{first.strftime('%B %Y')}: income {_k(income)}, costs {_k(costs)}",
+           month, after={"income": income, "costs": costs})
+    notify_owners(db, "month_end", f"{first.strftime('%B %Y')} closed", f"Closed by {user.name}.", link="/books",
+                  exclude=user.id)
+    db.commit()
+    return _period(db, month)
+
+
+@router.post("/books/periods/{month}/reopen")
+def reopen_period(month: str, body: ReopenIn, db: Session = Depends(get_db), user: User = Depends(can_close)):
+    """Needs both owners: one asks with a reason, the other approves, and
+    only then does the month open. The reason is kept with the request."""
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can ask to reopen a closed month.")
+    first, _ = _bounds(month)
+    row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == month))
+    if not row or not row.is_closed:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{first.strftime('%B %Y')} is not closed.")
+    req = dual.ask(db, user, "reopen_month", month, f"Reopen {first.strftime('%B %Y')}: {body.reason.strip()}",
+                   {"month": month, "reason": body.reason.strip()}, reason=body.reason)
+    db.commit()
+    return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+
+
+@dual.register("reopen_month", "Reopen a closed month")
+def _reopen(db: Session, payload: dict, approver: User, requester: User) -> str:
+    month = payload["month"]
+    first, _ = _bounds(month)
+    row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == month))
+    if not row or not row.is_closed:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{first.strftime('%B %Y')} is no longer closed.")
+    row.is_closed = False
+    row.reopened_by = f"{requester.name}, approved by {approver.name}"[:80]
+    row.reopened_at, row.reopen_reason = datetime.now(timezone.utc), payload["reason"]
+    record(db, approver.name, "money", "Month reopened",
+           f"{first.strftime('%B %Y')}: {payload['reason']} (asked by {requester.name})", month)
+    return f"{first.strftime('%B %Y')} is open again."
+
+
+# ---- accounting to put right -----------------------------------------------------
+
+can_fix = requires("journal.approve", "periods.close")
+
+
+class TaskOut(BaseModel):
+    id: str
+    created_at: datetime
+    kind: str
+    label: str
+    reference: str
+    entry_day: str
+    error: str
+    status: str
+    attempts: int
+    last_attempt_at: datetime | None
+    resolved_by: str | None
+    resolved_at: datetime | None
+    resolution: str
+
+
+class ResolveIn(BaseModel):
+    note: str = Field(min_length=10, max_length=300)
+
+
+def _task_out(t: AccountingTask) -> TaskOut:
+    return TaskOut(id=t.id, created_at=t.created_at, kind=t.kind, label=recovery.KINDS.get(t.kind, t.kind),
+                   reference=t.reference, entry_day=t.entry_day, error=t.error, status=t.status, attempts=t.attempts,
+                   last_attempt_at=t.last_attempt_at, resolved_by=t.resolved_by, resolved_at=t.resolved_at,
+                   resolution=t.resolution)
+
+
+@router.get("/books/accounting-tasks", response_model=list[TaskOut])
+def accounting_tasks(include_resolved: bool = False, db: Session = Depends(get_db), user: User = Depends(can_see_periods)):
+    """Business records whose journal entries could not be written yet."""
+    stmt = select(AccountingTask).order_by(AccountingTask.created_at.desc()).limit(500)
+    if not include_resolved:
+        stmt = stmt.where(AccountingTask.status == "open")
+    return [_task_out(t) for t in db.scalars(stmt).all()]
+
+
+@router.post("/books/accounting-tasks/{task_id}/retry", response_model=TaskOut)
+def retry_task(task_id: str, db: Session = Depends(get_db), user: User = Depends(can_fix)):
+    t = db.get(AccountingTask, task_id)
+    if not t:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found.")
+    if t.status != "open":
+        raise HTTPException(status.HTTP_409_CONFLICT, "That has already been put right.")
+    recovery.retry(db, t, user.name)
+    db.commit()
+    return _task_out(t)
+
+
+@router.post("/books/accounting-tasks/retry-all")
+def retry_all(db: Session = Depends(get_db), user: User = Depends(can_fix)):
+    done = failed = 0
+    for t in db.scalars(select(AccountingTask).where(AccountingTask.status == "open")
+                        .order_by(AccountingTask.created_at)).all():
+        if recovery.retry(db, t, user.name):
+            done += 1
+        else:
+            failed += 1
+    db.commit()
+    return {"posted": done, "still_open": failed}
+
+
+@router.post("/books/accounting-tasks/{task_id}/resolve", response_model=TaskOut)
+def resolve_task(task_id: str, body: ResolveIn, db: Session = Depends(get_db), user: User = Depends(can_fix)):
+    """For when the entry was made another way (a journal by hand, say).
+    The note says how; nothing is posted here."""
+    t = db.get(AccountingTask, task_id)
+    if not t:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Task not found.")
+    if t.status != "open":
+        raise HTTPException(status.HTTP_409_CONFLICT, "That has already been put right.")
+    t.status, t.resolved_by, t.resolved_at = "resolved", user.name, datetime.now(timezone.utc)
+    t.resolution = f"Resolved by hand: {body.note.strip()}"
+    record(db, user.name, "money", "Accounting task resolved by hand",
+           f"{recovery.KINDS.get(t.kind, t.kind)} {t.reference}: {body.note.strip()}", t.reference)
+    db.commit()
+    return _task_out(t)

@@ -15,7 +15,7 @@ import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import PageHead from '../components/PageHead.vue'
-import { ApiError, api, type Receipt } from '../services/api'
+import { ApiError, PendingApproval, api, type Receipt } from '../services/api'
 import { kwacha, kwachaShort, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
@@ -42,6 +42,18 @@ const search = ref(String(route.query.q ?? ''))
 const rows = ref<Row[]>([])
 const loading = ref(true)
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const note = ref('')
 const busy = ref('')
 const receipt = ref<Receipt | null>(null)
@@ -62,7 +74,7 @@ async function load() {
       `/dashboard/orders?view=${view.value}${q ? `&q=${encodeURIComponent(q)}` : ''}`,
     )
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not load the orders.'
+    report(e, 'Could not load the orders.')
   } finally {
     loading.value = false
   }
@@ -101,7 +113,7 @@ async function advance(row: Row) {
     await api.post(`/kitchen/tickets/${row.id}/status`, { status: step.status })
     await load()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not move that order on.'
+    report(e, 'Could not move that order on.')
   } finally {
     busy.value = ''
   }
@@ -112,7 +124,7 @@ async function show(row: Row) {
     // Opening a receipt here is a reprint, and is recorded as one.
     receipt.value = await api.get<Receipt>(`/sales/orders/${row.id}/receipt?reprint=true`)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not open the receipt.'
+    report(e, 'Could not open the receipt.')
   }
 }
 
@@ -163,7 +175,7 @@ async function confirm(approval?: { email: string; password: string }) {
       if (approval) approving.error = e.message
       else Object.assign(approving, { open: true, error: '', what: e.message })
     } else {
-      error.value = e instanceof ApiError ? e.message : 'That did not go through.'
+      report(e, 'That did not go through.')
     }
   } finally {
     busy.value = ''
@@ -190,6 +202,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
     </PageHead>
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
     <p v-if="note" class="notice">{{ note }}</p>
 
     <div class="bar-row">

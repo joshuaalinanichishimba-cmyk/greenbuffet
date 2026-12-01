@@ -59,3 +59,11 @@ def setting_int(db: Session, key: str, fallback: int) -> int:
         return int(float(row.value)) if row and row.value.strip() else fallback
     except ValueError:
         return fallback
+
+
+def setting(db: Session, key: str, fallback: str = "") -> str:
+    """A setting as text, or the fallback when it has never been saved."""
+    from app.models.access import Setting
+
+    row = db.get(Setting, key)
+    return row.value.strip() if row and row.value is not None else fallback

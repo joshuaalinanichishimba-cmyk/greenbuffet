@@ -148,7 +148,7 @@ def _configuration() -> list[dict]:
                       else "Set and long enough"))
     out.append(_check("environment", "Environment", "operational" if settings.ENVIRONMENT != "development"
                       else "degraded",
-                      f"{settings.ENVIRONMENT}" + (" (test sign-in mode allowed)" if settings.ENVIRONMENT != "production"
+                      f"{settings.ENVIRONMENT}" + (" (test sign-in mode allowed)" if settings.test_sign_in_allowed
                                                     else "")))
     # Integrations not built or not set up yet: said plainly, never "ok".
     from app.services import email as mail
@@ -168,8 +168,20 @@ def _configuration() -> list[dict]:
         out.append(_check("email", "Email delivery", state,
                           f"{info['mode']} via {info['host'] or 'files'} from {info['from']}. Last 24 h: {sent} sent, {failed} failed"
                           + ("" if sent or failed else " (nothing sent yet, so not proven; use Send a test email)")))
-    out.append(_check("lenco", "Lenco payments", "not_configured",
-                      "Not connected yet; mobile money and card are recorded by hand with their reference"))
+    if not settings.lenco_enabled:
+        out.append(_check("lenco", "Lenco payments", "not_configured",
+                          "Not connected yet; mobile money and card are recorded by hand with their reference"))
+    else:
+        from app.models.lenco import LencoCollection
+        with __import__("app.core.database", fromlist=["SessionLocal"]).SessionLocal() as db3:
+            stuck = db3.scalar(select(func.count(LencoCollection.id)).where(
+                LencoCollection.status.in_(("requested", "pending", "pay-offline", "applying")),
+                LencoCollection.created_at < now() - timedelta(minutes=30))) or 0
+            attention = db3.scalar(select(func.count(LencoCollection.id)).where(
+                LencoCollection.status == "needs_attention")) or 0
+        state = "critical" if attention else ("degraded" if stuck else "operational")
+        out.append(_check("lenco", "Lenco payments", state,
+                          f"{settings.LENCO_MODE} mode. {attention} needing attention, {stuck} waiting over 30 minutes"))
     out.append(_check("storage", "File storage", "degraded" if os.environ.get("RENDER") else "operational",
                       "Photos and documents are on this server's disk"
                       + (", which a cloud host may wipe on restart" if os.environ.get("RENDER") else "")))
@@ -369,7 +381,7 @@ REPAIRS = {
 NOT_AVAILABLE = [
     ("Restart the server", "Needs the hosting provider's API key (Render). On the restaurant PC: scripts\\update.ps1."),
     ("Roll back a deployment", "Needs the hosting provider's API and a deployed copy; not set up yet."),
-    ("Re-check pending Lenco payments", "Lenco is not connected yet."),
+    ("Re-check pending Lenco payments", "Each one is re-checked from the till or Payments with Check; Lenco's own notice also triggers a check."),
     ("Retry failed emails", "Not offered on purpose: codes expire in minutes, so a person asks for a new one instead. Use Email, Send a test to check the settings."),
     ("Restore a backup", "Critical: only on the server computer with scripts\\restore.ps1, which tests it in a separate database first."),
 ]

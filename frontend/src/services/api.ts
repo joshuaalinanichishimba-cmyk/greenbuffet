@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.27.0'
+export const APP_VERSION = '1.30.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -38,7 +38,10 @@ export function setToken(value: string | null) {
 // the change rather than asking, so it knows the moment the network drops or
 // comes back.
 let lastReached = true
+/** When the server last answered anything, for the connection page. */
+export let lastAnswerAt = ''
 function reached(ok: boolean) {
+  if (ok) lastAnswerAt = new Date().toISOString()
   if (ok === lastReached) return
   lastReached = ok
   window.dispatchEvent(new CustomEvent('gb-reachable', { detail: ok }))
@@ -101,7 +104,24 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     throw new ApiError(response.status, detail)
   }
   if (response.status === 204) return undefined as T
+  if (response.status === 202) {
+    // Saved as a request for the owners (dual-owner approval), not done.
+    const body = (await response.json()) as { message?: string; pending_request?: { summary: string } }
+    throw new PendingApproval(body.message ?? 'Sent to the owners to approve.', body.pending_request?.summary ?? '')
+  }
   return (await response.json()) as T
+}
+
+/**
+ * Not an error: the action needs both owners, so it was saved as a request
+ * (Owner approvals) instead of being done. Screens show it as a notice.
+ */
+export class PendingApproval extends ApiError {
+  summary: string
+  constructor(message: string, summary: string) {
+    super(202, message)
+    this.summary = summary
+  }
 }
 
 export interface User {
@@ -638,6 +658,8 @@ export interface Payslip {
   nhima_employer_ngwee: number
   net_ngwee: number
   days_worked: number
+  overtime_minutes?: number
+  overtime_ngwee?: number
 }
 
 export interface PayrollRun {
@@ -654,6 +676,9 @@ export interface PayrollRun {
   approved_by: string | null
   paid_by: string | null
   payslips: Payslip[]
+  // Things the payroll could not settle by itself, such as approved
+  // overtime with no overtime rate set.
+  warnings?: string[]
 }
 
 export interface PayRates {
@@ -1016,6 +1041,26 @@ export const api = {
   put: <T>(path: string, body?: unknown) =>
     request<T>(path, { method: 'PUT', body: JSON.stringify(body ?? {}) }),
   remove: <T>(path: string) => request<T>(path, { method: 'DELETE' }),
+  // A file to any route that takes one, such as a bank statement.
+  upload: async <T>(path: string, file: File) => {
+    const form = new FormData()
+    form.append('file', file)
+    const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+    const response = await fetch(`${base}${path}`, {
+      method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form,
+    })
+    if (!response.ok) {
+      let detail = 'The file could not be read.'
+      try {
+        const body = await response.json()
+        if (typeof body.detail === 'string') detail = body.detail
+      } catch {
+        /* non-JSON error */
+      }
+      throw new ApiError(response.status, detail)
+    }
+    return (await response.json()) as T
+  },
 }
 
 // ---- profiles and the team (stage 23) ----

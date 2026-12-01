@@ -14,7 +14,20 @@ from app.models.files import Document  # noqa: F401
 from app.services.numbering import Counter  # noqa: F401
 from app.models.kitchen import KitchenItem  # noqa: F401
 from app.models.people import Attendance, Employee, LeaveRequest, PayrollRun, Payslip  # noqa: F401
+from app.models.operations import (  # noqa: F401
+    AccountingPeriod, ChecklistRun, ChecklistTemplate, Equipment, EquipmentFault, Expense, RotaShift,
+    TemperatureReading, UseByLabel,
+)
+from app.models.approvals import OwnerApproval, OwnerRequest  # noqa: F401
+from app.models.banking import (  # noqa: F401
+    BankAccount, Reconciliation, StatementImport, StatementLine, StatementMatch,
+)
+from app.models.hours import AttendanceCorrection, OvertimeRecord  # noqa: F401
+from app.models.lenco import LencoCollection  # noqa: F401
+from app.models.offline import OfflineDevice, OfflineEvent, OfflineGrant  # noqa: F401
+from app.models.analytics import AlertRule, AnalyticsAlert, AnalyticsLayout, AnalyticsTarget  # noqa: F401
 from app.models.ops import (  # noqa: F401
+    AccountingTask,
     CaseNote, ErrorRecord, FeatureControl, Incident, RepairRun, SecurityEvent, Ticket,
 )
 from app.models.stock import (  # noqa: F401

@@ -1,41 +1,75 @@
 # Post-audit development state
 
-**Checkpoint:** Stage 27, branch `system`, commit `e0b65c1`, matching `origin/system` at the latest check. This observed Git state supersedes older commit references. The five authorized local Windows health-check URL changes and uncommitted test-harness improvements are preserved. No business application logic, production data, live payments, GitHub or deployment target was modified by this audit.
+**Update, 1 December 2026 (1.30.0): secure offline operations**
+- **What was added:** registered devices, signed offline passes with a PIN, signed offline sales, kitchen tickets, controlled updates, owner and IT pages. See OFFLINE-OPERATIONS-GUIDE.md.
+- **Fixed:** reopening the app offline no longer lets the last person carry on unchecked.
+- **Not done:** pushing to GitHub is still blocked by GitHub access, so nothing is deployed yet.
+
+**Update, 1 December 2026 (1.28.3):**
+- **Password recovery:** checked end to end in a browser and covered by 8 new tests.
+- **Cloud set-up prepared for Vercel and Render:** see CLOUD-DEPLOYMENT-GUIDE.md. No account, plan or deploy was created.
+- **Tests:** 240 passed; security probe 26 of 26. Still not pushed.
+
+**Update, 1 December 2026:**
+- **What was added:** Business analytics (version 1.28.2), on the local branch `analytics` on top of `stage-28b`. See BUSINESS-ANALYTICS-GUIDE.md.
+- **Bug fixed:** books are now dated by the Kitwe day. A sale between midnight and 02:00 had been booked on the previous day.
+- **Tests:** 225 passed; security probe 26 of 26.
+- **Not yet done:** nothing has been pushed or deployed.
+- **Owner decisions still open:** everything listed below, plus who holds the new Business analyst role and which analytics targets to set.
+
+**Checkpoint:** Stage 28B, 30 November 2026, local branch `stage-28b` made from `origin/system`. **Not pushed to GitHub and not deployed**: both wait for the owner's approval. No production database, live payment, paid service or deployment target was touched.
+
+The earlier checkpoint (Stage 27, commit `e0b65c1`, 115 tests) is superseded. What changed since is in [STAGE-28B-REPORT.md](STAGE-28B-REPORT.md).
 
 ## Verified checkpoint
 
-- Backend integration suite: **115 passed, 1 warning**, against a disposable local PostgreSQL database with synthetic records and a loopback-only test API. Email was captured to files; payment-provider environment variables were absent. One warning was pytest cache write access, not a test failure.
-- Frontend production build: passed.
-- Python compile check: passed.
-- Browser smoke: sign-in screen loaded without JavaScript errors. A completed authenticated browser flow was not verified in the available run.
-- Docker is not installed, so the existing Compose stack could not be exercised. A separate disposable local PostgreSQL cluster was used instead. No production/development business database was targeted.
-- The initial test collection hang was caused by `backend/tests/load_test.py` matching pytest's broad `*_test.py` pattern and running a login/sale loop at import time. `backend/pytest.ini` now scopes discovery to `tests/test_*.py`; `backend/tests/safety.py` and `conftest.py` enforce a synthetic test DB, isolated loopback API, file email sink and absent payment credentials. Test clients/probes were adjusted to use the guarded test base URL. These are uncommitted audit-created test-infrastructure changes, not application feature changes.
-- The one pytest warning was the pytest cache provider being unable to write `backend/.pytest_cache` in this environment. It did not affect test outcomes. A no-cache-provider rerun has not yet verified that the warning disappears.
+Run on the isolated stack only (PostgreSQL 16 on loopback port 55432, database `greenbuffet_test_stage28b`, role `gb_app_test`, API on `127.0.0.1:18000`, `ENVIRONMENT=test`, email to files, no payment keys). Full figures and limits in [TEST_REPORT.md](TEST_REPORT.md).
 
-## Known production blockers and risks
+- Regression baseline reproduced before any change: 133 passed, customer security probe 26 of 26.
+- After the critical fixes, Stage 28B and the Lenco foundation: **207 passed**, probe 26 of 26. Version 1.28.1.
+- Frontend: `vue-tsc` type check and production build pass. The three new screens and the changed Settings and Payroll screens were opened in a browser at desktop and phone widths, light and dark, with no console errors and no sideways scrolling. A bank line was matched through the screen end to end.
 
-1. **Critical — data loss migration path:** `seed.py` invokes `drop_retired()` each time; it deletes retired order/customer fields and whole historical tables using `CASCADE`. Exact list and safer migration recommendation: [DATABASE-MIGRATION-REVIEW.md](DATABASE-MIGRATION-REVIEW.md).
-2. **Critical — production JWT configuration:** configuration accepts the weak `change-me-in-env` fallback. Production startup must fail closed on default, weak, or missing signing secrets, and must validate all mandatory production settings. Do not treat a status page warning as a control.
-3. **High — test-mode controls:** test sign-in and 2FA bypass controls depend on exact environment checks. Harden production/staging to fail closed and verify with tests proving that test-fill cannot be enabled there.
-4. **High — no versioned migration history:** Alembic package exists but revisions are empty; current hand-written schema update can miss constraints and suppress index errors.
-5. **High — backup confidence:** local backup/restore scripts exist, but restore validation is limited and independent/off-host backup plus recovery evidence is not established.
-6. **High — payment/settlement:** no Lenco integration or verified webhook/reconciliation flow was found in this branch. Never enable live payments before callback authenticity, idempotency, amount/currency/order matching, settlement reconciliation and test-mode isolation are verified.
-7. **Medium — browser regression coverage:** backend integration coverage is substantial; authenticated end-to-end browser coverage remains unverified.
-8. **Requirements map pending:** the 114-section authoritative specification has not yet been supplied. The 110-section `MASTER-SPEC-STATUS.md` remains historical and cannot be treated as the current requirements baseline.
+## Production blockers: what changed
+
+| # | Blocker (from the audit) | Now |
+|---|---|---|
+| 1 | Update path deleted retired data | **Fixed.** `drop_retired` removed; `keep_retired` deletes nothing. Tested. |
+| 2 | Weak JWT secret accepted | **Fixed.** Staging and production refuse to start. Tested. |
+| 3 | Test sign-in could reach production | **Fixed.** Allowed only in development, test and demo, whatever the database says. Tested. |
+| 4 | No versioned migration history | **Open.** Still the additive `schema_update`. Plan in DATABASE-MIGRATION-REVIEW. |
+| 5 | Backup confidence | **Open.** No verified off-site backup or isolated restore of real data yet. |
+| 6 | Payment settlement | **Partly.** Bank reconciliation built. Lenco foundation built but off; no sandbox keys. |
+| 7 | Browser coverage | **Partly.** Screenshot sweeps and one interactive flow; no automated browser suite. |
+| 8 | 114-section specification | **Mapped** in MASTER-SPEC-STATUS.md; cloud rows updated 1 December. |
+| new | Accounting errors swallowed | **Fixed.** Kept as accounting tasks; month end blocked until cleared. Tested. |
+| new | Concurrent or repeated refunds | **Fixed.** Row lock and idempotency key. Tested, including simultaneous refunds. |
+
+## Decisions the owners need to make
+
+1. Overtime rate, Sunday rate and hours in a working month (Settings, Payroll and overtime). Nothing is paid until set.
+2. Limits: refunds and journal entries needing both owners (both 0, off, today), payroll needing both owners (off today).
+3. Lenco: open a sandbox account; decide who bears the fee.
+4. Stage 29 hosting choices below, before anything is bought.
+5. Whether and when to push `stage-28b` to GitHub.
+
+## Stage 29 infrastructure: prepared, not done
+
+Nothing below has been bought, created or deployed.
+
+- **Target shape:** one API service and one managed PostgreSQL database (Render was used for earlier trials), the built frontend served by the API as today, HTTPS on the restaurant's own domain. The restaurant PC keeps working on its own if the internet drops (Stage 27 offline cash).
+- **Secrets:** `JWT_SECRET`, `DATABASE_URL`, SMTP and later Lenco keys set in the host's secret store by the owner. They are never in GitHub, the frontend bundle, logs or these documents. The start-up checks refuse unsafe values.
+- **Database:** before any hosted database holds real sales, baseline the schema with Alembic on a copy, restore a backup into an isolated database and check the totals (sales, payments, refunds, stock, ledger).
+- **Backups:** the host's daily backups plus an independent encrypted copy off the host, with a restore test written up.
+- **Webhook:** Lenco needs a public HTTPS address for `/api/v1/lenco/webhook`.
+- **Monitoring:** the IT status page plus an outside uptime check and an alert to the owners.
+- **Staging first:** a staging service with synthetic data, `ENVIRONMENT=staging`, where the start-up checks apply in full, before production.
 
 ## Next work, in dependency order
 
-1. Receive and preserve the full 114-section specification; reconcile it requirement-by-requirement with source and tests.
-2. Keep retired data intact; design and review schema baseline plus versioned migration workflow; restore-test verified backups in isolation.
-3. Make test setup reproducible (prefer existing Compose when available) and close remaining safe browser E2E coverage.
-4. Fix production secret validation and test-mode fail-closed behavior; verify auth/session/email/owner/IT controls with explicit negative tests.
-5. Verify existing sales, till, stock, purchasing, accounting and payroll invariants against source and test evidence.
-6. Design Lenco sandbox integration and webhook/idempotency/reconciliation tests; only after specification and financial controls are assessed.
-7. Implement remaining operational/accounting features from the specification, including ZRA Smart Invoice and payroll compliance where required.
-8. Prepare deployment-specific Vercel/Render/PostgreSQL/object-storage configuration, independent backup and monitoring plans.
-9. Run staging migration, restore and acceptance exercises; production readiness review and approval precede any production action.
-
-## Audit-created worktree changes
-
-Integration test discovery/target safety adjustments and audit documentation are uncommitted. Review `git diff` before deciding whether to keep them. They do not include application feature code and were created to enable safe test collection/execution. The complete authoritative specification was not present in the latest user message or local files; its 114-requirement reconciliation remains pending. No substantial application changes should begin until that reconciliation and critical-risk plan are presented.
-
+1. Owner review of this branch; push to GitHub when approved.
+2. Install on the restaurant PC (`scripts/update.ps1`) after a backup.
+3. Owner decisions above.
+4. Alembic baseline and verified restore on a copy.
+5. Stage 29 staging deployment (approval and any purchase first).
+6. Lenco sandbox: till button, review list, real-signature check.
+7. The 114-section specification, when received, mapped requirement by requirement.

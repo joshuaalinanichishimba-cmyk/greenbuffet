@@ -211,7 +211,7 @@ button[disabled] { opacity: .5; cursor: not-allowed; }
 /* Inputs: the demo styles them through .input; older screens use bare inputs
    inside <label class="field">, so those get the same look. */
 input[type='text'], input[type='email'], input[type='password'], input[type='tel'],
-input[type='number'], input[type='date'], input[type='datetime-local'], input[type='search'],
+input[type='number'], input[type='date'], input[type='datetime-local'], input[type='search'], input[type='time'],
 select, textarea {
   font: inherit; min-height: 42px; padding: .5rem .75rem;
   border-radius: 10px; border: 1.5px solid var(--line);
@@ -314,3 +314,11 @@ tbody tr:hover td { background: color-mix(in srgb, var(--leaf-soft) 35%, var(--p
 .home-list a { color: var(--green-deep); font-weight: 700; text-decoration: none; }
 .home-list a:hover { text-decoration: underline; }
 .kpi-sub { color: var(--muted); font-size: .88rem; }
+
+/* The smallest phones (320 to 400 pixels wide): a long button label wraps onto
+   a second line instead of pushing the screen sideways. */
+@media (max-width: 400px) {
+  .btn, .btn-primary, .btn-quiet, .btn-danger, .btn-dark, .btn-outline, .btn-sprout, .btn-ghost {
+    white-space: normal; text-align: center; max-width: 100%;
+  }
+}

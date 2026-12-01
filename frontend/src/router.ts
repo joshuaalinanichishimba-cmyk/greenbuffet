@@ -8,12 +8,25 @@ const router = createRouter({
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/forgot-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
     { path: '/reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
+    // How to install the app; staff open it before they have signed in.
+    { path: '/install', component: () => import('./views/InstallView.vue'), meta: { public: true } },
+    // The offline sign-in (pass and PIN), used when the server cannot be reached.
+    { path: '/offline-unlock', component: () => import('./views/OfflineUnlockView.vue'), meta: { public: true } },
+    // This device: offline registration, the person's pass, and diagnostics.
+    { path: '/device', component: () => import('./views/ThisDeviceView.vue'),
+      meta: { anyOf: ['pos.use', 'offline.use', 'offline.manage', 'it.view'], offlineOk: true } },
+    // Every offline device, for owners (and IT, read only).
+    { path: '/devices', component: () => import('./views/OfflineDevicesView.vue'),
+      meta: { anyOf: ['offline.manage', 'it.view'] } },
     { path: '/change-password', component: () => import('./views/ChangePasswordView.vue') },
     {
       path: '/',
       component: () => import('./views/HomeView.vue'),
       // The kitchen goes straight to its board, as in the demo.
-      beforeEnter: () => (homeFor(session.user.value?.role_id, session.permissions.value) === 'kitchen' ? '/kitchen' : true),
+      beforeEnter: () => {
+        const home = homeFor(session.user.value?.role_id, session.permissions.value)
+        return home === 'kitchen' ? '/kitchen' : home === 'analytics' ? '/analytics' : true
+      },
     },
     // Profiles and the team (stage 23). Everyone has their own profile;
     // the directory and other people's profiles check permissions on the server.
@@ -150,14 +163,36 @@ const router = createRouter({
       component: () => import('./views/ActivityView.vue'),
       meta: { permission: 'audit.view' },
     },
+    { path: '/expenses', component: () => import('./views/ExpensesView.vue'), meta: { anyOf: ['expenses.record', 'expenses.approve', 'books.view'] } },
+    { path: '/expenses/month-end', component: () => import('./views/ExpensesView.vue'), meta: { anyOf: ['periods.close', 'books.view'] } },
+    { path: '/safety/:section?', component: () => import('./views/SafetyView.vue'), meta: { anyOf: ['safety.record', 'safety.manage'] } },
+    { path: '/rota', component: () => import('./views/RotaView.vue'), meta: { anyOf: ['attendance.clock', 'attendance.manage'] } },
+    // Stage 28B: clocking corrections and overtime, bank reconciliation, and
+    // the actions that need both owners. Owner approvals is open to anyone
+    // signed in: owners see every request, others only their own.
+    { path: '/hours', component: () => import('./views/HoursView.vue'), meta: { anyOf: ['attendance.clock', 'attendance.manage'] } },
+    { path: '/bank', component: () => import('./views/BankView.vue'), meta: { anyOf: ['bank.reconcile', 'bank.approve'] } },
+    // Business analytics: each section checks its own permission on the server.
+    { path: '/analytics/:section?', component: () => import('./views/BusinessAnalyticsView.vue'),
+      meta: { anyOf: ['analytics.view', 'analytics.finance', 'analytics.people', 'analytics.customers'] } },
+    { path: '/owner-approvals', component: () => import('./views/OwnerApprovalsView.vue') },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 })
 
 router.beforeEach(async (to) => {
   if (!session.ready.value) await session.restore()
+  // Opened with the server out of reach: the offline sign-in, not the normal one.
+  if (session.needsOfflineUnlock.value && !session.signedIn.value && to.path !== '/offline-unlock'
+      && (to.path === '/login' || !to.meta.public)) {
+    return { path: '/offline-unlock' }
+  }
   if (to.meta.public) return true
   if (!session.signedIn.value) return { path: '/login' }
+  // An offline sign-in reaches the till and this device's page, nothing else.
+  if (session.offline.value) {
+    return to.path === '/till' || to.meta.offlineOk ? true : { path: '/till' }
+  }
   if (session.user.value?.must_change_password && to.path !== '/change-password') {
     return { path: '/change-password' }
   }
@@ -169,6 +204,8 @@ router.beforeEach(async (to) => {
     return { path: '/' }
   }
   // The server enforces this too; hiding the page simply avoids a dead end.
+  const anyOf = to.meta.anyOf as string[] | undefined
+  if (anyOf && !session.canAny(...anyOf)) return { path: '/' }
   const needed = to.meta.permission as string | undefined
   if (needed === 'settings.read') {
     return session.canAny('settings.edit', 'menu.edit', 'books.view', 'hr.view', 'purchases.manage', 'pos.use', 'audit.view')

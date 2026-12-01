@@ -1,0 +1,108 @@
+# The Green Buffet on Render: the API and its PostgreSQL database.
+#
+# The front end is not here: it is built and served by Vercel (see
+# frontend/vercel.json). This file is a Render Blueprint. Nothing in it is
+# applied until someone with the business's Render account creates a
+# Blueprint from this repository and approves the plan and the bill.
+#
+# Before applying it:
+#   - Check the plan names below against the current list in the Render
+#     dashboard. Render renames plans from time to time and a Blueprint with
+#     an unknown plan is refused, which is safe but stops the deploy.
+#   - Have the front end's final address ready (for CORS_ORIGINS and APP_URL).
+# Every value marked "sync: false" is asked for once, in the dashboard, and
+# never written in this file or in GitHub.
+
+services:
+  - type: web
+    name: greenbuffet-api
+    runtime: python
+    # Frankfurt is the nearest Render region to Zambia. Measure the round trip
+    # from the restaurant before going live; the region cannot be changed
+    # later without creating a new service.
+    region: frankfurt
+    # A paid plan: a free service sleeps when idle and takes most of a minute
+    # to wake, which a till cannot wait for. Check the name in the dashboard.
+    plan: 0.5c-512mb
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    # Adds new tables and columns and never removes anything (app/migrate.py).
+    # It does not create an owner and never prints a password.
+    preDeployCommand: python -m app.migrate
+    # One worker on purpose: the rate limits and the short analytics cache
+    # live in the process's memory, so two workers would halve the limits.
+    # Render's proxy sits in front; --proxy-headers lets the rate limits and
+    # the security log see each device's real address rather than the
+    # proxy's.
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips "*" --timeout-graceful-shutdown 20
+    # Answers 503 when the database cannot be reached, so Render keeps the
+    # old version running instead of switching to a broken one.
+    healthCheckPath: /api/v1/health
+    # Only a commit whose checks passed is deployed, and only from the branch
+    # chosen when the Blueprint is created.
+    autoDeployTrigger: checksPass
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.1"
+      - key: ENVIRONMENT
+        value: production
+      - key: APP_TIMEZONE
+        value: Africa/Lusaka
+      - key: DATABASE_URL
+        fromDatabase:
+          name: greenbuffet-db
+          property: connectionString
+      # A random value made by Render once; it signs every sign-in token.
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRE_MINUTES
+        value: "480"
+      # The front end's exact address, for example https://app.greenbuffet.co.zm
+      - key: CORS_ORIGINS
+        sync: false
+      # The same address: password reset links point here.
+      - key: APP_URL
+        sync: false
+      # Email for sign-in codes and reset links (see EMAIL-CONFIGURATION in
+      # documentation/CLOUD-DEPLOYMENT-GUIDE.md).
+      - key: EMAIL_MODE
+        value: smtp
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        value: "587"
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
+      - key: EMAIL_FROM_NAME
+        value: The Green Buffet
+      # Lenco stays off until the owners approve sandbox, and later live, use.
+      - key: LENCO_MODE
+        value: "off"
+      # Staff photos, receipt pictures and other uploads go on the disk below.
+      - key: UPLOADS_DIR
+        value: /var/data/uploads
+    # A service's own files are wiped on every deploy; only a disk survives.
+    # It costs a little each month (shown before the Blueprint is approved).
+    # With a disk Render stops the old version before starting the new one,
+    # so a deploy has a short pause; deploy outside trading hours.
+    disk:
+      name: greenbuffet-files
+      mountPath: /var/data
+      sizeGB: 1
+
+databases:
+  - name: greenbuffet-db
+    region: frankfurt
+    # Check the name in the dashboard. A paid plan keeps daily backups; the
+    # free one is deleted after a short trial and must never hold real sales.
+    plan: 0.5c-1g
+    databaseName: greenbuffet
+    user: greenbuffet
+    # Only Render services in the same region and account can connect. The
+    # owners' laptops and the counter computer cannot, which is intended:
+    # backups and restores go through Render's own tools.
+    ipAllowList: []

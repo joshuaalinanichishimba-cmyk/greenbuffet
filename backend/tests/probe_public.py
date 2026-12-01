@@ -1,4 +1,8 @@
-"""An end-to-end run through the customer-facing stages, against a real server.
+"""RETIRED: customer online ordering was removed in stage 20 and /public is not
+mounted, so this probe no longer applies. Kept for history; not part of the
+regression baseline.
+
+An end-to-end run through the customer-facing stages, against a real server.
 
 This walks the whole journey the way a customer and then a cashier would: read
 the menu with no token, place a delivery order, watch it be refused for being
@@ -20,7 +24,7 @@ from safety import validate_test_target
 validate_test_target()
 BASE = os.environ.get("GB_BASE", "http://127.0.0.1:18000/api/v1")
 EMAIL = os.environ.get("GB_EMAIL", "owner@greenbuffet.zm")
-PASSWORD = os.environ.get("GB_PASSWORD", "greenbuffet2026")
+PASSWORD = os.environ.get("GB_PASSWORD", "")
 
 passed, failed = 0, 0
 

@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.permissions import RETIRED_ROLES, DEFAULT_ROLES, PERMISSION_CATALOGUE
-from app.core.schema_update import add_missing_columns, drop_retired, ensure_unique_indexes, protect_audit_log
+from app.core.schema_update import add_missing_columns, ensure_unique_indexes, keep_retired, protect_audit_log
 from app.core.security import generate_temp_password, hash_password
 from app.models.access import Permission, Role, RolePermission, Setting, User
 from app.models import Base  # registers every table
@@ -35,6 +35,31 @@ DEFAULT_SETTINGS = [
     ("hours.thu", "08:30-19:30", "Thursday"),
     ("hours.fri", "08:30-19:30", "Friday"),
     ("hours.sat", "08:30-19:30", "Saturday"),
+    ("expenses.approval_over_ngwee", "100000", "Spending above this needs a second person to approve it (ngwee)"),
+    ("safety.reading_every_hours", "4", "Fridge and freezer temperatures due every (hours)"),
+]
+
+# Starting checklists, meant to be edited on the Food safety screen. Only
+# added when there are none at all, so an owner's own lists are never touched.
+STARTER_CHECKLISTS = [
+    ("Opening", "opening", [
+        "Hands washed, clean uniform and hair covered",
+        "Fridges and freezers read and recorded",
+        "Surfaces and boards cleaned and sanitised",
+        "Yesterday's prepared food checked against its use-by labels",
+        "Fruit and vegetables washed",
+        "Till opened and float counted",
+        "Soap, paper towels and sanitiser stocked",
+    ]),
+    ("Closing", "closing", [
+        "Food covered, labelled and put away",
+        "Out-of-date and leftover food thrown away and recorded as waste",
+        "Fridges and freezers read and recorded",
+        "Blenders, boards and utensils washed and sanitised",
+        "Floors swept and mopped; bins emptied",
+        "Till counted and closed; cash in the safe",
+        "Gas and equipment switched off; doors locked",
+    ]),
 ]
 
 # Somewhere to start for delivery. Kitwe areas and real-ish fees, meant to be
@@ -57,7 +82,8 @@ def mark_stamp_categories(db) -> list[str]:
     return marked
 
 
-def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None = None) -> str:
+def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None = None,
+         create_owner: bool = True) -> str:
     Base.metadata.create_all(engine)
     # A stage that adds a column to a table that already exists needs this;
     # create_all alone would leave the old table as it was.
@@ -66,11 +92,10 @@ def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None =
     ensure_unique_indexes(engine)
     if changed:
         print(f"Database brought up to date: {', '.join(changed)}")
-    # The retired customer-ordering tables and columns go, once. update.ps1
-    # has taken a backup just before this runs.
-    dropped = drop_retired(engine)
-    if dropped:
-        print(f"Removed (retired in stage 20, backup taken first): {', '.join(dropped)}")
+    # Retired history (stage 20's customer ordering) is kept, never dropped.
+    kept = keep_retired(engine)
+    if kept:
+        print(f"Kept from retired features (history, not deleted): {len(kept)} tables and columns")
     db = SessionLocal()
     # The run that introduces stamps marks bowls and burritos as earning
     # them, as the demo does. Only that run: afterwards it is the manager's
@@ -152,8 +177,13 @@ def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None =
             if not db.get(Setting, key):
                 db.add(Setting(key=key, value=value, label=label))
 
+        from app.models.operations import ChecklistTemplate
+        if not db.scalar(select(ChecklistTemplate.id).limit(1)):
+            for position, (name, timing, items) in enumerate(STARTER_CHECKLISTS):
+                db.add(ChecklistTemplate(name=name, timing=timing, items="\n".join(items), sort=position))
+
         owner = db.scalar(select(User).where(User.email == owner_email))
-        if owner:
+        if owner or not create_owner:
             created_password = ""
         else:
             db.add(User(

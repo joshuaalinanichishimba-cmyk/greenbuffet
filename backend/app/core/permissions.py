@@ -32,13 +32,26 @@ PERMISSION_CATALOGUE: list[tuple[str, str, str, int]] = [
     ("inventory.view", "See stock", "Menu and stock", 120),
     ("inventory.adjust", "Adjust stock", "Menu and stock", 130),
     ("purchases.manage", "Suppliers and purchases", "Menu and stock", 140),
+    ("safety.record", "Checklists, fridge temperatures, use-by labels, fault reports", "Food safety", 150),
+    ("safety.manage", "Set up checklists and equipment, close faults", "Food safety", 160),
     ("books.view", "See accounts and statements", "Accounting", 200),
     ("books.edit", "Record cash, bank, invoices, expenses", "Accounting", 210),
     ("accounts.manage", "Chart of accounts and bank accounts", "Accounting", 220),
     ("journal.post", "Prepare journals", "Accounting", 230),
     ("journal.approve", "Approve journals and voids", "Accounting", 240),
+    ("expenses.record", "Record spending (rent, gas, repairs)", "Accounting", 242),
+    ("expenses.approve", "Approve spending over the limit, and void spending", "Accounting", 244),
+    ("periods.close", "Close a month in the books", "Accounting", 246),
+    ("bank.reconcile", "Import bank statements and match them to the books", "Accounting", 247),
+    ("bank.approve", "Approve bank reconciliations", "Accounting", 248),
     ("assets.manage", "Fixed assets and depreciation", "Accounting", 250),
     ("reports.view", "Sales reports and payments", "Accounting", 260),
+    ("analytics.view", "Business analytics: sales, menu, stock, kitchen, loss prevention, forecasts", "Analytics", 270),
+    ("analytics.finance", "Business analytics: profit, expenses, cash, suppliers and the books", "Analytics", 272),
+    ("analytics.people", "Business analytics: labour cost, hours and attendance (no one's pay)", "Analytics", 274),
+    ("analytics.customers", "Business analytics: customers and loyalty (no names or numbers)", "Analytics", 276),
+    ("analytics.export", "Download analytics reports", "Analytics", 278),
+    ("analytics.targets", "Set targets, budgets and analytics alert rules", "Analytics", 279),
     ("hr.view", "See employees", "People", 300),
     ("hr.manage", "Manage employees and departments", "People", 310),
     ("payroll.view", "See payroll and payslips", "People", 320),
@@ -55,6 +68,8 @@ PERMISSION_CATALOGUE: list[tuple[str, str, str, int]] = [
     ("feedback.view", "Customer feedback", "Administration", 440),
     ("team.view", "Team directory: who is working and online", "Administration", 450),
     ("security.manage", "Others' sign-in history, devices, archiving and two-step reset", "Administration", 460),
+    ("offline.use", "Sell cash at the till when the internet is down (on an approved device)", "Sales and service", 95),
+    ("offline.manage", "Approve and revoke offline devices, and set the offline rules", "Administration", 470),
     ("tickets.report", "Report a technical problem", "Technical", 500),
     ("it.view", "IT workspace: system health, diagnostics, errors, incidents, tickets", "Technical", 510),
     ("it.repair", "Run controlled repairs and integrity fixes", "Technical", 520),
@@ -70,16 +85,20 @@ OPS = [
     "cash.move", "cash.approve",
     "menu.edit", "promos.manage", "inventory.view", "inventory.adjust",
     "purchases.manage", "reports.view", "feedback.view",
+    "safety.record", "safety.manage", "expenses.record", "expenses.approve",
 ]
 FINANCE = [
     "books.view", "books.edit", "accounts.manage", "journal.post",
-    "journal.approve", "assets.manage",
+    "journal.approve", "assets.manage", "expenses.record", "expenses.approve", "periods.close",
+    "bank.reconcile", "bank.approve",
 ]
 PEOPLE = [
     "hr.view", "hr.manage", "payroll.view", "payroll.manage", "payroll.approve",
     "payroll.pay", "attendance.clock", "attendance.manage", "leave.approve",
 ]
 ADMIN = ["staff.manage", "roles.manage", "settings.edit", "audit.view"]
+ANALYTICS_READ = ["analytics.view", "analytics.finance", "analytics.people", "analytics.customers",
+                  "analytics.export"]
 
 # Starting roles: the five account types of the business brief. The owners
 # can change these, or make their own, on the Roles screen. "Administrator"
@@ -92,7 +111,8 @@ DEFAULT_ROLES: dict[str, tuple[str, str, list[str]]] = {
         "Manager",
         "Day-to-day running, approvals at the till, stock, books and people; no payroll approval",
         OPS + ["books.view", "books.edit", "hr.view", "hr.manage", "payroll.view",
-               "attendance.clock", "attendance.manage", "leave.approve", "audit.view", "team.view", "tickets.report"],
+               "attendance.clock", "attendance.manage", "leave.approve", "audit.view", "team.view", "tickets.report",
+               "analytics.view", "analytics.people", "analytics.export", "offline.use"],
     ),
     "accountant": (
         "Accountant",
@@ -101,19 +121,20 @@ DEFAULT_ROLES: dict[str, tuple[str, str, list[str]]] = {
          "payments.confirm", "cash.approve"]
         + FINANCE
         + ["payroll.view", "payroll.manage", "payroll.approve", "payroll.pay",
-           "hr.view", "attendance.clock", "audit.view", "tickets.report"],
+           "hr.view", "attendance.clock", "audit.view", "tickets.report"]
+        + ANALYTICS_READ,
     ),
     "cashier": (
         "Cashier",
         "Till, payments, small discounts, refund requests, cash drops, own attendance",
         ["pos.use", "orders.view", "orders.update", "attendance.clock",
-         "discounts.give", "refunds.request", "cash.move", "tickets.report"],
+         "discounts.give", "refunds.request", "cash.move", "tickets.report", "safety.record", "offline.use"],
     ),
     "kitchen": (
         "Kitchen staff",
         "Kitchen display, sold-out switches, stock counts and waste",
         ["kitchen.view", "orders.view", "orders.update", "inventory.view", "inventory.adjust",
-         "service.control", "attendance.clock", "tickets.report"],
+         "service.control", "attendance.clock", "tickets.report", "safety.record"],
     ),
     # Technical support. Deliberately no money, pay, prices or refunds: the IT
     # person keeps the system running, they do not run the business.
@@ -123,6 +144,16 @@ DEFAULT_ROLES: dict[str, tuple[str, str, list[str]]] = {
         ["it.view", "it.repair", "it.control", "tickets.report", "attendance.clock"],
     ),
 }
+
+# A business analyst reads and explains; they change nothing. No prices,
+# refunds, payments, pay, journals, deletions, permissions, credentials or
+# maintenance. Nobody holds this role until the owners give it to someone, and
+# they can narrow it (take away people or customer analytics) on the Roles screen.
+DEFAULT_ROLES["analyst"] = (
+    "Business analyst",
+    "Reads business analytics and prepares reports; changes nothing",
+    ANALYTICS_READ + ["attendance.clock", "tickets.report"],
+)
 
 # Retired roles and where their accounts go. Applied once by seed.py.
 RETIRED_ROLES = {"admin": "manager", "inventory": "kitchen"}

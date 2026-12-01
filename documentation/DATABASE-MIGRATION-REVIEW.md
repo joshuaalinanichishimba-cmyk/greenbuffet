@@ -1,6 +1,8 @@
 # Database migration safety review
 
-**Status:** critical blocker; review only. No destructive schema operation was executed against existing business data.
+**Status (30 November 2026, Stage 28B):** the destructive path is **removed**. `drop_retired()` no longer exists; `seed.py` calls `keep_retired()`, which only makes retired columns optional and deletes nothing. Versioned migrations and a verified restore remain open (sections below). The rest of this document is the original review, kept as the record of what was at risk.
+
+**Original status:** critical blocker; review only. No destructive schema operation was executed against existing business data.
 
 ## Current behavior
 
@@ -33,3 +35,14 @@
 
 Alembic is appropriate for future controlled schema changes, but adopting it safely requires inventorying/baselining the current schema and reconciling the custom initializer. No migration-system replacement or migration execution was performed in this review.
 
+
+## Stage 28B changes to the schema
+
+All additive: new tables and new nullable or defaulted columns, created by `create_all` and `add_missing_columns`. Nothing is dropped, renamed or retyped.
+
+- New tables: `accounting_tasks`, `owner_requests`, `owner_approvals`, `attendance_corrections`, `overtime_records`, `bank_accounts`, `statement_imports`, `statement_lines`, `statement_matches`, `bank_reconciliations`, `lenco_collections`.
+- New columns: `attendance.corrected`, `original_clock_in`, `original_clock_out`; `payslips.overtime_minutes`, `overtime_ngwee`; `payroll_runs.warnings`.
+- New unique indexes (`UNIQUE_INDEXES` in `schema_update.py`): `accounting_tasks_open_once` (one open task per kind and object), `overtime_once_a_day` (one live claim per person per day). Both are partial indexes on new tables, so they cannot fail on existing rows.
+- Not added on purpose: a unique index on `idempotency_keys`. Existing duplicates in a real database would make it fail; refunds rely on the order row lock instead. To be done through a reviewed migration after checking a copy.
+
+`keep_retired` keeps `messages`, `catering_bookings`, `delivery_zones` and the retired order and customer columns. They are history; removing them needs the owners' written decision, a verified restore, and a separately reviewed migration.

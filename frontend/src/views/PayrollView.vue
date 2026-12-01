@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
-import { ApiError, api, type PayRates, type PayrollRun, type Payslip } from '../services/api'
+import { ApiError, PendingApproval, api, type PayRates, type PayrollRun, type Payslip } from '../services/api'
 import { kwacha, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 
@@ -11,6 +11,18 @@ const open = ref<PayrollRun | null>(null)
 const slip = ref<{ run: PayrollRun; p: Payslip } | null>(null)
 const period = ref(new Date().toISOString().slice(0, 7))
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const busy = ref(false)
 const editingRates = ref(false)
 const bandsText = ref('')
@@ -27,7 +39,7 @@ async function load() {
     rates.value = x
     if (open.value) open.value = r.find((run) => run.id === open.value!.id) ?? null
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not load payroll.'
+    report(e, 'Could not load payroll.')
   }
 }
 onMounted(load)
@@ -39,7 +51,7 @@ async function act(action: () => Promise<PayrollRun>) {
     open.value = await action()
     await load()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not do that.'
+    report(e, 'Could not do that.')
   } finally {
     busy.value = false
   }
@@ -73,7 +85,7 @@ async function saveRates() {
     rates.value = await api.savePayRates({ ...rates.value, paye_bands: bands })
     editingRates.value = false
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not save the rates.'
+    report(e, 'Could not save the rates.')
   }
 }
 </script>
@@ -88,6 +100,7 @@ async function saveRates() {
       </p>
 
       <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
 
       <p v-if="rates && !rates.checked" class="notice warn">
         The tax and contribution rates have not been confirmed yet. {{ rates.note }}
@@ -156,12 +169,17 @@ async function saveRates() {
                     @click="act(() => api.payPayroll(open!.id))">Record as paid</button>
           </div>
         </header>
+        <p v-for="w in open.warnings ?? []" :key="w" class="notice">{{ w }}</p>
         <div class="table-wrap">
           <table>
-            <thead><tr><th>Employee</th><th>Gross</th><th>PAYE</th><th>NAPSA</th><th>NHIMA</th><th>Net</th><th></th></tr></thead>
+            <thead><tr><th>Employee</th><th>Overtime</th><th>Gross</th><th>PAYE</th><th>NAPSA</th><th>NHIMA</th><th>Net</th><th></th></tr></thead>
             <tbody>
               <tr v-for="p in open.payslips" :key="p.id">
                 <td><b>{{ p.employee_name }}</b><small class="muted">{{ p.job_title }} · {{ p.days_worked }} days clocked</small></td>
+                <td class="num">
+                  <template v-if="p.overtime_minutes">{{ Math.floor(p.overtime_minutes / 60) }}h {{ String(p.overtime_minutes % 60).padStart(2, '0') }}m · {{ kwacha(p.overtime_ngwee ?? 0) }}</template>
+                  <span v-else class="muted">—</span>
+                </td>
                 <td class="num">{{ kwacha(p.gross_ngwee) }}</td>
                 <td class="num">{{ kwacha(p.paye_ngwee) }}</td>
                 <td class="num">{{ kwacha(p.napsa_employee_ngwee) }}</td>
@@ -196,6 +214,7 @@ async function saveRates() {
       <table class="figures"><tbody>
         <tr><td>Basic pay</td><td>{{ kwacha(slip.p.basic_ngwee) }}</td></tr>
         <tr v-if="slip.p.allowances_ngwee"><td>Allowances</td><td>{{ kwacha(slip.p.allowances_ngwee) }}</td></tr>
+        <tr v-if="slip.p.overtime_ngwee"><td>Overtime, {{ Math.floor((slip.p.overtime_minutes ?? 0) / 60) }}h {{ String((slip.p.overtime_minutes ?? 0) % 60).padStart(2, '0') }}m</td><td>{{ kwacha(slip.p.overtime_ngwee) }}</td></tr>
         <tr v-if="slip.p.unpaid_deduction_ngwee"><td>Unpaid leave, {{ slip.p.unpaid_days }} days</td><td>−{{ kwacha(slip.p.unpaid_deduction_ngwee) }}</td></tr>
         <tr class="sum"><td>Gross pay</td><td>{{ kwacha(slip.p.gross_ngwee) }}</td></tr>
         <tr><td>PAYE</td><td>−{{ kwacha(slip.p.paye_ngwee) }}</td></tr>

@@ -257,3 +257,18 @@ with a backup, if you approve.
 | Dropping leftover tables | Losing data you later want | Not done without your yes, and only after a backup. |
 | Offline till | Double sales, money recorded twice | Not started until the in-restaurant setup plus a UPS is shown to be insufficient. |
 | No Git | No way to roll code back | Proposed: a Git repository on the PC (free, and it needs no internet). |
+
+---
+
+## Addendum, 30 November 2026: what Stage 28B changed
+
+This audit is kept as written. Findings it raised that are now fixed, each tested on the isolated stack:
+
+- **Silent accounting failures** (`except Unbalanced: pass` in sales and stock): now kept as accounting tasks, retried safely, and month end is blocked until they are cleared (`services/recovery.py`).
+- **Refunds under contention:** the order row is locked and the request key honoured; simultaneous refunds cannot exceed what was paid.
+- **Weak signing secret and test sign-in outside development:** refused at start-up in staging and production.
+- **Destructive clean-up on update:** removed.
+- **One person could reopen a month or change critical permissions:** now needs both owners.
+
+New since the audit: clocking corrections, overtime, bank reconciliation and the Lenco foundation (off). Details in [STAGE-28B-REPORT.md](STAGE-28B-REPORT.md).
+

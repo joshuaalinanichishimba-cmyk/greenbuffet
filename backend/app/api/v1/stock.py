@@ -4,7 +4,7 @@ Stock leaves on its own as orders are paid: every paid line takes out what its
 recipe says, including the recipe behind each choice the customer made. That
 is why the recipes in stage 3 were worth writing properly.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
@@ -22,6 +22,7 @@ from app.models.stock import (
 )
 from app.services.audit import record
 from app.services.numbering import numbered
+from app.services.recovery import post_safely
 from app.services.posting import (
     SUPPLIER_PAYMENT_ACCOUNTS, Unbalanced, post_purchase, post_supplier_payment, post_waste,
 )
@@ -300,10 +301,9 @@ def adjust(body: AdjustIn, db: Session = Depends(get_db), user: User = Depends(c
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Waste takes stock out, so it should be negative.")
     entry = move_stock(db, ingredient, body.quantity_milli, body.kind, note=body.note.strip(), who=user.name)
     if body.kind == "waste":
-        try:
-            post_waste(db, ingredient.name, entry.value_ngwee, f"WASTE-{entry.id[:8]}", user.name)
-        except Unbalanced:
-            pass
+        post_safely(db, "waste", entry.id, f"WASTE-{entry.id[:8]}",
+                    lambda: post_waste(db, ingredient.name, entry.value_ngwee, f"WASTE-{entry.id[:8]}", user.name),
+                    detail={"who": user.name}, who=user.name)
     record(db, user.name, "stock", MOVE_LABELS[body.kind], f"{ingredient.name} {body.quantity_milli:+}", ingredient.name)
     db.commit()
     return [r for r in levels(low_only=False, db=db, _=user) if r.ingredient_id == ingredient.id][0]
@@ -484,7 +484,7 @@ def _payments_by_purchase(db: Session, purchase_ids: list[str]) -> dict[str, lis
 
 
 def _purchase_number(db: Session) -> str:
-    today = datetime.now(timezone.utc).date()
+    today = datetime.now(timezone(timedelta(hours=2))).date()
     return numbered(db, f"PO-{today:%Y%m}-")
 
 
@@ -571,11 +571,8 @@ def receive_purchase(
     purchase.status = "received"
     purchase.received_at = datetime.now(timezone.utc)
     purchase.received_by = user.name
-    try:
-        db.flush()
-        post_purchase(db, purchase)
-    except Unbalanced:
-        pass
+    db.flush()
+    post_safely(db, "purchase", purchase.id, purchase.number, lambda: post_purchase(db, purchase), who=user.name)
     record(db, user.name, "stock", "Delivery checked in",
            f"{purchase.number}, {purchase.total_ngwee} ngwee", purchase.number)
     db.commit()
@@ -653,10 +650,8 @@ def pay_supplier(
     )
     db.add(payment)
     db.flush()
-    try:
-        post_supplier_payment(db, purchase, payment)
-    except Unbalanced:
-        pass
+    post_safely(db, "supplier_payment", payment.id, purchase.number,
+                lambda: post_supplier_payment(db, purchase, payment), who=user.name)
     record(db, user.name, "money", "Supplier paid",
            f"{purchase.supplier.name}, {purchase.number}, {body.amount_ngwee} ngwee", purchase.number)
     db.commit()

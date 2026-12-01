@@ -94,15 +94,18 @@ def add_missing_columns(engine: Engine) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Removing what stage 20 retired (approved by the owner, 24 Nov 2026)
+# What stage 20 retired is kept, not deleted
 # ---------------------------------------------------------------------------
 
 # The customer-ordering features (deliveries, delivery areas, functions, the
-# message outbox, the old points scheme) were taken out of the code in stage
-# 20. Their tables and columns are dropped here, once, by update.ps1 straight
-# after the backup it takes. The server never runs this on its own: a drop is
-# the one change that cannot be undone without that backup.
-RETIRED_TABLES = ("messages", "catering_bookings")
+# message outbox, the old points scheme) left the code in stage 20. Their
+# tables and columns stay in the database: they hold order, customer,
+# catering and delivery history, and retiring a feature is no reason to lose
+# its records. Earlier versions dropped them with DROP ... CASCADE on every
+# update; that is gone, and nothing in routine start-up, seeding or updating
+# deletes data now. Removing any of it would be a separate, approved, backed-up
+# migration.
+RETIRED_TABLES = ("messages", "catering_bookings", "delivery_zones")
 RETIRED_COLUMNS = {
     "orders": (
         "channel", "fulfilment", "track_status", "public_token", "requested_for",
@@ -112,44 +115,28 @@ RETIRED_COLUMNS = {
     ),
     "customers": ("points", "is_blocked", "block_reason"),
 }
-RETIRED_AFTER_COLUMNS = ("delivery_zones",)   # orders.zone_id points at it
-RETIRED_PERMISSIONS = ("dispatch.manage", "catering.manage")
 
 
-def drop_retired(engine: Engine) -> list[str]:
-    """Drops the retired tables and columns that still exist. Safe to run
-    again: whatever is already gone is skipped. Returns what was dropped."""
-    dropped: list[str] = []
+def keep_retired(engine: Engine) -> list[str]:
+    """Makes retired columns optional so new rows can be written without
+    them, and reports what retired history is still held. Changes no data:
+    the only statement it can run is DROP NOT NULL, which loosens a rule and
+    removes nothing."""
+    kept: list[str] = []
     with engine.begin() as conn:
-        # Inspect through the same connection that drops: a second connection
-        # would wait for this one's locks, and this one for it.
         inspector = sa_inspect(conn)
         tables = set(inspector.get_table_names())
-        for table in RETIRED_TABLES:
-            if table in tables:
-                conn.execute(text(f'DROP TABLE "{table}" CASCADE'))
-                dropped.append(table)
+        kept += [t for t in RETIRED_TABLES if t in tables]
         for table, columns in RETIRED_COLUMNS.items():
             if table not in tables:
                 continue
-            present = {c["name"] for c in inspector.get_columns(table)}
-            for column in columns:
-                if column in present:
-                    conn.execute(text(f'ALTER TABLE "{table}" DROP COLUMN "{column}" CASCADE'))
-                    dropped.append(f"{table}.{column}")
-        for table in RETIRED_AFTER_COLUMNS:
-            if table in tables:
-                conn.execute(text(f'DROP TABLE "{table}" CASCADE'))
-                dropped.append(table)
-        if "role_permissions" in tables:
-            for code in RETIRED_PERMISSIONS:
-                conn.execute(text("DELETE FROM role_permissions WHERE permission_code = :c"), {"c": code})
-        if "permissions" in tables:
-            for code in RETIRED_PERMISSIONS:
-                result = conn.execute(text("DELETE FROM permissions WHERE code = :c"), {"c": code})
-                if result.rowcount:
-                    dropped.append(f"permission {code}")
-    return dropped
+            for column in inspector.get_columns(table):
+                if column["name"] not in columns:
+                    continue
+                kept.append(f"{table}.{column['name']}")
+                if not column.get("nullable", True) and engine.dialect.name == "postgresql":
+                    conn.execute(text(f'ALTER TABLE "{table}" ALTER COLUMN "{column["name"]}" DROP NOT NULL'))
+    return kept
 
 
 AUDIT_GUARD = """
@@ -167,6 +154,19 @@ CREATE TRIGGER audit_log_append_only BEFORE UPDATE OR DELETE ON audit_log
 UNIQUE_INDEXES = [
     # One offline sale id is one sale, even if two requests race each other.
     'CREATE UNIQUE INDEX IF NOT EXISTS orders_offline_id_once ON orders (offline_id) WHERE offline_id IS NOT NULL',
+    # One open recovery task per thing that failed to post.
+    'CREATE UNIQUE INDEX IF NOT EXISTS accounting_tasks_open_once ON accounting_tasks (kind, object_id) '
+    "WHERE status = 'open'",
+    # One overtime claim per person per day, unless the earlier one was turned down.
+    'CREATE UNIQUE INDEX IF NOT EXISTS overtime_once_a_day ON overtime_records (employee_id, day) '
+    "WHERE status <> 'rejected'",
+    # Plain indexes for analytics, so period queries do not scan whole tables
+    # while the till is busy. Additive only.
+    'CREATE INDEX IF NOT EXISTS orders_paid_at ON orders (paid_at) WHERE paid_at IS NOT NULL',
+    'CREATE INDEX IF NOT EXISTS payments_created_at ON payments (created_at)',
+    'CREATE INDEX IF NOT EXISTS stock_moves_kind_created ON stock_moves (kind, created_at)',
+    'CREATE INDEX IF NOT EXISTS kitchen_items_created_at ON kitchen_items (created_at)',
+    'CREATE INDEX IF NOT EXISTS journal_entries_date ON journal_entries (entry_date)',
 ]
 
 

@@ -249,7 +249,12 @@ Once `email-setup.ps1` has been run (see `STAGE-25-REPORT.md`), each person
 confirms their address under Profile → Security. After that:
 
 - **Forgot your password?** on the sign-in screen sends a link that works for
-  30 minutes. Only confirmed addresses get one.
+  10 minutes, once. The screen counts down the time left, and turns red in the
+  last minute. Only confirmed addresses get one.
+- **A reset link or code never arrived?** On the server computer run
+  `.\scripts\email-why.ps1 their@address`. It says whether email is switched
+  on, whether that address has an account and is confirmed, and whether the
+  last email was sent or why it failed.
 - Owners and IT can choose **email code** instead of the authenticator app for
   two-step sign-in. Keep the recovery codes either way.
 - Changing an address needs a code from the old address and the new one.
@@ -257,6 +262,21 @@ confirms their address under Profile → Security. After that:
 - Important security notices also arrive by email.
 
 Change the two owner accounts from the starter addresses to real ones first.
+
+## Spending, month end, food safety and the rota (stage 28)
+
+See `STAGE-28-REPORT.md` for the detail.
+
+- **Spending** (Money → Spending): record rent, gas, repairs with the
+  receipt. Over K1,000, someone else approves it; you cannot approve your own.
+- **Month end**: close each month once it is finished. The screen says what
+  is in the way. Only an owner can reopen one.
+- **Food safety**: do the opening and closing checklists, read the fridges
+  every four hours, label prepared food. Set up the fridges and freezers
+  first under Equipment and temperatures.
+- **Rota**: plan the week; once a shift starts it shows who came in on time.
+- **Till handover**: the cashier leaving counts, the one arriving signs in on
+  the same till. No need to close and reopen.
 
 ## Offline sales (stage 27)
 
@@ -278,3 +298,8 @@ or Edge and use the install icon in the address bar.
 The bell, top right, shows account and security notices: new accounts,
 suspensions, role changes, repeated wrong passwords, new devices. Choose which
 ones you get under **Notification preferences**.
+
+## Putting the system on a phone
+
+On the sign-in screen, tap **Install the app on this phone or computer**, or open `/install`. It shows the steps for that phone. iPhones must use Safari. Installing needs the system's https address; on the plain restaurant Wi-Fi address it works in the browser but cannot be installed. The details are in INSTALL-ON-PHONES.md.
+

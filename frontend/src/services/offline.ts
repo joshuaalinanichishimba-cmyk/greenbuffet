@@ -16,6 +16,15 @@
  *
  * Everything is kept in IndexedDB, which survives closing the browser and
  * restarting the computer. Nothing secret is kept: no passwords, no codes.
+ * IndexedDB is not encrypted and not guaranteed forever: clearing the
+ * browser's data, a lost or broken device, or the browser evicting storage
+ * when the disk is full would lose sales not yet sent. The till asks the
+ * browser to keep this storage (persistent storage) and warns when space is
+ * short; OFFLINE-OPERATIONS-GUIDE.md says what that does and does not cover.
+ *
+ * Version 2 of the local database adds three stores (the device's key,
+ * offline passes, and the device's event record). Upgrading only adds:
+ * sales waiting to be sent are never touched by an update.
  */
 import { computed, ref } from 'vue'
 import { ApiError, api, type MenuCategory, type MenuProduct, type Order, type Receipt } from './api'
@@ -48,6 +57,15 @@ export interface OfflineSale {
   state: 'waiting' | 'problem'
   problem: string
   tries: number
+  // When the sale was taken after an offline unlock: the device, the signed
+  // pass and the device's signature over the sale, checked by the server.
+  device_id?: string
+  grant_id?: string
+  signature?: string
+  // How many times the receipt and the kitchen ticket were printed, so a
+  // second print says REPRINT.
+  receipt_prints?: number
+  ticket_prints?: number
 }
 
 export interface SentSale {
@@ -61,17 +79,24 @@ export interface SentSale {
 // ---- IndexedDB, kept small --------------------------------------------------
 
 const DB_NAME = 'gb-offline'
+export const DB_VERSION = 2
 let opening: Promise<IDBDatabase> | null = null
 
 function database(): Promise<IDBDatabase> {
   if (opening) return opening
   opening = new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, 1)
+    const req = indexedDB.open(DB_NAME, DB_VERSION)
     req.onupgradeneeded = () => {
+      // Each step only creates what is missing; nothing is ever cleared.
       const db = req.result
       if (!db.objectStoreNames.contains('sales')) db.createObjectStore('sales', { keyPath: 'id' })
       if (!db.objectStoreNames.contains('kept')) db.createObjectStore('kept')
+      if (!db.objectStoreNames.contains('device')) db.createObjectStore('device')
+      if (!db.objectStoreNames.contains('passes')) db.createObjectStore('passes', { keyPath: 'user_id' })
+      if (!db.objectStoreNames.contains('events')) db.createObjectStore('events', { keyPath: 'id' })
     }
+    // Another tab still has the old version open: it is asked to let go.
+    req.onblocked = () => undefined
     req.onsuccess = () => resolve(req.result)
     req.onerror = () => {
       opening = null
@@ -90,6 +115,16 @@ async function tx<T>(store: string, mode: IDBTransactionMode, work: (s: IDBObjec
     t.onerror = () => reject(t.error)
     t.onabort = () => reject(t.error)
   })
+}
+
+/** Direct access for the device's key and passes (offlineDevice.ts). A
+ * CryptoKey can be stored as it is, so these do not copy through JSON. */
+export const store = {
+  put: (name: string, value: unknown, key?: IDBValidKey) =>
+    tx(name, 'readwrite', (s) => (key === undefined ? s.put(value) : s.put(value, key))),
+  get: <T>(name: string, key: IDBValidKey) => tx(name, 'readonly', (s) => s.get(key)) as Promise<T | undefined>,
+  all: <T>(name: string) => tx(name, 'readonly', (s) => s.getAll()) as Promise<T[]>,
+  remove: (name: string, key: IDBValidKey) => tx(name, 'readwrite', (s) => s.delete(key)),
 }
 
 export async function keep<T>(name: string, value: T): Promise<void> {
@@ -126,8 +161,14 @@ export const waiting = ref<OfflineSale[]>([])
 /** Sales the server recorded in this session, newest first, for the till to show. */
 export const sent = ref<SentSale[]>([])
 export const syncing = ref(false)
+/** When the server last answered, and when sales were last all sent. */
+export const lastReached = ref<string>('')
+export const lastSynced = ref<string>('')
+export const lastSyncError = ref<string>('')
 
 export const waitingCount = computed(() => waiting.value.length)
+export const waitingNgwee = computed(() => waiting.value.reduce((t, s) => t + s.charged_ngwee, 0))
+export const problemCount = computed(() => waiting.value.filter((s) => s.state === 'problem').length)
 
 async function refreshWaiting() {
   waiting.value = await allSales()
@@ -137,6 +178,7 @@ async function refreshWaiting() {
 export function markReachable(ok: boolean) {
   const was = reachable.value
   reachable.value = ok
+  if (ok) lastReached.value = new Date().toISOString()
   if (ok && !was) syncNow().catch(() => undefined)
   if (!ok) startWatching()
 }
@@ -199,17 +241,25 @@ export async function keptReceiptHeader() {
 
 /** The short number on the customer's receipt: T-1, T-2 … per device, per day. */
 async function nextReceiptNumber(): Promise<string> {
-  const today = new Date().toISOString().slice(0, 10)
+  // The restaurant's day, not UTC's: the count restarts at midnight in Kitwe.
+  const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Africa/Lusaka' })
   const counter = (await kept<{ day: string; n: number }>('receipt-counter')) ?? { day: today, n: 0 }
   const n = counter.day === today ? counter.n + 1 : 1
   await keep('receipt-counter', { day: today, n })
   return `T-${n}`
 }
 
+/** Set by offlineDevice.ts: signs a sale with the device key under the
+ * person's offline pass, when there is one. */
+let signer: ((sale: OfflineSale) => Promise<Partial<OfflineSale>>) | null = null
+export function useSaleSigner(fn: typeof signer) {
+  signer = fn
+}
+
 export async function takeOfflineSale(
   sale: Omit<OfflineSale, 'id' | 'receipt_number' | 'taken_at' | 'state' | 'problem' | 'tries'>,
 ): Promise<OfflineSale> {
-  const full: OfflineSale = {
+  let full: OfflineSale = {
     ...sale,
     id: crypto.randomUUID(),
     receipt_number: await nextReceiptNumber(),
@@ -217,6 +267,15 @@ export async function takeOfflineSale(
     state: 'waiting',
     problem: '',
     tries: 0,
+    receipt_prints: 0,
+    ticket_prints: 0,
+  }
+  if (signer) {
+    try {
+      full = { ...full, ...(await signer(full)) }
+    } catch {
+      /* no usable pass: the sale is still taken and the server is told so */
+    }
   }
   // Written before the receipt is shown. If this fails the sale is not taken.
   await tx('sales', 'readwrite', (s) => s.put(JSON.parse(JSON.stringify(full))))
@@ -234,11 +293,15 @@ export function syncNow(userId?: string): Promise<void> {
   if (running) return running
   running = (async () => {
     syncing.value = true
+    let stopped = false
     try {
       const me = userId ?? currentUserId
       if (!me) return
       for (const sale of await allSales()) {
-        if (sale.user_id !== me || sale.state === 'problem') continue
+        // A manager also sends sales for others (for example a cashier who
+        // has gone home or whose account was stopped); the server checks
+        // that they may and marks such sales for the owners.
+        if (sale.state === 'problem' || (sale.user_id !== me && !sendForOthers)) continue
         try {
           const out = await api.post<{ order: Order; already: boolean; notes: string[] }>('/sales/offline/sales', {
             id: sale.id,
@@ -251,6 +314,9 @@ export function syncNow(userId?: string): Promise<void> {
             charged_ngwee: sale.charged_ngwee,
             tendered_ngwee: sale.tendered_ngwee,
             lines: sale.lines.map((l) => ({ product_id: l.product_id, quantity: l.quantity, note: l.note, options: l.options })),
+            device_id: sale.device_id ?? null,
+            grant_id: sale.grant_id ?? null,
+            signature: sale.signature ?? null,
           })
           await tx('sales', 'readwrite', (s) => s.delete(sale.id))
           sent.value = [
@@ -258,8 +324,21 @@ export function syncNow(userId?: string): Promise<void> {
             ...sent.value,
           ].slice(0, 30)
         } catch (e) {
-          if (!(e instanceof ApiError) || e.status === 0) break // the network is down again: stop and wait
-          if (e.status === 401 || e.status === 423 || e.status === 428 || e.status === 429 || e.status >= 500) break
+          if (!(e instanceof ApiError) || e.status === 0) {
+            // The network is down again: stop and wait. The same id is used
+            // next time, so a sale the server saved before the reply was
+            // lost is still one sale.
+            stopped = true
+            lastSyncError.value = 'The connection dropped while sending.'
+            break
+          }
+          if (e.status === 401 || e.status === 423 || e.status === 428 || e.status === 429 || e.status >= 500) {
+            stopped = true
+            lastSyncError.value = e.status >= 500 ? 'The server had a problem; it is tried again shortly.' : e.message
+            break
+          }
+          // Someone else's sale that this person may not send: left for them.
+          if (e.status === 403 && sale.user_id !== me) continue
           // The server read it and said no (a week old, someone else's till,
           // an item that no longer exists). Kept, marked, and not sent again
           // until someone looks at it.
@@ -267,13 +346,36 @@ export function syncNow(userId?: string): Promise<void> {
           await tx('sales', 'readwrite', (s) => s.put(marked))
         }
       }
+      if (!stopped) {
+        lastSynced.value = new Date().toISOString()
+        lastSyncError.value = ''
+      }
     } finally {
       await refreshWaiting()
       syncing.value = false
       running = null
+      afterSync?.(!stopped)
     }
   })()
   return running
+}
+
+/** Set by offlineDevice.ts: reports to the server after each send. */
+let afterSync: ((ok: boolean) => void) | null = null
+export function onAfterSync(fn: typeof afterSync) {
+  afterSync = fn
+}
+
+/** Counts a print of a waiting sale's receipt or kitchen ticket; returns
+ * how many times it had been printed before (0 for the original). */
+export async function countPrint(id: string, what: 'receipt' | 'ticket'): Promise<number> {
+  const sale = (await allSales()).find((s) => s.id === id)
+  if (!sale) return 0
+  const field = what === 'receipt' ? 'receipt_prints' : 'ticket_prints'
+  const before = sale[field] ?? 0
+  await tx('sales', 'readwrite', (s) => s.put({ ...sale, [field]: before + 1 }))
+  await refreshWaiting()
+  return before
 }
 
 /** Puts a sale marked as a problem back in line, after the cause is fixed. */
@@ -297,6 +399,7 @@ export async function setAside(id: string) {
 }
 
 let currentUserId = ''
+let sendForOthers = false
 let timer: number | null = null
 let listening = false
 
@@ -313,17 +416,21 @@ function listen() {
   window.addEventListener('gb-reachable', (e) => markReachable((e as CustomEvent<boolean>).detail))
   window.addEventListener('online', () => api.health().then(() => markReachable(true), () => undefined))
   window.addEventListener('offline', () => markReachable(false))
+  // What is waiting on this device is known from the start, whoever (if
+  // anyone) is signed in: the offline sign-in screen and the till show it.
+  refreshWaiting().catch(() => undefined)
 }
 listen()
 
 /** Starts the background sending for the person signed in. */
-export function startOffline(userId: string) {
+export function startOffline(userId: string, mayApprove = false) {
   currentUserId = userId
+  sendForOthers = mayApprove
   refreshWaiting()
   listen()
   if (timer === null) {
     timer = window.setInterval(() => {
-      if (reachable.value && waiting.value.some((s) => s.user_id === currentUserId && s.state === 'waiting')) {
+      if (reachable.value && waiting.value.some((s) => (s.user_id === currentUserId || sendForOthers) && s.state === 'waiting')) {
         syncNow().catch(() => undefined)
       }
     }, 30_000)

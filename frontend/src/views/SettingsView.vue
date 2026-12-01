@@ -2,9 +2,10 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import SubNav from '../components/SubNav.vue'
-import { ApiError, api, getToken, type BackupFile, type StoredFile } from '../services/api'
+import { ApiError, PendingApproval, api, getToken, type BackupFile, type StoredFile } from '../services/api'
 import { fileUrl, forgetFile } from '../services/files'
 import { session } from '../stores/session'
+import { toNgwee } from '../services/money'
 
 const tab = ref<'business' | 'files' | 'backups'>('business')
 const values = reactive<Record<string, string>>({})
@@ -12,6 +13,18 @@ const documents = ref<StoredFile[]>([])
 const thumbs = ref<Record<string, string>>({})
 const backups = ref<BackupFile[]>([])
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const notice = ref('')
 const saving = ref(false)
 const working = ref(false)
@@ -65,7 +78,7 @@ async function load() {
     await loadThumbs()
     if (mayEdit.value) backups.value = await api.backups()
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not load settings.'
+    report(e, 'Could not load settings.')
   }
 }
 async function loadThumbs() {
@@ -81,6 +94,23 @@ async function loadThumbs() {
 
 onMounted(load)
 
+// Kwacha boxes for limits stored in ngwee. Converted once, through toNgwee,
+// so no floating-point rounding reaches the stored value.
+function kText(key: string, fallback: number) {
+  const raw = values[key]
+  const n = raw === undefined || raw === '' ? fallback : Number(raw)
+  return (n / 100).toFixed(2)
+}
+function setK(key: string, event: Event) {
+  const typed = (event.target as HTMLInputElement).value
+  const n = typed.trim() === '' ? 0 : toNgwee(typed)
+  if (n === null) {
+    error.value = 'Type an amount in kwacha, such as 500.00.'
+    return
+  }
+  values[key] = String(n)
+}
+
 async function save() {
   saving.value = true
   error.value = ''
@@ -90,7 +120,7 @@ async function save() {
     Object.assign(values, s.values)
     notice.value = 'Saved. Receipts and reports use these from now on.'
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not save.'
+    report(e, 'Could not save.')
   } finally {
     saving.value = false
   }
@@ -108,7 +138,7 @@ async function addFile(event: Event) {
     await loadThumbs()
     notice.value = `${file.name} stored.`
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not store that file.'
+    report(e, 'Could not store that file.')
   } finally {
     working.value = false
     input.value = ''
@@ -122,7 +152,7 @@ async function removeFile(doc: StoredFile) {
     forgetFile(doc.id)
     documents.value = documents.value.filter((d) => d.id !== doc.id)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not remove it.'
+    report(e, 'Could not remove it.')
   }
 }
 
@@ -143,7 +173,7 @@ async function takeBackup() {
     backups.value = await api.backups()
     notice.value = `${made.name} written, ${Math.round(made.size_bytes / 1024)} KB.`
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'The backup did not run.'
+    report(e, 'The backup did not run.')
   } finally {
     working.value = false
   }
@@ -167,6 +197,7 @@ function when(iso: string) {
     <SubNav :links="[{ to: '/settings', label: 'Settings' }, { to: '/activity', label: 'Activity log', show: session.can('audit.view') }]" />
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
 
     <div class="tabs">
@@ -221,17 +252,90 @@ function when(iso: string) {
         <div class="limits">
           <label class="field">
             A till out by more than (K)
-            <input
-              :value="((Number(values['till.variance_limit_ngwee'] ?? 2000)) / 100).toString()"
-              type="text" inputmode="decimal" :disabled="!mayEdit"
-              @change="values['till.variance_limit_ngwee'] = String(Math.round(Number(($event.target as HTMLInputElement).value || 0) * 100))"
-            />
+            <input :value="kText('till.variance_limit_ngwee', 2000)" type="text" inputmode="decimal" :disabled="!mayEdit"
+              @change="setK('till.variance_limit_ngwee', $event)" />
             <small class="muted">needs the cashier's reason and a manager's review.</small>
           </label>
           <label class="field">
             A cashier's discount over (%)
             <input v-model="values['till.discount_limit_percent']" type="text" inputmode="numeric" :disabled="!mayEdit" />
             <small class="muted">needs a manager to approve it on the till. Promotion codes are not affected.</small>
+          </label>
+        </div>
+      </section>
+
+      <section class="card set">
+        <h2>Approvals and limits</h2>
+        <p class="muted small">
+          Changing anything in this box, the cash controls above, or tax needs both owners: saving sends it to the
+          other owner under Owner approvals, and it takes effect once they approve. 0 switches a limit off.
+        </p>
+        <div class="limits">
+          <label class="field">
+            Spending over (K)
+            <input :value="kText('expenses.approval_over_ngwee', 100000)" type="text" inputmode="decimal" :disabled="!mayEdit"
+              @change="setK('expenses.approval_over_ngwee', $event)" />
+            <small class="muted">needs a second person to approve it before it reaches the books.</small>
+          </label>
+          <label class="field">
+            A refund over (K)
+            <input :value="kText('refunds.dual_over_ngwee', 0)" type="text" inputmode="decimal" :disabled="!mayEdit"
+              @change="setK('refunds.dual_over_ngwee', $event)" />
+            <small class="muted">needs both owners. 0: a manager's approval on the till is enough.</small>
+          </label>
+          <label class="field">
+            A hand-written journal entry over (K)
+            <input :value="kText('journal.dual_over_ngwee', 0)" type="text" inputmode="decimal" :disabled="!mayEdit"
+              @change="setK('journal.dual_over_ngwee', $event)" />
+            <small class="muted">needs both owners to post it.</small>
+          </label>
+          <label class="field">
+            Temperature readings every (hours)
+            <input v-model="values['safety.reading_every_hours']" type="text" inputmode="numeric" :disabled="!mayEdit" />
+            <small class="muted">a fridge or freezer with no reading for longer shows as overdue on Food safety.</small>
+          </label>
+        </div>
+        <label class="switch">
+          <input
+            type="checkbox"
+            :checked="values['payroll.dual_approval'] === 'true'"
+            :disabled="!mayEdit"
+            @change="values['payroll.dual_approval'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'"
+          />
+          Payroll needs both owners to approve it
+        </label>
+      </section>
+
+      <section class="card set">
+        <h2>Payroll and overtime</h2>
+        <p class="muted small">
+          These are the business's own decisions and are left empty until the owners set them; nothing is assumed.
+          Until the overtime rate and the hours in a month are both set, approved overtime is recorded but not paid,
+          and the payroll shows a warning. For reference, the Employment Code Act 2019 (sections 74 and 75, as
+          summarised by WageIndicator Zambia) describes overtime at one and a half times the hourly rate, double on
+          a Sunday or public holiday, with the hourly rate taken as monthly pay over 208 hours. Check the current
+          law and any collective agreement before setting these.
+        </p>
+        <div class="limits">
+          <label class="field">
+            Overtime rate (% of the hourly rate)
+            <input v-model="values['overtime.multiplier_percent']" type="text" inputmode="numeric" placeholder="Not set" :disabled="!mayEdit" />
+            <small class="muted">150 means one and a half times. Between 100 and 400.</small>
+          </label>
+          <label class="field">
+            Sunday rate (%)
+            <input v-model="values['overtime.sunday_multiplier_percent']" type="text" inputmode="numeric" placeholder="Same as above" :disabled="!mayEdit" />
+            <small class="muted">left empty, Sundays use the overtime rate.</small>
+          </label>
+          <label class="field">
+            Hours in a working month
+            <input v-model="values['payroll.hours_per_month']" type="text" inputmode="numeric" placeholder="Not set" :disabled="!mayEdit" />
+            <small class="muted">the hourly rate is monthly basic pay divided by this.</small>
+          </label>
+          <label class="field">
+            Ignore extra time under (minutes)
+            <input v-model="values['overtime.minimum_minutes']" type="text" inputmode="numeric" :disabled="!mayEdit" />
+            <small class="muted">a few minutes past the rota is not offered as overtime.</small>
           </label>
         </div>
       </section>

@@ -3,7 +3,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import SubNav from '../components/SubNav.vue'
 import { session } from '../stores/session'
-import { ApiError, api, type PermissionInfo, type Role } from '../services/api'
+import { ApiError, PendingApproval, api, type PermissionInfo, type Role } from '../services/api'
 
 const roles = ref<Role[]>([])
 const permissions = ref<PermissionInfo[]>([])
@@ -12,6 +12,18 @@ const draft = ref<Set<string>>(new Set())
 const loading = ref(true)
 const saving = ref(false)
 const error = ref('')
+
+// An action that needs both owners comes back as a request waiting for
+// them (Owner approvals), shown as a notice, not an error.
+const pending = ref('')
+function report(e: unknown, fallback: string) {
+  if (e instanceof PendingApproval) {
+    pending.value = `${e.message}${e.summary ? ` (${e.summary})` : ''} See Owner approvals.`
+    error.value = ''
+    return
+  }
+  error.value = e instanceof ApiError ? e.message : fallback
+}
 const saved = ref('')
 
 const newRole = reactive({ label: '', open: false, saving: false })
@@ -44,7 +56,7 @@ async function load() {
     if (!selectedId.value) select(r[0]?.id ?? '')
     else select(selectedId.value)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not load roles.'
+    report(e, 'Could not load roles.')
   } finally {
     loading.value = false
   }
@@ -82,7 +94,7 @@ async function save() {
     draft.value = new Set(updated.permissions)
     saved.value = `${updated.label} saved. Staff on this role see the change next time they sign in.`
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not save the role.'
+    report(e, 'Could not save the role.')
   } finally {
     saving.value = false
   }
@@ -102,7 +114,7 @@ async function createRole() {
     await load()
     select(created.id)
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not create the role.'
+    report(e, 'Could not create the role.')
   } finally {
     newRole.saving = false
   }
@@ -119,6 +131,7 @@ async function createRole() {
     <SubNav :links="[{ to: '/users', label: 'Staff', show: session.can('staff.manage') }, { to: '/roles', label: 'Roles & permissions', show: session.can('roles.manage') }]" />
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="pending" class="notice">{{ pending }}</p>
     <p v-if="saved" class="notice">{{ saved }}</p>
     <p v-if="loading" class="muted">Loading…</p>
 

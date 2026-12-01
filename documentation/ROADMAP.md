@@ -1,6 +1,6 @@
 # Roadmap
 
-> **Historical plan; reconciliation in progress.** The table below records prior stage planning and reports, not verified completion of all requirements. Current code is at Stage 27 (`e0b65c1`). Stage 26's row describes an intended Lenco integration, but the current branch does not contain a verified Lenco API/webhook implementation. Stage 28/29 are not a complete production plan. Use `REQUIREMENTS-TRACEABILITY.md` after the authoritative 114-section specification is received.
+> **Historical plan; reconciliation in progress.** The table below records prior stage planning and reports, not verified completion of all requirements. Stage 26's row describes an intended Lenco integration; see `LENCO-INTEGRATION-PLAN.md` for what exists. Stage 28/29 are not a complete production plan. Use `REQUIREMENTS-TRACEABILITY.md` against the authoritative specification once received.
 
 Twelve stages, plus four added afterwards. All are finished. Each has a
 report in this folder saying what it does, what it refuses to do, and what was
@@ -39,10 +39,12 @@ management system: customers do not order through it.
 | 23 | Profiles, online status, team directory, devices, two-step sign-in, lock screen | 1 day | Done |
 | 24 | IT workspace, security centre, append-only audit, rate limits | 1 day | Done |
 | 25 | Email: verified addresses, email codes, reset links, email change, security notices | 1 day | Built; switched on last, at go-live |
-| 26 | Lenco payments, webhooks, settlement, background jobs | 3–5 days | Needs Lenco sandbox keys |
+| 26 | Lenco payments, webhooks, settlement, background jobs | 3–5 days | Foundation built in 28B and switched off; needs Lenco sandbox keys, then the till button |
 | 27 | Installable app (PWA) and offline cash sales | 1 day | Done |
-| 28 | Expenses, waste, expiry, checklists, food safety, equipment, periods, rotas, till handover, discount report, approval thresholds and dual approval, owner security summary | about 1 week | Next |
-| 29 | Vercel + Render production, CI, monitoring, storage, push notifications, then email and two-step switched on, go-live | 3–5 days | Accounts, domain, approval to pay |
+| 28 | Spending with approval limit, month end, checklists, food safety, use-by, equipment, rota, till handover, discount report, owner security summary | 1 day | Done |
+| 28b | Critical fixes from the audit; bank reconciliation, overtime and clock corrections, dual approval for owner actions; Lenco foundation | 2–3 days | Built and tested locally (branch `stage-28b`), not yet pushed. Overtime rates wait for the owners |
+| 28c | Business analytics: sixteen sections, targets, alerts, insights, forecasts, reports, analyst role | — | Built and tested locally (branch `analytics`), not yet pushed |
+| 29 | Prepared in POST-AUDIT-DEVELOPMENT-STATE.md, nothing bought. Vercel + Render production, CI, monitoring, storage, push notifications, then email and two-step switched on, go-live | 3–5 days | Accounts, domain, approval to pay |
 
 ## What Stage 1 contains
 
@@ -102,7 +104,11 @@ is never shown as successful until the provider confirms it.
 Two things promised in this plan were not built, and both should be decided on
 rather than forgotten:
 
-**The till working offline.** This plan said cash orders would queue locally
+**The till working offline.** Since Stage 27 cash sales do queue on the device
+and sync afterwards; mobile money and card do not, on purpose. The rest of this
+paragraph is the original note.
+
+This plan said cash orders would queue locally
 through a power or internet cut and sync afterwards. They do not. The till
 needs the backend, which on the counter PC means the till stops if that
 computer stops — and, if the system is ever moved to a server, if the internet

@@ -344,6 +344,7 @@ onUnmounted(() => {
         </button>
         <button class="plain" @click="showPrep = !showPrep">{{ showPrep ? 'Hide prep list' : 'Show prep list' }}</button>
         <span class="clock">{{ clockText }}</span>
+        <RouterLink v-if="session.canAny('safety.record', 'safety.manage')" to="/safety" class="plain">Food safety</RouterLink>
         <RouterLink :to="away.to" class="plain">{{ away.label }}</RouterLink>
         <AccountMenu dark />
       </div>

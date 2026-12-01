@@ -63,6 +63,23 @@ A small difference happens. A manager will go through it with you. It is a
 conversation, not an accusation, and nothing is taken from your pay.
 You cannot close the till while an order on it is unpaid.
 
+## Handing the till over
+
+When another cashier takes over in the middle of the day:
+
+1. Press **Hand over** on the till.
+2. Count the drawer and type the total.
+3. The next cashier types their own email and password.
+4. Press **Hand over**, then **Sign out**. They sign in and carry on.
+
+Anything short is on your count, the same as closing.
+
+## Food safety
+
+Under **Food safety**: tick the opening and closing checklists, record the
+fridge temperatures when they are due, and label food you prepare ahead. If
+a fridge reads too warm, write what you did about it.
+
 ## When the connection drops
 
 A yellow bar says "No connection to the server" and the till shows

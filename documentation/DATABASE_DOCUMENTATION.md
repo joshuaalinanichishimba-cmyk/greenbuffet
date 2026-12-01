@@ -1,8 +1,24 @@
 # Database documentation
 
-Generated from the models on 24 November 2026: 54 tables. Money columns end in `_ngwee` (whole ngwee). Stock quantities end in `_milli` (thousandths of the ingredient's unit). Times are stored in UTC and shown in Africa/Lusaka time.
+Generated from the models on 24 November 2026: 63 tables. Money columns end in `_ngwee` (whole ngwee). Stock quantities end in `_milli` (thousandths of the ingredient's unit). Times are stored in UTC and shown in Africa/Lusaka time.
 
 The delivery, catering and messages tables and columns were removed in stage 22, after a backup.
+
+## accounting_periods
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| month | varchar(7) | no | unique |
+| is_closed | boolean | no |  |
+| closed_by | varchar(80) | no |  |
+| closed_at | timestamp with time zone | no |  |
+| summary | text | no |  |
+| reopened_by | varchar(80) | yes |  |
+| reopened_at | timestamp with time zone | yes |  |
+| reopen_reason | varchar(200) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
 
 ## accounts
 
@@ -83,6 +99,33 @@ The delivery, catering and messages tables and columns were removed in stage 22,
 | sort | integer | no |  |
 | is_active | boolean | no |  |
 | earns_stamp | boolean | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
+## checklist_runs
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| template_id | varchar(32) | no | → checklist_templates.id |
+| day | date | no |  |
+| results | text | no |  |
+| all_done | boolean | no |  |
+| done_by | varchar(80) | no |  |
+| note | varchar(300) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
+## checklist_templates
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| name | varchar(80) | no |  |
+| timing | varchar(12) | no |  |
+| items | text | no |  |
+| is_active | boolean | no |  |
+| sort | integer | no |  |
 | created_at | timestamp with time zone | no |  |
 | created_by | varchar(80) | yes |  |
 
@@ -182,6 +225,39 @@ The delivery, catering and messages tables and columns were removed in stage 22,
 | created_at | timestamp with time zone | no |  |
 | created_by | varchar(80) | yes |  |
 
+## equipment
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| name | varchar(80) | no |  |
+| kind | varchar(16) | no |  |
+| location | varchar(60) | no |  |
+| serial | varchar(60) | no |  |
+| temp_min | integer | yes |  |
+| temp_max | integer | yes |  |
+| service_due | date | yes |  |
+| state | varchar(16) | no |  |
+| note | varchar(200) | no |  |
+| is_active | boolean | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
+## equipment_faults
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| equipment_id | varchar(32) | no | → equipment.id |
+| description | varchar(300) | no |  |
+| reported_by | varchar(80) | no |  |
+| status | varchar(12) | no |  |
+| fixed_by | varchar(80) | yes |  |
+| fixed_at | timestamp with time zone | yes |  |
+| fix_note | varchar(300) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
 ## error_records
 
 | Column | Type | Null | Notes |
@@ -200,6 +276,32 @@ The delivery, catering and messages tables and columns were removed in stage 22,
 | last_seen | timestamp with time zone | no |  |
 | status | varchar(10) | no |  |
 | version | varchar(40) | no |  |
+
+## expenses
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| number | varchar(24) | no | unique |
+| spent_on | date | no |  |
+| account_code | varchar(8) | no |  |
+| paid_from | varchar(8) | no |  |
+| payee | varchar(80) | no |  |
+| description | varchar(200) | no |  |
+| amount_ngwee | integer | no |  |
+| reference | varchar(40) | no |  |
+| receipt_file_id | varchar(32) | yes |  |
+| status | varchar(12) | no |  |
+| recorded_by | varchar(80) | no |  |
+| recorded_by_id | varchar(32) | no | → users.id |
+| decided_by | varchar(80) | yes |  |
+| decided_at | timestamp with time zone | yes |  |
+| decision_note | varchar(200) | no |  |
+| journal_number | varchar(24) | yes |  |
+| voided_by | varchar(80) | yes |  |
+| void_reason | varchar(200) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
 
 ## feature_controls
 
@@ -680,6 +782,20 @@ The delivery, catering and messages tables and columns were removed in stage 22,
 | created_at | timestamp with time zone | no |  |
 | created_by | varchar(80) | yes |  |
 
+## rota_shifts
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| employee_id | varchar(32) | no | → employees.id |
+| day | date | no |  |
+| starts | varchar(5) | no |  |
+| ends | varchar(5) | no |  |
+| station | varchar(40) | no |  |
+| note | varchar(160) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
 ## security_events
 
 | Column | Type | Null | Notes |
@@ -799,6 +915,37 @@ The delivery, catering and messages tables and columns were removed in stage 22,
 | incident_id | varchar(32) | yes | → incidents.id |
 | created_at | timestamp with time zone | no |  |
 | updated_at | timestamp with time zone | no |  |
+
+## temperature_readings
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| equipment_id | varchar(32) | no | → equipment.id |
+| at | timestamp with time zone | no |  |
+| tenths | integer | no |  |
+| in_range | boolean | no |  |
+| action | varchar(200) | no |  |
+| recorded_by | varchar(80) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
+
+## use_by_labels
+
+| Column | Type | Null | Notes |
+|---|---|---|---|
+| id | varchar(32) | no | primary key |
+| item | varchar(80) | no |  |
+| quantity | varchar(40) | no |  |
+| made_at | timestamp with time zone | no |  |
+| use_by | timestamp with time zone | no |  |
+| made_by | varchar(80) | no |  |
+| status | varchar(12) | no |  |
+| closed_by | varchar(80) | yes |  |
+| closed_at | timestamp with time zone | yes |  |
+| close_note | varchar(160) | no |  |
+| created_at | timestamp with time zone | no |  |
+| created_by | varchar(80) | yes |  |
 
 ## user_sessions
 

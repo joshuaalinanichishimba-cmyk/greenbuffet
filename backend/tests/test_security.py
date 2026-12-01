@@ -16,8 +16,7 @@ import uuid
 import pytest
 import requests
 
-BASE = "http://localhost:8000/api/v1"
-OWNER = {"email": "owner@greenbuffet.zm", "password": "greenbuffet2026"}
+from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
 TIMEOUT = 20
 
 

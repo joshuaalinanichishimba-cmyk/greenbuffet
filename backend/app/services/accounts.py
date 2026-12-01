@@ -234,6 +234,12 @@ OPTIONAL_KINDS = {
     "security_changed": "Someone's security settings change",
     "new_device": "An owner signs in on a new device",
     "offline_sales": "An offline sale arrives at a different price, or after its till closed",
+    "expenses": "Spending waits for approval, or is voided",
+    "food_safety": "A fridge reads out of range, or equipment breaks down",
+    "month_end": "A month is closed or reopened in the books",
+    "rota": "Your shifts on the rota change",
+    "accounting": "A sale or other record could not be posted to the books",
+    "analytics": "A business analytics alert: sales behind target, refunds, waste, overdue invoices ...",
 }
 
 
@@ -264,6 +270,13 @@ def owners(db: Session) -> list[User]:
     return list(db.scalars(select(User).where(User.role_id == "owner", User.is_active.is_(True))).all())
 
 
+def people_who_can(db: Session, permission: str, exclude: str | None = None) -> list[User]:
+    """Active accounts whose role holds a permission, for notices that go to
+    whoever can act on them rather than only the owners."""
+    rows = db.scalars(select(User).where(User.is_active.is_(True))).all()
+    return [u for u in rows if u.id != exclude and permission in u.role.permission_codes]
+
+
 def notify_owners(db: Session, kind: str, title: str, body: str = "", link: str = "",
                   level: str = "info", exclude: str | None = None) -> None:
     notify(db, [o for o in owners(db) if o.id != exclude], kind, title, body, link, level)
@@ -282,6 +295,6 @@ def two_step_required(db: Session, user: User) -> bool:
         return False
     from app.core.config import settings
     test_mode = db.get(Setting, "signin.fill_passwords")
-    if test_mode and test_mode.value == "true" and settings.ENVIRONMENT != "production":
+    if test_mode and test_mode.value == "true" and settings.test_sign_in_allowed:
         return False
     return True

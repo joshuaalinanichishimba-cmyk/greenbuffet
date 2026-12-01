@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, UniqueConstraint
+from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, new_id
@@ -48,6 +48,11 @@ class Attendance(Base, TimestampMixin):
     clock_in: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     clock_out: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     note: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    # Set the first time an approved correction changes this record, so the
+    # times as first clocked are never lost (models/hours.py has the history).
+    corrected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    original_clock_in: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    original_clock_out: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class LeaveRequest(Base, TimestampMixin):
@@ -78,6 +83,9 @@ class PayrollRun(Base, TimestampMixin):
     nhima_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     employer_cost_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     rates_used: Mapped[str] = mapped_column(String(2000), default="", nullable=False)
+    # Things the person approving should know, such as overtime left unpaid
+    # because no overtime rate has been set.
+    warnings: Mapped[str] = mapped_column(Text, default="", nullable=False)
     approved_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     approved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     paid_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -112,6 +120,8 @@ class Payslip(Base):
     nhima_employer_ngwee: Mapped[int] = mapped_column(Integer, nullable=False)
     net_ngwee: Mapped[int] = mapped_column(Integer, nullable=False)
     days_worked: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    overtime_minutes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    overtime_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     run: Mapped[PayrollRun] = relationship(back_populates="payslips")
 

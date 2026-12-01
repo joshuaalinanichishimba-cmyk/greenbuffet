@@ -5,10 +5,14 @@ Run it from the backend folder with the project's own Python:
     cd "D:\The Green Buffet\backend"
     .\.venv\Scripts\python.exe reset_owner_password.py
 
+With no password given, a new random one is made and shown once; it must be
+changed at the next sign-in. There is no built-in default password.
+
 Pass an email and a password to change someone else, or choose your own:
 
     .\.venv\Scripts\python.exe reset_owner_password.py cashier@greenbuffet.zm NewPass123
 """
+import secrets
 import sys
 
 from app.core.database import SessionLocal
@@ -16,7 +20,7 @@ from app.core.security import hash_password
 from app.models.access import LoginAttempt, User
 
 email = (sys.argv[1] if len(sys.argv) > 1 else "owner@greenbuffet.zm").strip().lower()
-new_password = sys.argv[2] if len(sys.argv) > 2 else "greenbuffet2026"
+new_password = sys.argv[2] if len(sys.argv) > 2 else secrets.token_urlsafe(9)
 
 db = SessionLocal()
 user = db.query(User).filter(User.email == email).first()

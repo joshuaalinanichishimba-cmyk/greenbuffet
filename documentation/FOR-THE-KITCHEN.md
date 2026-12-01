@@ -50,6 +50,18 @@ once so no one can order it again. If only one choice is finished — no avocado
 today — that single choice can be marked instead, and the rest of the bowl
 stays on sale.
 
+## Food safety
+
+The **Food safety** link at the top of the board opens:
+
+- **Checklists**: tick each item; if one could not be done, say why.
+- **Temperatures**: read each fridge and freezer when it says "Reading due".
+  If it is too warm, write what you did (moved the food, closed the door,
+  called the manager).
+- **Use-by labels**: label food you prepare ahead with how long it keeps.
+  When its time has passed, it can only be thrown away.
+- **Report a fault** on any equipment that breaks.
+
 ## If the board stops moving
 
 New orders appear by themselves, within seconds. If nothing has appeared for a

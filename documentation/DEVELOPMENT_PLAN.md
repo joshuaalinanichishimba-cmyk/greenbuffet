@@ -155,3 +155,14 @@ account is made by `starter-accounts.ps1` with a temporary password.
    protection (Phase 5's two-owner safeguards and sessions) to the front?
 5. **Second owner's details**: name and email, so the account can be made
    securely with a temporary password, not set in code.
+
+---
+
+## Update, 30 November 2026 (Stage 28B)
+
+**Simply:** the audit's critical risks were fixed before new features: updates no longer delete old records, the server refuses unsafe settings, failed bookkeeping is kept and blocks month end, refunds cannot go over what was paid, and tests cannot touch real data. Then Phase 5's owner oversight got its missing piece, actions that need both owners; Phase 4 got clocking corrections and overtime; Phase 3 got bank reconciliation.
+
+**Technically:** see [STAGE-28B-REPORT.md](STAGE-28B-REPORT.md). Every phase's ending rule held: tests for everything touched (full suite on the isolated stack, see TEST_REPORT.md), a light/dark, phone/desktop sweep of the changed screens, and a changelog entry. Database changes only added tables and columns.
+
+Still open from this plan: Alembic baseline and verified restore (Phase 6), Lenco at the till once sandbox keys exist, and the owners' overtime decisions.
+

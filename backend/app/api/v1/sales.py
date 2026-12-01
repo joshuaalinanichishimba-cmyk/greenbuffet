@@ -7,6 +7,7 @@ allowed, and whether the money adds up.
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -24,7 +25,7 @@ from app.schemas.sales import (
     CashMoveIn, CashMoveOut, DecideIn, LineOptionOut, RefundIn, ShiftCloseIn, ShiftOpenIn, ShiftOut,
     ShiftReviewIn,
 )
-from app.services.approvals import approve, setting_int
+from app.services.approvals import ApprovalIn, approve, setting_int
 from app.api.v1.kitchen import announce, send_to_kitchen
 from app.api.v1.stock import take_stock_for_order
 from app.services.audit import record
@@ -34,6 +35,7 @@ from app.services.customers import find_or_make_customer
 from app.services.loyalty import earn_on_order, free_item_for, give_back_on_cancel
 from app.services.promotions import count_promo_use, promo_discount
 from app.services.ordering import OrderProblem, apply_totals, build_lines
+from app.services.recovery import post_safely
 from app.services.posting import (
     Unbalanced, post_cash_movement, post_cost_of_sales, post_debt_collected, post_failed_payment, post_refund,
     post_sale,
@@ -273,16 +275,79 @@ def close_shift(
     shift.variance_ngwee = variance
     if body.note.strip():
         shift.note = body.note.strip()
-    try:
-        post_shift_variance(db, shift)
-    except Unbalanced:
-        pass
+    post_safely(db, "shift_variance", shift.id, f"till {shift.opened_by}", lambda: post_shift_variance(db, shift),
+                who=user.name)
     record(db, user.name, "sales", "Till closed", shift.opened_by, shift.id,
            before={"expected": expected}, after={"counted": body.counted_ngwee,
                                                  "variance": shift.variance_ngwee})
     db.commit()
     db.refresh(shift)
     return _shift_out(db, shift)
+
+
+class HandoverIn(BaseModel):
+    counted_ngwee: int = Field(ge=0, le=1_000_000_000)
+    note: str = Field(default="", max_length=300)
+    # The person taking over types their own email and password on this till.
+    incoming: ApprovalIn
+
+
+class HandoverOut(BaseModel):
+    closed: ShiftOut
+    opened: ShiftOut
+    orders_moved: int
+
+
+@router.post("/shifts/{shift_id}/handover", response_model=HandoverOut)
+def hand_over(shift_id: str, body: HandoverIn, db: Session = Depends(get_db), user: User = Depends(can_sell)):
+    """Changing cashier in the middle of the day without emptying the drawer.
+
+    The person leaving counts the drawer and their till closes on that count,
+    exactly as a normal close, so any shortage is theirs. The person taking
+    over signs in on the same screen and their till opens with that count as
+    its float. Orders not yet paid move across with the drawer.
+    """
+    shift = db.get(Shift, shift_id)
+    if not shift:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Till session not found.")
+    if not shift.is_open:
+        raise HTTPException(status.HTTP_409_CONFLICT, "That till has already been closed.")
+    if shift.opened_by_id != user.id and "cash.approve" not in user.role.permission_codes:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the cashier who opened this till, or a manager, can hand it over.")
+    incoming = approve(db, body.incoming, "pos.use", user, "Taking over the till")
+    if incoming.id == shift.opened_by_id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "That is the person whose till it already is.")
+    if _open_shift(db, incoming):
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{incoming.name} already has a till open. They close it first.")
+
+    # The drawer check happens before anything changes, so a count that needs
+    # a note leaves both tills exactly as they were.
+    summary = _shift_out(db, shift)
+    variance = body.counted_ngwee - _expected_cash(db, shift, summary.cash_ngwee or 0)
+    if abs(variance) > setting_int(db, "till.variance_limit_ngwee", 2000) and len(body.note.strip()) < 3:
+        word = "over" if variance > 0 else "short"
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"The drawer is K{abs(variance) / 100:,.2f} {word}. Write what happened in the note "
+                            "and hand over again.")
+
+    now = datetime.now(timezone.utc)
+    new = Shift(opened_by=incoming.name, opened_by_id=incoming.id, opened_at=now, float_ngwee=body.counted_ngwee,
+                note=f"Taken over from {shift.opened_by}", created_by=incoming.name)
+    db.add(new)
+    db.flush()
+    unpaid = db.scalars(select(Order).where(Order.shift_id == shift.id, Order.status == "open",
+                                            Order.paid_at.is_(None))).all()
+    for order in unpaid:
+        order.shift_id = new.id
+    db.flush()
+    closed = close_shift(shift.id, ShiftCloseIn(counted_ngwee=body.counted_ngwee, note=body.note), db, user)
+    record(db, user.name, "sales", "Till handed over",
+           f"{shift.opened_by} to {incoming.name}: K{body.counted_ngwee / 100:,.2f} counted, "
+           f"{len(unpaid)} unpaid order(s) moved",
+           new.id, after={"from_shift": shift.id, "to_shift": new.id, "counted": body.counted_ngwee})
+    db.commit()
+    db.refresh(new)
+    return HandoverOut(closed=closed, opened=_shift_out(db, new, incoming), orders_moved=len(unpaid))
 
 
 @router.get("/shifts", response_model=list[ShiftOut])
@@ -352,10 +417,8 @@ def move_cash(
                      reason=body.reason.strip(), created_by=user.name)
     db.add(m)
     db.flush()
-    try:
-        post_cash_movement(db, m, who=user.name)
-    except Unbalanced:
-        pass
+    post_safely(db, "cash_movement", m.id, f"cash {m.kind}", lambda: post_cash_movement(db, m, who=user.name),
+                detail={"who": user.name}, who=user.name)
     _remember(db, idempotency_key, "cash", m.id)
     record(db, user.name, "money", CASH_KINDS[body.kind],
            f"K{body.amount_ngwee / 100:,.2f}: {body.reason.strip()}", m.id,
@@ -396,10 +459,9 @@ def decide_cash(
     m.decided_by = user.name
     m.decided_at = datetime.now(timezone.utc)
     if not body.ok:
-        try:
-            post_cash_movement(db, m, who=user.name, reverse=True)
-        except Unbalanced:
-            pass
+        post_safely(db, "cash_reversal", m.id, f"cash {m.kind}",
+                    lambda: post_cash_movement(db, m, who=user.name, reverse=True), detail={"who": user.name},
+                    who=user.name)
     record(db, user.name, "money", "Cash movement " + m.status,
            f"{CASH_KINDS.get(m.kind, m.kind)} K{m.amount_ngwee / 100:,.2f}: {body.note.strip() or m.reason}", m.id)
     db.commit()
@@ -651,10 +713,9 @@ def take_payment(
     # books and stamps were all done the first time and must not be repeated.
     settled_before = found.paid_at is not None
     if settled_before:
-        try:
-            post_debt_collected(db, found, payment, who=user.name)
-        except Unbalanced:
-            pass
+        post_safely(db, "debt_collected", payment.id, found.number,
+                    lambda: post_debt_collected(db, found, payment, who=user.name), detail={"who": user.name},
+                    who=user.name)
 
     tell_kitchen = False
     if found.outstanding_ngwee <= 0 and settled_before:
@@ -700,61 +761,125 @@ def take_payment(
 def _post_books(db: Session, order: Order, when: date | None = None) -> None:
     """Writes the journal entries for a paid order.
 
-    The books must never stop the till. If an entry cannot be written the sale
-    still stands, and the gap shows up in the trial balance rather than losing
-    the sale itself.
+    The books must never stop the till, and must never silently miss a sale
+    either. If an entry cannot be written, the sale still stands and an
+    accounting task is kept (services/recovery.py): owners and accountants
+    are told, it shows on Month end, and it is retried once the cause is fixed.
     """
     from app.models.stock import StockMove
 
-    try:
-        db.flush()
-        post_sale(db, order, when)
+    db.flush()
+    day = when or datetime.now(timezone.utc).astimezone(LUSAKA).date()
+    post_safely(db, "sale", order.id, order.number, lambda: post_sale(db, order, when), day=day)
+
+    def cost() -> None:
         used = db.scalar(
             select(func.coalesce(func.sum(StockMove.value_ngwee), 0)).where(
                 StockMove.kind == "sale", StockMove.reference == order.number
             )
         ) or 0
         post_cost_of_sales(db, order, abs(int(used)))
-    except Unbalanced:
-        pass
+
+    post_safely(db, "cost_of_sales", order.id, order.number, cost, day=day)
 
 
 @router.post("/orders/{order_id}/refund", response_model=OrderOut)
 def refund(
     order_id: str, body: RefundIn, db: Session = Depends(get_db),
     user: User = Depends(can_refund),
+    idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
     """Gives money back without touching the original payment row. A cashier
-    can ask; a manager (orders.cancel) gives it, or approves it on the spot."""
-    found = db.get(Order, order_id)
-    if not found:
+    can ask; a manager (orders.cancel) gives it, or approves it on the spot.
+
+    Two people refunding the same order at the same moment cannot give back
+    more than was paid: the order row is locked (SELECT ... FOR UPDATE) for
+    the check and the write, so the second waits and then sees the first
+    refund. The same request sent twice (a double tap, a retry after a lost
+    reply) is recognised by its Idempotency-Key and refunds once.
+    """
+    if not db.get(Order, order_id):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
+    if body.method not in PAYMENT_METHODS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown payment method.")
+    # The approval is checked first: it may write a sign-in record and commit,
+    # which would let go of a lock taken earlier.
     approved_by = None
     if "orders.cancel" not in user.role.permission_codes:
         approved_by = approve(db, body.approval, "orders.cancel", user, "A refund").name
-    if body.method not in PAYMENT_METHODS:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown payment method.")
-    if body.amount_ngwee > found.paid_ngwee - found.refunded_ngwee:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That is more than was paid on this order.")
 
-    shift = _open_shift(db, user)
-    db.add(Payment(
-        order_id=found.id, shift_id=shift.id if shift else found.shift_id, method=body.method,
-        amount_ngwee=body.amount_ngwee, is_refund=True, note=body.reason.strip(),
-        created_by=user.name,
-    ))
-    db.flush()
-    try:
-        post_refund(db, found, found.payments[-1])
-    except Unbalanced:
-        pass
-    record(db, user.name, "money", "Refund given",
-           f"{found.number}, {body.amount_ngwee} ngwee: {body.reason.strip()}"
-           + (f", approved by {approved_by}" if approved_by else ""), found.number,
-           after={"amount": body.amount_ngwee, "approved_by": approved_by})
+    found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    db.refresh(found)  # payments as they are now, after any refund that held the lock before us
+    if _seen_before(db, idempotency_key, "refund"):
+        return _order_out(found)
+    # Only money that has actually arrived can go back: a mobile money
+    # payment still waiting to be confirmed is not refundable yet.
+    received = sum(p.amount_ngwee for p in found.payments if not p.is_refund and p.status == "confirmed")
+    refundable = received - found.refunded_ngwee
+    if body.amount_ngwee > refundable:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "That is more than can be refunded on this order"
+            + (f": K{max(refundable, 0) / 100:,.2f} is left." if refundable > 0 else ": nothing is left to refund."),
+        )
+
+    # Above the limit the owners set (Settings, refunds.dual_over_ngwee; 0 is
+    # off), a refund is a request both owners approve, not money out now.
+    dual_over = setting_int(db, "refunds.dual_over_ngwee", 0)
+    if dual_over and body.amount_ngwee > dual_over:
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        req = dual.ask(db, user, "large_refund", found.id,
+                       f"Refund K{body.amount_ngwee / 100:,.2f} on {found.number}: {body.reason.strip()}",
+                       {"order_id": found.id, "method": body.method, "amount_ngwee": body.amount_ngwee,
+                        "reason": body.reason.strip(), "approved_by": approved_by})
+        db.commit()
+        return JSONResponse(status_code=status.HTTP_202_ACCEPTED, content=dual.pending(req))
+
+    _give_refund(db, found, body.method, body.amount_ngwee, body.reason.strip(), user, user.name, approved_by,
+                 idempotency_key)
     db.commit()
     db.refresh(found)
     return _order_out(found)
+
+
+def _give_refund(db: Session, found: Order, method: str, amount: int, reason: str, till_user: User, who: str,
+                 approved_by: str | None, idempotency_key: str | None = None) -> Payment:
+    """The refund itself, on an order already locked and checked."""
+    shift = _open_shift(db, till_user)
+    refund_payment = Payment(
+        order_id=found.id, shift_id=shift.id if shift else found.shift_id, method=method,
+        amount_ngwee=amount, is_refund=True, note=reason, created_by=who,
+    )
+    db.add(refund_payment)
+    db.flush()
+    _remember(db, idempotency_key, "refund", refund_payment.id)
+    post_safely(db, "refund", refund_payment.id, found.number, lambda: post_refund(db, found, refund_payment), who=who)
+    record(db, who, "money", "Refund given",
+           f"{found.number}, {amount} ngwee: {reason}" + (f", approved by {approved_by}" if approved_by else ""),
+           found.number, after={"amount": amount, "approved_by": approved_by})
+    return refund_payment
+
+
+def _register_dual() -> None:
+    from app.services import dual
+
+    @dual.register("large_refund", "Large refund")
+    def _run(db: Session, payload: dict, approver: User, requester: User) -> str:
+        found = db.scalar(select(Order).where(Order.id == payload["order_id"]).with_for_update())
+        if not found:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "That order no longer exists.")
+        db.refresh(found)
+        received = sum(p.amount_ngwee for p in found.payments if not p.is_refund and p.status == "confirmed")
+        if payload["amount_ngwee"] > received - found.refunded_ngwee:
+            raise HTTPException(status.HTTP_409_CONFLICT, "Since the request, other refunds have used up what can be refunded.")
+        _give_refund(db, found, payload["method"], payload["amount_ngwee"], payload["reason"], requester,
+                     f"{requester.name}, approved by {approver.name}", payload.get("approved_by"))
+        return f"Refunded K{payload['amount_ngwee'] / 100:,.2f} on {found.number}."
+
+
+_register_dual()
 
 
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)
@@ -922,10 +1047,8 @@ def confirm_payment(
     p.confirmed_by = user.name
     p.confirmed_at = datetime.now(timezone.utc)
     if not body.ok and order and order.status == "paid":
-        try:
-            post_failed_payment(db, order, p, who=user.name)
-        except Unbalanced:
-            pass
+        post_safely(db, "failed_payment", p.id, order.number, lambda: post_failed_payment(db, order, p, who=user.name),
+                    detail={"who": user.name}, who=user.name)
         # The food was handed over, but the money did not come: the order
         # owes again, so it shows at the till under Waiting for payment.
         db.flush()
