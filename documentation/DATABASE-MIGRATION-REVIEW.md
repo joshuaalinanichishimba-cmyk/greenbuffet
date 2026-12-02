@@ -46,3 +46,10 @@ All additive: new tables and new nullable or defaulted columns, created by `crea
 - Not added on purpose: a unique index on `idempotency_keys`. Existing duplicates in a real database would make it fail; refunds rely on the order row lock instead. To be done through a reviewed migration after checking a copy.
 
 `keep_retired` keeps `messages`, `catering_bookings`, `delivery_zones` and the retired order and customer columns. They are history; removing them needs the owners' written decision, a verified restore, and a separately reviewed migration.
+
+## Update, 2 December 2026: the Alembic baseline
+
+- The baseline revision `24caec6d2633` (from the restaurant PC's branch) was regenerated from the current models, so it creates exactly the tables the code expects (81), plus the custom `orders_offline_id_once` index and the append-only trigger on the audit log. Its downgrade refuses to run: dropping the whole schema is never automatic.
+- A database made before Alembic (every existing one, including staging) is not rebuilt. `app.migrate.stamp_existing_schema` records it as being at the baseline, after the usual add-only update has brought it up to date. Nothing calls it on its own: start-up still runs only the add-only update, and stamping a real database is a reviewed step done once by hand.
+- `drop_retired` now refuses to run. Retired tables and columns are removed only by hand, in a reviewed change, after their history is archived and checked.
+- Tests: `test_migrations.py` and `test_schema_safety.py` run against the isolated test database only.

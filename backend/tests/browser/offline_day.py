@@ -136,7 +136,10 @@ def main():
         # ---- 10:00 the internet goes ----
         ctx = open_browser(offline=True)
         page = unlock(ctx, wrong_first=True)
-        check(page.locator("text=Card, mobile money and Lenco payments").count() > 0, "electronic payments are off offline")
+        # The till redraws once the kept stock figures are read, so wait for
+        # the note rather than counting it at the first paint.
+        page.wait_for_selector(".offline-note:has-text('Card, mobile money and Lenco payments')", timeout=10000)
+        check(True, "electronic payments are off offline")
         page.goto(f"{BASE}/books")
         page.wait_for_timeout(1500)
         check("/books" not in page.url, "an offline sign-in cannot open other screens (asks for the PIN again)")

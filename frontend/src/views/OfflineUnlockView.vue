@@ -15,7 +15,7 @@ import logo from '../assets/logo-full.png'
 import Icon from '../components/Icon.vue'
 import { api } from '../services/api'
 import { lastSynced, reachable, waitingCount, waitingNgwee } from '../services/offline'
-import { device, loadDevice, passes, supported, unlockOffline } from '../services/offlineDevice'
+import { device, loadDevice, passes, supported, unlockOffline, unlockWithBiometric } from '../services/offlineDevice'
 import { session } from '../stores/session'
 import { kwacha } from '../services/money'
 
@@ -75,6 +75,24 @@ function countDown(seconds: number) {
   }, 1000)
 }
 
+async function unlockBiometric() {
+  if (!chosen.value || waitLeft.value > 0) return
+  busy.value = true
+  error.value = ''
+  try {
+    const r = await unlockWithBiometric(chosen.value)
+    if (r.ok) {
+      session.enterOffline(r.payload)
+      await router.replace('/till')
+      return
+    }
+    error.value = r.reason
+    if (r.wait_seconds) countDown(r.wait_seconds)
+  } finally {
+    busy.value = false
+  }
+}
+
 async function unlock() {
   if (!chosen.value || !pin.value || waitLeft.value > 0) return
   busy.value = true
@@ -131,6 +149,10 @@ async function unlock() {
         <button class="go" :disabled="busy || !chosen || !pin || waitLeft > 0">
           {{ busy ? 'Checking...' : 'Unlock Offline POS' }}
         </button>
+        <button v-if="person?.biometric && person.state === 'ready'" type="button" class="alt"
+                :disabled="busy || waitLeft > 0" @click="unlockBiometric">
+          Use fingerprint or face instead
+        </button>
       </template>
 
       <dl class="facts">
@@ -172,6 +194,9 @@ h1 { margin: 0; font-size: clamp(1.4rem, 5vw, 1.8rem); font-weight: 900; color: 
   background: var(--paper); color: var(--ink); min-height: 52px; }
 .go { min-height: 52px; border: 0; border-radius: 999px; background: var(--green); color: var(--green-ink); font-weight: 800;
   font-size: 1.05rem; cursor: pointer; }
+.alt { min-height: 48px; border: 1.5px solid var(--green); border-radius: 999px; background: transparent;
+  color: var(--green-deep); font-weight: 700; cursor: pointer; }
+.alt:disabled { opacity: .55; cursor: not-allowed; }
 .go:disabled { opacity: .55; cursor: not-allowed; }
 .error { color: var(--danger); font-weight: 600; margin: 0; }
 .facts { margin: 0; display: grid; gap: .3rem; font-size: .88rem; border-top: 1px solid var(--line); padding-top: .7rem; }

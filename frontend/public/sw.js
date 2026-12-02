@@ -21,7 +21,7 @@
  * offline sales separately and sends them itself. Nothing personal or secret
  * is ever put in this cache.
  */
-const VERSION = 'gb-1.30.0'
+const VERSION = 'gb-1.31.0'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-192.png',
   '/icons/maskable-512.png', '/icons/apple-touch-icon.png']
 // Filled in by the build (vite.config.ts) with every built file.
@@ -34,6 +34,20 @@ self.addEventListener('install', (event) => {
       .then((cache) => cache.addAll(SHELL).then(() => Promise.all(BUILT.map((f) => cache.add(f).catch(() => undefined)))))
       // The very first install takes over at once; a later version waits.
       .then(() => (self.registration.active ? undefined : self.skipWaiting())))
+})
+
+// Background sending. When sales are waiting, the page asks the browser for
+// a "sync" (where the browser supports it: Chrome, Edge and Samsung Internet
+// on Android and computers; not Safari or Firefox). The browser fires it when
+// the connection is back, even with the app in the background, and this wakes
+// the open app to send. The worker does not send sales itself: it holds no
+// sign-in, on purpose, so with every window of the app closed the sales wait
+// until the app is next opened.
+self.addEventListener('sync', (event) => {
+  if (event.tag !== 'gb-send-sales') return
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((clients) => {
+    clients.forEach((c) => c.postMessage('gb-send-sales'))
+  }))
 })
 
 self.addEventListener('message', (event) => {

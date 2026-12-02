@@ -16,6 +16,7 @@ import './styles.css'
 import { applyTheme, savedTheme } from './services/theme'
 import { listenForInstall } from './services/install'
 import { registerWorker } from './services/appUpdate'
+import { reconnectThermal } from './services/thermal'
 // Loaded early so offline sales are signed with this device's key from the
 // first one.
 import './services/offlineDevice'
@@ -33,3 +34,5 @@ createApp(App).use(createPinia()).use(router).mount('#app')
 // it would keep stale copies of files that change on every save. Browsers
 // only allow it on https or on localhost.
 if (import.meta.env.PROD) registerWorker()
+// A receipt printer connected before is reconnected quietly (Chrome and Edge).
+reconnectThermal().catch(() => undefined)

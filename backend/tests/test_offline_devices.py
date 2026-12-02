@@ -263,3 +263,96 @@ def test_the_pass_length_is_the_owners_choice_within_limits(owner):
     assert p["exp"] - p["iat"] == 8 * 3600
     assert api("PUT", "/offline/policy", owner, json={"hours": 12}).json()["hours"] == 12
     assert api("PUT", "/offline/policy", c["token"], json={"hours": 72}).status_code == 403
+
+
+# ---- outages, diagnostics, re-authorisation, stock, offline till opening -------------
+
+def test_outages_reach_business_analytics_and_offline_sales_are_counted_once(owner, drink):
+    c = cashier_with_till(owner)
+    d = approved_device(owner)
+    start = datetime.now(timezone.utc) - timedelta(hours=1)
+    ev = {"id": str(uuid.uuid4()), "at": start.isoformat(), "kind": "outage", "detail": "Server out of reach",
+          "seconds": 1500}
+    assert api("POST", f"/offline/devices/{d.id}/events", c["token"], json={"events": [ev]}).json()["received"] == 1
+    sale(c, drink)
+    out = api("GET", "/analytics/sections/offline?period=today", owner)
+    assert out.status_code == 200, out.text
+    kpis = {k["key"] + ("" if k["label"] != "Offline share of sales" else "_share"): k for k in out.json()["kpis"]}
+    assert kpis["outages"]["value"] >= 1 and kpis["outage_minutes"]["value"] >= 25
+    assert kpis["offline_sales"]["value"] >= drink["price_ngwee"]
+    rows = out.json()["tables"]["outages"]["rows"]
+    assert any(r["minutes"] == 25.0 for r in rows)
+    # the drill shows offline orders only
+    drill = api("GET", "/analytics/drill/orders?period=today&offline=1", owner)
+    assert drill.status_code == 200, drill.text
+    # a cashier has no analytics
+    assert api("GET", "/analytics/sections/offline?period=today", c["token"]).status_code == 403
+
+
+def test_device_diagnostics_keep_only_known_facts(owner):
+    c = make_user(owner, "cashier")
+    d = approved_device(owner)
+    diag = {"worker": "active", "db_version": 2, "storage_used_mb": 1.5, "persisted": True,
+            "token": "should-not-be-kept", "customer": "Ali"}
+    api("POST", f"/offline/devices/{d.id}/report", c["token"],
+        json={"waiting": 0, "waiting_ngwee": 0, "problems": 0, "diagnostics": diag})
+    dev = next(x for x in api("GET", "/offline/devices", owner).json()["devices"] if x["id"] == d.id)
+    assert dev["diagnostics"] == {"worker": "active", "db_version": 2, "storage_used_mb": 1.5, "persisted": True}
+
+
+def test_it_can_ask_for_re_authorisation_and_it_ends_every_pass(owner):
+    c = make_user(owner, "cashier")
+    it = make_user(owner, "it")
+    d = approved_device(owner)
+    g = d.get_pass(c["token"], c["id"]).json()["payload"]
+    assert api("POST", f"/offline/devices/{d.id}/reauthorise", c["token"], json={"reason": ""}).status_code == 403
+    r = api("POST", f"/offline/devices/{d.id}/reauthorise", it["token"], json={"reason": "After a repair"})
+    assert r.status_code == 200 and r.json()["passes_ended"] >= 1 and r.json()["status"] == "approved"
+    rep = api("POST", f"/offline/devices/{d.id}/report", c["token"],
+              json={"waiting": 0, "waiting_ngwee": 0, "problems": 0, "grant_id": g["gid"]}).json()
+    assert rep["pass"] == "revoked" and rep["device"] == "approved"
+    assert d.get_pass(c["token"], c["id"]).status_code == 200  # a fresh online prepare works again
+
+
+def test_the_till_learns_roughly_how_many_portions_are_left(owner):
+    c = cashier_with_till(owner)
+    ready = api("GET", "/sales/offline/ready", c["token"]).json()
+    assert ready["shift_id"] and "portions_left" in ready and ready["stock_as_of"]
+    assert all(isinstance(v, int) and v >= 0 for v in ready["portions_left"].values())
+
+
+def test_a_till_opened_offline_only_when_the_owners_allow_it(owner, drink):
+    c = make_user(owner, "cashier")
+    d = approved_device(owner)
+    new_shift = uuid.uuid4().hex
+    opened = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+
+    def offline_sale(gid, shift_id):
+        sid, taken = str(uuid.uuid4()), (datetime.now(timezone.utc) - timedelta(minutes=5)).isoformat()
+        return sale(c | {"shift_id": shift_id}, drink, sid=sid, taken=taken, device_id=d.id, grant_id=gid,
+                    signature=d.sale_signature(sid, drink["price_ngwee"], taken),
+                    offline_shift_opened_at=opened, offline_shift_float_ngwee=20000)[0]
+
+    # Not allowed (the default): the pass does not carry it, the sale is refused
+    # with a clear message and stays on the device for a manager.
+    assert api("GET", "/offline/devices", owner).json()["open_till"] is False
+    g = d.get_pass(c["token"], c["id"]).json()["payload"]
+    assert "open_till" not in g["scope"]
+    r = offline_sale(g["gid"], new_shift)
+    assert r.status_code == 422
+    # Allowed by the owners: a new pass carries it, the first sale makes the till.
+    assert api("PUT", "/offline/policy", owner, json={"hours": 12, "open_till": True}).json()["open_till"] is True
+    try:
+        g = d.get_pass(c["token"], c["id"]).json()["payload"]
+        assert "open_till" in g["scope"]
+        first, second = offline_sale(g["gid"], new_shift), offline_sale(g["gid"], new_shift)
+        assert first.status_code == 200 and second.status_code == 200, first.text
+        shift = api("GET", "/sales/shifts/current", c["token"]).json()
+        assert shift["id"] == new_shift and shift["float_ngwee"] == 20000 and shift["orders"] == 2
+        # Opening another offline till while this one is open never makes a second till.
+        other = uuid.uuid4().hex
+        r = offline_sale(g["gid"], other)
+        assert r.status_code == 200 and any("already open" in n for n in r.json()["notes"])
+        assert api("GET", "/sales/shifts/current", c["token"]).json()["id"] == new_shift
+    finally:
+        api("PUT", "/offline/policy", owner, json={"hours": 12, "open_till": False})

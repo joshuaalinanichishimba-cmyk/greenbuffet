@@ -28,6 +28,7 @@ What the server enforces, not the screen:
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
@@ -49,6 +50,9 @@ from app.services.audit import record
 router = APIRouter(prefix="/offline", tags=["offline"])
 
 HOURS_KEY = "offline.pass_hours"
+# Whether a cashier may open a till while offline. Off unless the owners
+# switch it on: a till opened offline has a float nobody checked online.
+OPEN_TILL_KEY = "offline.open_till"
 DEFAULT_HOURS = 12
 MAX_HOURS = 72
 POLICY_VERSION = 1
@@ -91,8 +95,32 @@ def _device_out(d: OfflineDevice, db: Session) -> dict:
         "reported_at": d.reported_at.isoformat() if d.reported_at else None,
         "reported_waiting": d.reported_waiting, "reported_waiting_ngwee": d.reported_waiting_ngwee,
         "reported_problems": d.reported_problems, "app_version": d.app_version,
+        "diagnostics": _diag(d.diagnostics),
         "people": list(people.values()),
     }
+
+
+def _diag(text: str) -> dict:
+    try:
+        return json.loads(text) if text else {}
+    except ValueError:
+        return {}
+
+
+# Only these facts are kept from a device's diagnostics; anything else it
+# sends is dropped, so nothing personal or secret can be stored this way.
+DIAG_KEYS = {"worker": 40, "worker_cache": 60, "update_waiting": 5, "installed": 5, "secure": 5, "db_version": 10,
+             "storage_used_mb": 12, "storage_quota_mb": 12, "persisted": 5, "unsent_events": 10,
+             "last_sync_error": 200, "browser": 120, "screen": 20, "online_flag": 5}
+
+
+def _clean_diag(raw: dict) -> str:
+    out = {}
+    for k, limit in DIAG_KEYS.items():
+        if k in raw and raw[k] is not None:
+            v = raw[k]
+            out[k] = v if isinstance(v, (bool, int, float)) else str(v)[:limit]
+    return json.dumps(out, separators=(",", ":"))
 
 
 # ---- the server's public key ------------------------------------------------------
@@ -162,7 +190,9 @@ def list_devices(db: Session = Depends(get_db), user: User = Depends(can_view)) 
     return {
         "devices": [_device_out(d, db) for d in devices],
         "hours": setting_int(db, HOURS_KEY, DEFAULT_HOURS),
+        "open_till": setting_int(db, OPEN_TILL_KEY, 0) == 1,
         "can_manage": "offline.manage" in _perms(user),
+        "can_reauthorise": bool(_perms(user) & {"offline.manage", "it.repair"}),
         # From the records the server has. Sales still on a device it has not
         # heard from are not in these figures, and cannot be.
         "last_30_days": {
@@ -214,8 +244,31 @@ def revoke(device_id: str, body: DecideIn, db: Session = Depends(get_db), user: 
     return _device_out(d, db)
 
 
+@router.post("/devices/{device_id}/reauthorise")
+def reauthorise(device_id: str, body: DecideIn, db: Session = Depends(get_db),
+                user: User = Depends(requires("offline.manage", "it.repair"))) -> dict:
+    """Ends every pass on a device, so each person must sign in online and
+    prepare again before working offline on it. Used after a repair, a
+    suspicion or a change of staff. The device stays approved, and nothing
+    on it is deleted: its waiting sales are still sent."""
+    d = db.get(OfflineDevice, device_id)
+    if not d:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such device.")
+    now = _now()
+    ended = 0
+    for g in db.scalars(select(OfflineGrant).where(OfflineGrant.device_id == d.id,
+                                                   OfflineGrant.revoked_at.is_(None))).all():
+        g.revoked_at, g.revoked_why = now, "re-authorisation asked for"
+        ended += 1
+    record(db, user.name, "security", "Offline device re-authorisation asked for",
+           f"{d.name}: {ended} pass(es) ended. {body.reason.strip()}".strip(), d.id)
+    db.commit()
+    return _device_out(d, db) | {"passes_ended": ended}
+
+
 class PolicyIn(BaseModel):
     hours: int = Field(ge=1, le=MAX_HOURS)
+    open_till: bool | None = None
 
 
 @router.put("/policy")
@@ -227,8 +280,17 @@ def set_policy(body: PolicyIn, db: Session = Depends(get_db), user: User = Depen
     else:
         db.add(Setting(key=HOURS_KEY, value=str(body.hours), label="Hours an offline pass lasts"))
     record(db, user.name, "security", "Offline pass length changed", f"{before} to {body.hours} hours", HOURS_KEY)
+    if body.open_till is not None:
+        row = db.get(Setting, OPEN_TILL_KEY)
+        value = "1" if body.open_till else "0"
+        if row:
+            row.value = value
+        else:
+            db.add(Setting(key=OPEN_TILL_KEY, value=value, label="Cashiers may open a till while offline"))
+        record(db, user.name, "security", "Offline till opening " + ("allowed" if body.open_till else "not allowed"),
+               "Passes issued from now on carry this rule", OPEN_TILL_KEY)
     db.commit()
-    return {"hours": body.hours}
+    return {"hours": body.hours, "open_till": setting_int(db, OPEN_TILL_KEY, 0) == 1}
 
 
 # ---- passes ----------------------------------------------------------------------
@@ -270,12 +332,13 @@ def issue_pass(device_id: str, body: GrantIn, db: Session = Depends(get_db),
     for g in db.scalars(select(OfflineGrant).where(OfflineGrant.device_id == d.id, OfflineGrant.user_id == user.id,
                                                    OfflineGrant.revoked_at.is_(None))).all():
         g.revoked_at, g.revoked_why = now, "replaced by a newer pass"
+    scope = list(SCOPE) + (["open_till"] if setting_int(db, OPEN_TILL_KEY, 0) == 1 else [])
     grant = OfflineGrant(device_id=d.id, user_id=user.id, issued_at=now, expires_at=now + timedelta(hours=hours),
-                         scope=",".join(SCOPE), policy_version=POLICY_VERSION)
+                         scope=",".join(scope), policy_version=POLICY_VERSION)
     db.add(grant)
     db.flush()
     payload = {"v": 1, "gid": grant.id, "did": d.id, "uid": user.id, "name": user.name, "role": user.role.label,
-               "scope": list(SCOPE), "iat": int(now.timestamp()), "exp": int(grant.expires_at.timestamp()),
+               "scope": scope, "iat": int(now.timestamp()), "exp": int(grant.expires_at.timestamp()),
                "pv": POLICY_VERSION}
     d.last_seen_at = now
     record(db, user.name, "security", "Offline pass issued", f"{d.name}, {hours} hours", grant.id)
@@ -292,6 +355,7 @@ class ReportIn(BaseModel):
     app_version: str = Field(default="", max_length=40)
     synced: bool = False
     grant_id: str = Field(default="", max_length=32)
+    diagnostics: dict = Field(default_factory=dict)
 
 
 @router.post("/devices/{device_id}/report")
@@ -305,6 +369,8 @@ def report(device_id: str, body: ReportIn, db: Session = Depends(get_db), user: 
     d.last_seen_at, d.reported_at = now, now
     d.reported_waiting, d.reported_waiting_ngwee, d.reported_problems = body.waiting, body.waiting_ngwee, body.problems
     d.app_version = body.app_version
+    if body.diagnostics:
+        d.diagnostics = _clean_diag(body.diagnostics)
     if body.synced:
         d.last_sync_at = now
     grant_state = "none"
@@ -333,6 +399,8 @@ class EventIn(BaseModel):
     detail: str = Field(default="", max_length=300)
     user_id: str = Field(default="", max_length=32)
     user_name: str = Field(default="", max_length=80)
+    # An outage's length; a day at most, longer ones are cut there.
+    seconds: int = Field(default=0, ge=0, le=7 * 86400)
 
 
 class EventsIn(BaseModel):
@@ -357,7 +425,8 @@ def take_events(device_id: str, body: EventsIn, db: Session = Depends(get_db),
             continue
         at = e.at if e.at.tzinfo else e.at.replace(tzinfo=timezone.utc)
         db.add(OfflineEvent(id=e.id.lower(), device_id=device_id, user_id=e.user_id, user_name=e.user_name,
-                            kind=e.kind, detail=e.detail, at=at, received_at=now, sent_by=user.name))
+                            kind=e.kind, detail=e.detail, at=at, seconds=e.seconds if e.kind == "outage" else 0,
+                            received_at=now, sent_by=user.name))
         known.add(e.id.lower())
         added += 1
         if e.kind in ("pin_failed", "pin_locked"):

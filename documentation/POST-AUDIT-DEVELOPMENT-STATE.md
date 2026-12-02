@@ -1,5 +1,12 @@
 # Post-audit development state
 
+**Update, 2 December 2026 (1.31.0): offline operations finished, staging live**
+- **Staging is running** on the free plans: the API and its database on Render (blueprint `render-staging.yaml`, branch `analytics`), the screens on Vercel (`greenbuffet-staging`). Test data only, email and Lenco off. This is not production.
+- **Added:** fingerprint or face unlock offline, encrypted waiting sales, background sending, opening a till offline (owner switch, off by default), direct receipt printing, a stock guide, outages in Business analytics, the IT view of each till with re-authorisation. See section 17 of OFFLINE-OPERATIONS-GUIDE.md.
+- **Merged from the restaurant PC's branch:** the Alembic baseline, regenerated from the current models so it matches them, with a function to stamp an existing database at it (run by hand, never automatically); retired tables are never dropped automatically; staging and production refuse a test database and an http APP_URL, and refuse to start with test sign-in passwords switched on.
+- **Watch:** `scripts/run-pos.ps1` runs the server as production, so the `.env` it reads now needs `APP_URL` set to the https address people open. `serve.ps1` and `run.ps1` (development) are unaffected.
+- **Still waiting on hardware or decisions:** the local restaurant server, Lenco (sandbox keys), real phones and a real receipt printer, a paid production plan with a domain, off-site backups with a tested restore, uptime monitoring.
+
 **Update, 1 December 2026 (1.30.0): secure offline operations**
 - **What was added:** registered devices, signed offline passes with a PIN, signed offline sales, kitchen tickets, controlled updates, owner and IT pages. See OFFLINE-OPERATIONS-GUIDE.md.
 - **Fixed:** reopening the app offline no longer lets the last person carry on unchecked.

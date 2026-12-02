@@ -6,6 +6,7 @@ Run from the backend/ folder:
 import logging
 import re
 import uuid
+from contextlib import asynccontextmanager
 from pathlib import Path
 
 from sqlalchemy.exc import OperationalError
@@ -41,7 +42,33 @@ class _HideSecretsInUrls(logging.Filter):
 
 logging.getLogger("uvicorn.access").addFilter(_HideSecretsInUrls())
 
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    """Start-up check for staging and production. The switch that fills test
+    passwords on the sign-in screen belongs to development and the demo. The
+    sign-in code already ignores it here, but a database copied from a demo
+    with the switch still on is a sign that test data reached a real
+    deployment, so the server refuses to start until someone turns it off.
+    If the database is not answering yet, the server starts and the normal
+    sign-in rules still apply; the check runs again at the next start."""
+    if settings.secure_deployment:
+        from app.core import database
+        from app.models.access import Setting
+        try:
+            with database.SessionLocal() as db:
+                row = db.get(Setting, "signin.fill_passwords")
+        except OperationalError:
+            log.warning("Start-up check skipped: the database is not answering yet.")
+            row = None
+        if row is not None and str(row.value).strip().lower() == "true":
+            raise RuntimeError("The setting signin.fill_passwords is on in this database. It is for development "
+                               "and the demo only. Turn it off (set it to false) before starting "
+                               f"{settings.ENVIRONMENT}.")
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="The Green Buffet management system",
     version="1.0.0",
     description="Ordering, kitchen, inventory, accounting, HR and payroll for The Green Buffet.",

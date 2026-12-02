@@ -13,7 +13,27 @@ than the owners. The first owner on a new hosted database is made once, by
 hand, from the service's shell with python -m app.seed <email>, where the
 temporary password is shown only to the person running it.
 """
+from pathlib import Path
+
 from app.seed import seed
+
+BASELINE = "24caec6d2633"
+
+
+def stamp_existing_schema(connection) -> None:
+    """Records in an existing database that it matches the Alembic baseline,
+    without creating, changing or removing anything else. Retired tables
+    and old columns are left exactly as they are. Used once per database when
+    Alembic takes over schema changes; harmless to run again."""
+    from alembic import command
+    from alembic.config import Config
+
+    backend = Path(__file__).resolve().parents[1]
+    config = Config(str(backend / "alembic.ini"))
+    config.set_main_option("script_location", str(backend / "alembic"))
+    config.attributes["connection"] = connection
+    command.stamp(config, BASELINE)
+    connection.commit()
 
 
 def main() -> None:

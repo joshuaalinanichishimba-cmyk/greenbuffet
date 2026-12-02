@@ -278,6 +278,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
       <div class="kpis">
         <RouterLink to="/it/errors" class="kpi"><span class="kpi-label">Errors, last 24 h</span><span class="kpi-value">{{ data.overview.counts.errors_24h }}</span><span class="kpi-sub">{{ data.overview.counts.error_groups_open }} kinds not resolved</span></RouterLink>
         <RouterLink to="/it/security" class="kpi"><span class="kpi-label">Security events open</span><span class="kpi-value" :class="{ bad: data.overview.counts.security_high }">{{ data.overview.counts.security_open }}</span><span class="kpi-sub">{{ data.overview.counts.security_high }} high or critical</span></RouterLink>
+        <RouterLink to="/devices" class="kpi"><span class="kpi-label">Tills for offline use</span><span class="kpi-value">See all</span><span class="kpi-sub">Health, waiting sales, passes</span></RouterLink>
         <RouterLink to="/it/incidents" class="kpi"><span class="kpi-label">Incidents open</span><span class="kpi-value">{{ data.overview.counts.incidents_open }}</span><span class="kpi-sub">{{ data.overview.counts.tickets_open }} tickets open</span></RouterLink>
         <div class="kpi"><span class="kpi-label">Signed in now</span><span class="kpi-value">{{ data.overview.counts.sessions_open }}</span><span class="kpi-sub">devices with an open session</span></div>
       </div>

@@ -57,6 +57,10 @@ class OfflineDevice(Base):
     reported_waiting_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reported_problems: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     app_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    # The device's own health, as it last reported it (service worker, cache,
+    # local database version, storage, installed or not). Plain facts for IT;
+    # never names, tokens, PINs or keys.
+    diagnostics: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
 
 class OfflineGrant(Base):
@@ -89,5 +93,7 @@ class OfflineEvent(Base):
     kind: Mapped[str] = mapped_column(String(30), nullable=False)
     detail: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    # For an outage: how long the server could not be reached, from `at`.
+    seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     sent_by: Mapped[str] = mapped_column(String(80), default="", nullable=False)

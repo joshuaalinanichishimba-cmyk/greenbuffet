@@ -12,9 +12,12 @@ import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
 import {
   keepMenu, keepReady, keepReceiptHeader, keptMenu, keptReady, keptReceiptHeader, reachable, sent,
-  setAside, syncNow, takeOfflineSale, tryAgain, waiting, countPrint, type OfflineSale,
+  setAside, syncNow, takeOfflineSale, tryAgain, waiting, countPrint, keepOfflineShift, keptOfflineShift,
+  type OfflineSale, type OfflineShift,
 } from '../services/offline'
 import { busy as saleOpenForUpdates } from '../services/appUpdate'
+import { myPass } from '../services/offlineDevice'
+import { printDirect, receiptBytes, ticketBytes, thermalNote } from '../services/thermal'
 
 type CartLine = {
   product: MenuProduct
@@ -253,7 +256,12 @@ async function load() {
     // Kept on this device for the moment the network drops.
     keepMenu(c, p)
     api.get<{ shift_id: string | null; user_id: string; user_name: string }>('/sales/offline/ready')
-      .then((r) => keepReady(r)).catch(() => undefined)
+      .then(async (r) => {
+        await keepReady(r)
+        // The server has the till now (or a real one is open): the offline
+        // one is no longer needed on this device.
+        if (r.shift_id) await keepOfflineShift(r.user_id, null)
+      }).catch(() => undefined)
   } catch (e) {
     if (e instanceof ApiError && e.status === 0 && (await startOfflineTill())) return
     error.value = e instanceof ApiError ? e.message : 'Could not load the till.'
@@ -270,28 +278,81 @@ const offline = ref(false)
 const offlinePay = reactive({ open: false, tendered: '', saving: false })
 const offlineReceipt = ref<OfflineSale | null>(null)
 
+// A till opened offline: only when the owners allow it, which the person's
+// offline pass then says ("open_till"). The float is typed here, and the
+// server makes the till session when its first sale arrives.
+const offlineShift = ref<OfflineShift | null>(null)
+const mayOpenOffline = ref(false)
+const offlineFloat = ref('')
+
+async function openTillOffline() {
+  const me = session.user.value
+  const ngwee = Math.round(Number(offlineFloat.value || '0') * 100)
+  if (!me || !Number.isFinite(ngwee) || ngwee < 0) {
+    error.value = 'Type the float in kwacha, for example 200.'
+    return
+  }
+  const opened: OfflineShift = { id: crypto.randomUUID().replace(/-/g, ''), opened_at: new Date().toISOString(),
+    float_ngwee: ngwee }
+  await keepOfflineShift(me.id, opened)
+  error.value = ''
+  mayOpenOffline.value = false
+  await startOfflineTill()
+}
+
 async function startOfflineTill(): Promise<boolean> {
   const me = session.user.value
   if (!me) return false
-  const [menu, ready] = await Promise.all([keptMenu(), keptReady(me.id)])
-  if (!menu || !ready?.shift_id) {
+  const [menu, ready, local, pass] = await Promise.all([keptMenu(), keptReady(me.id), keptOfflineShift(me.id),
+    myPass(me.id)])
+  offlineShift.value = local
+  const shiftId = ready?.shift_id ?? local?.id ?? null
+  if (!menu || !shiftId) {
+    mayOpenOffline.value = !!menu && !!pass && pass.state === 'ready' && pass.scope.includes('open_till')
     error.value = !menu
       ? 'No connection to the server, and this device has not loaded the menu before. Cash sales offline need the till to have opened once with the network up.'
-      : 'No connection to the server, and your till was not open when it was last reached. Open the till once the connection is back.'
+      : mayOpenOffline.value
+        ? 'No connection to the server, and your till is not open. The owners allow opening it offline: count the float below.'
+        : 'No connection to the server, and your till was not open when it was last reached. Open the till once the connection is back.'
     return false
   }
   offline.value = true
   categories.value = menu.categories
   products.value = menu.products
   shift.value = {
-    id: ready.shift_id, opened_by: me.name, opened_at: '', float_ngwee: 0, closed_at: null, closed_by: null,
+    id: shiftId, opened_by: me.name, opened_at: '', float_ngwee: 0, closed_at: null, closed_by: null,
     expected_ngwee: null, counted_ngwee: null, variance_ngwee: null, note: '', is_open: true, orders: 0,
     sales_ngwee: 0, cash_ngwee: null, by_method: [],
   }
   menuKeptAt.value = menu.at
+  portionsAtLoad.value = ready?.portions_left ?? {}
+  stockAsOf.value = ready?.stock_as_of ?? ''
   return true
 }
 const menuKeptAt = ref('')
+
+// Stock while offline: how many the stock on record could make when the till
+// last loaded, less what this device has sold offline since. Other tills'
+// sales are not known here, so it is a guide, said so on screen, and a low or
+// zero figure warns but never stops a sale the customer has already chosen.
+const portionsAtLoad = ref<Record<string, number>>({})
+const stockAsOf = ref('')
+const LOW_PORTIONS = 5
+const portionsLeft = computed(() => {
+  const left: Record<string, number> = { ...portionsAtLoad.value }
+  const since = stockAsOf.value ? Date.parse(stockAsOf.value) : 0
+  for (const sale of waiting.value) {
+    if (Date.parse(sale.taken_at) < since) continue
+    for (const line of sale.lines) if (line.product_id in left) left[line.product_id] -= line.quantity
+  }
+  return left
+})
+function stockNote(productId: string): string {
+  if (!offline.value || !(productId in portionsLeft.value)) return ''
+  const n = portionsLeft.value[productId]
+  if (n <= 0) return 'None left on record'
+  return n <= LOW_PORTIONS ? `About ${n} left` : ''
+}
 
 // When the server answers again, the till goes back to normal by itself,
 // unless a sale is half way through.
@@ -332,6 +393,8 @@ async function takeOfflineCash() {
   try {
     const saved = await takeOfflineSale({
       user_id: me.id, user_name: me.name, shift_id: shift.value.id,
+      offline_shift: offlineShift.value && offlineShift.value.id === shift.value.id
+        ? { opened_at: offlineShift.value.opened_at, float_ngwee: offlineShift.value.float_ngwee } : undefined,
       order_type: customer.order_type, customer_name: customer.name.trim(), note: '',
       charged_ngwee: total.value, tendered_ngwee: given,
       lines: cart.value.map((line) => ({
@@ -378,9 +441,13 @@ async function printOffline(sale: OfflineSale, what: 'receipt' | 'ticket') {
   if (what === 'receipt') {
     receipt.value = await receiptFromSale(sale, before > 0)
     printMode.value = 'receipt'
+    // Straight to a connected receipt printer when there is one; the print
+    // window otherwise, so printing never simply fails.
+    if (await printDirect(receiptBytes(receipt.value))) return
   } else {
     ticket.value = { sale, reprint: before > 0 }
     printMode.value = 'ticket'
+    if (await printDirect(ticketBytes(sale, before > 0))) return
   }
   await nextTick()
   window.print()
@@ -731,6 +798,7 @@ async function printReceipt() {
   // An offline sale's receipt counts its prints, so a second one says REPRINT.
   if (offlineReceipt.value) return printOffline(offlineReceipt.value, 'receipt')
   printMode.value = 'receipt'
+  if (receipt.value && await printDirect(receiptBytes(receipt.value))) return
   await nextTick()
   window.print()
 }
@@ -767,7 +835,21 @@ function startNextOrder() {
         Each sale is saved on this device and sent as soon as the server answers.
         No discounts, promotion codes or stamp cards until then. Card, mobile money and Lenco payments
         need the internet and are off: they never show as paid without the payment provider's answer.
+        <template v-if="stockAsOf"><br />Stock figures are from
+          {{ new Date(stockAsOf).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }}, less what this
+          till has sold since. Other tills' sales are not counted, so treat them as a guide.</template>
       </p>
+      <p v-if="thermalNote" class="notice">{{ thermalNote }}</p>
+      <section v-if="mayOpenOffline && !offline" class="panel held">
+        <b>Open the till offline</b>
+        <p class="muted small">Count the cash in the drawer. The owners will see that this till was opened offline,
+          and its float is checked when the till is counted.</p>
+        <div class="row">
+          <input v-model="offlineFloat" class="input" inputmode="decimal" placeholder="Float in kwacha, e.g. 200"
+                 aria-label="Float in kwacha" />
+          <button class="btn-primary" @click="openTillOffline">Open the till offline</button>
+        </div>
+      </section>
       <section v-if="myWaiting.length" class="panel held">
         <b>On this device, waiting to send ({{ myWaiting.length }})</b>
         <ul class="waiting-list">
@@ -1065,6 +1147,7 @@ function startNextOrder() {
                   <b>{{ p.name }}</b>
                   <span class="price">{{ kwacha(p.price_ngwee) }}</span>
                   <small v-if="!p.is_available">Sold out</small>
+                  <small v-else-if="stockNote(p.id)" class="low">{{ stockNote(p.id) }}</small>
                   <small v-else-if="p.option_groups.length">{{ p.option_groups.length }} {{ p.option_groups.length === 1 ? 'choice' : 'choices' }}</small>
                 </button>
               </li>
@@ -1282,6 +1365,7 @@ function startNextOrder() {
 <style scoped>
 .open-till, .shift-bar, .closing, .done, .paying, .problems { margin-bottom: 1rem; }
 .offline-note { margin: 0 0 1rem; }
+.tile .low { color: var(--warn); font-weight: 700; }
 .waiting-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .5rem; }
 .waiting-list li { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .problems ul { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .6rem; }

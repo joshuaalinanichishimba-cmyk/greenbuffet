@@ -31,8 +31,10 @@
  */
 import { ref, toRaw } from 'vue'
 import { ApiError, APP_VERSION, api } from './api'
+import { updateReady, workerState, workerVersion } from './appUpdate'
+import { install } from './install'
 import {
-  lastSynced, onAfterSync, problemCount, store, useSaleSigner, waiting, waitingCount, waitingNgwee,
+  DB_VERSION, lastSyncError, lastSynced, onAfterSync, onOutage, problemCount, store, useSaleSigner, waiting, waitingCount, waitingNgwee,
   type OfflineSale,
 } from './offline'
 
@@ -62,6 +64,15 @@ interface StoredPass {
   next_try_at: number
   locked: boolean
   prepared_at: string
+  // Fingerprint or face unlock, when the person set it up on this device.
+  biometric?: Biometric
+}
+
+interface Biometric {
+  credential_id: string
+  public_key: string // SubjectPublicKeyInfo, base64url
+  algorithm: number // COSE: -7 is ES256, -257 is RS256
+  added_at: string
 }
 
 export interface DeviceInfo {
@@ -79,6 +90,8 @@ export interface PassSummary {
   role: string
   expires_at: string
   state: 'ready' | 'expired' | 'locked'
+  biometric: boolean
+  scope: string[]
 }
 
 const PIN_ITERATIONS = 310_000
@@ -224,6 +237,8 @@ async function refreshPasses(): Promise<void> {
   passes.value = (await allPasses()).map((p) => ({
     user_id: p.user_id, name: p.name, role: p.role, expires_at: new Date(p.payload.exp * 1000).toISOString(),
     state: p.locked ? 'locked' : p.payload.exp * 1000 <= now ? 'expired' : 'ready',
+    biometric: !!p.biometric,
+    scope: p.payload.scope,
   }))
 }
 
@@ -247,10 +262,12 @@ export async function prepareOffline(userId: string, pin: string): Promise<PassS
     throw new Error('The pass the server sent could not be checked on this device. Try again.')
   }
   const salt = crypto.getRandomValues(new Uint8Array(16))
+  const before = (await allPasses()).find((x) => x.user_id === userId)
   const stored: StoredPass = {
     user_id: userId, name: checked.name, role: checked.role, pass: out.pass, payload: checked,
     salt: b64(salt), verifier: await pinHash(pin, salt, PIN_ITERATIONS), iterations: PIN_ITERATIONS,
     failures: 0, next_try_at: 0, locked: false, prepared_at: new Date().toISOString(),
+    biometric: before?.biometric,
   }
   await store.put('passes', stored)
   await sawTime(Math.max(Date.parse(out.server_time), Date.now()))
@@ -279,7 +296,18 @@ export type UnlockResult =
   | { ok: false; reason: string; wait_seconds?: number }
 
 /** The offline sign-in. Everything here runs on the device, without the server. */
+/** The offline sign-in. Everything here runs on the device, without the
+ * server: the pass is checked the same way whether the person proves who
+ * they are with their PIN or with the fingerprint or face set up here. */
 export async function unlockOffline(userId: string, pin: string): Promise<UnlockResult> {
+  return unlock(userId, { pin })
+}
+
+export async function unlockWithBiometric(userId: string): Promise<UnlockResult> {
+  return unlock(userId, { biometric: true })
+}
+
+async function unlock(userId: string, how: { pin?: string; biometric?: boolean }): Promise<UnlockResult> {
   if (!supported()) return { ok: false, reason: 'This browser cannot do offline sign-in.' }
   const info = device.value ?? (await loadDevice())
   if (!info) return { ok: false, reason: 'This device has not been registered for offline access.' }
@@ -287,7 +315,7 @@ export async function unlockOffline(userId: string, pin: string): Promise<Unlock
   const p = (await allPasses()).find((x) => x.user_id === userId)
   if (!p) return { ok: false, reason: 'Offline access is not prepared for you on this device.' }
   if (p.locked) {
-    return { ok: false, reason: 'Too many wrong PINs. Offline sign-in is locked for you on this device until you sign in online.' }
+    return { ok: false, reason: 'Too many failed tries. Offline sign-in is locked for you on this device until you sign in online.' }
   }
   const now = Date.now()
   if (p.next_try_at > now) {
@@ -305,22 +333,145 @@ export async function unlockOffline(userId: string, pin: string): Promise<Unlock
   if (payload.exp * 1000 <= now) {
     return { ok: false, reason: 'Your offline access has expired. Online verification is required.' }
   }
-  const given = await pinHash(pin, unb64(p.salt), p.iterations)
-  if (!sameText(given, p.verifier)) {
+  let proved = false
+  let what = 'PIN'
+  if (how.biometric) {
+    what = 'fingerprint or face'
+    if (!p.biometric) return { ok: false, reason: 'Fingerprint or face unlock is not set up for you on this device.' }
+    try {
+      proved = await checkBiometric(p.biometric)
+    } catch {
+      // Cancelled, timed out or not recognised: not a wrong guess, so it is
+      // not counted, and the PIN still works.
+      return { ok: false, reason: 'The fingerprint or face check did not finish. Try again, or use your PIN.' }
+    }
+  } else {
+    proved = sameText(await pinHash(how.pin ?? '', unb64(p.salt), p.iterations), p.verifier)
+  }
+  if (!proved) {
     const failures = p.failures + 1
     const locked = failures >= LOCK_AFTER
     const wait = failures <= FREE_TRIES ? 0 : 30 * 2 ** (failures - FREE_TRIES - 1)
     await store.put('passes', { ...p, failures, locked, next_try_at: locked ? 0 : now + wait * 1000 })
-    await logEvent(locked ? 'pin_locked' : 'pin_failed', `Wrong PIN (${failures})`, p.user_id, p.name)
+    await logEvent(locked ? 'pin_locked' : 'pin_failed', `Wrong ${what} (${failures})`, p.user_id, p.name)
     await refreshPasses()
     return locked
-      ? { ok: false, reason: 'Too many wrong PINs. Offline sign-in is now locked for you on this device until you sign in online.' }
-      : { ok: false, reason: wait ? `Wrong PIN. Wait ${wait} seconds before the next try.` : 'Wrong PIN.', wait_seconds: wait || undefined }
+      ? { ok: false, reason: 'Too many failed tries. Offline sign-in is now locked for you on this device until you sign in online.' }
+      : { ok: false, reason: wait ? `Wrong ${what}. Wait ${wait} seconds before the next try.` : `Wrong ${what}.`,
+          wait_seconds: wait || undefined }
   }
   await store.put('passes', { ...p, failures: 0, next_try_at: 0 })
   await sawTime(now)
-  await logEvent('unlock', 'Offline sign-in', p.user_id, p.name)
+  await logEvent('unlock', how.biometric ? 'Offline sign-in (fingerprint or face)' : 'Offline sign-in (PIN)', p.user_id, p.name)
   return { ok: true, payload }
+}
+
+// ---- fingerprint or face ---------------------------------------------------------
+//
+// Uses the device's own screen lock (Windows Hello, Touch ID, Android's
+// fingerprint or face unlock) through WebAuthn. The fingerprint or face never
+// leaves the device or reaches this app: the device's security chip signs a
+// fresh random challenge, and this code checks that signature with the
+// public key kept when it was set up, and that the device says the person
+// was verified (not just present). It needs the offline pass all the same,
+// and the PIN keeps working beside it.
+
+export async function biometricAvailable(): Promise<boolean> {
+  try {
+    return !!window.PublicKeyCredential
+      && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()
+  } catch {
+    return false
+  }
+}
+
+/** Signed in online, with a pass on this device: sets up fingerprint or face. */
+export async function addBiometric(userId: string, userName: string): Promise<void> {
+  const p = (await allPasses()).find((x) => x.user_id === userId)
+  if (!p) throw new Error('Prepare offline access with a PIN first.')
+  const cred = await navigator.credentials.create({
+    publicKey: {
+      challenge: crypto.getRandomValues(new Uint8Array(32)),
+      rp: { name: 'The Green Buffet', id: window.location.hostname },
+      user: { id: enc.encode(`gb-offline-${userId}`), name: userName, displayName: userName },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required',
+        residentKey: 'discouraged' },
+      timeout: 60_000,
+      attestation: 'none',
+    },
+  }) as PublicKeyCredential | null
+  if (!cred) throw new Error('Fingerprint or face was not set up.')
+  const response = cred.response as AuthenticatorAttestationResponse
+  const spki = response.getPublicKey?.()
+  const algorithm = response.getPublicKeyAlgorithm?.()
+  if (!spki || (algorithm !== -7 && algorithm !== -257)) {
+    throw new Error('This browser cannot set up fingerprint or face unlock for offline use. Keep using the PIN.')
+  }
+  await store.put('passes', { ...p, biometric: { credential_id: b64(cred.rawId), public_key: b64(spki), algorithm,
+    added_at: new Date().toISOString() } })
+  await logEvent('biometric_added', 'Fingerprint or face unlock set up', p.user_id, p.name)
+  await refreshPasses()
+}
+
+export async function removeBiometric(userId: string): Promise<void> {
+  const p = (await allPasses()).find((x) => x.user_id === userId)
+  if (!p?.biometric) return
+  await store.put('passes', { ...p, biometric: undefined })
+  await logEvent('biometric_removed', 'Fingerprint or face unlock removed', p.user_id, p.name)
+  await refreshPasses()
+}
+
+async function checkBiometric(b: Biometric): Promise<boolean> {
+  const challenge = crypto.getRandomValues(new Uint8Array(32))
+  const got = await navigator.credentials.get({
+    publicKey: { challenge, allowCredentials: [{ type: 'public-key', id: unb64(b.credential_id) }],
+      userVerification: 'required', rpId: window.location.hostname, timeout: 60_000 },
+  }) as PublicKeyCredential | null
+  if (!got) throw new Error('cancelled')
+  const r = got.response as AuthenticatorAssertionResponse
+  const client = JSON.parse(new TextDecoder().decode(r.clientDataJSON)) as { type: string; challenge: string; origin: string }
+  if (client.type !== 'webauthn.get' || client.challenge !== b64(challenge) || client.origin !== window.location.origin) {
+    return false
+  }
+  const data = new Uint8Array(r.authenticatorData)
+  const rpHash = new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(window.location.hostname)))
+  if (!rpHash.every((v, i) => v === data[i])) return false
+  const flags = data[32]
+  if (!(flags & 0x01) || !(flags & 0x04)) return false // present and verified
+  const signed = new Uint8Array(data.length + 32)
+  signed.set(data, 0)
+  signed.set(new Uint8Array(await crypto.subtle.digest('SHA-256', r.clientDataJSON)), data.length)
+  if (b.algorithm === -7) {
+    const key = await crypto.subtle.importKey('spki', unb64(b.public_key), { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+    return crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key, derToRaw(new Uint8Array(r.signature)), signed)
+  }
+  const key = await crypto.subtle.importKey('spki', unb64(b.public_key), { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' },
+    false, ['verify'])
+  return crypto.subtle.verify('RSASSA-PKCS1-v1_5', key, r.signature, signed)
+}
+
+/** WebAuthn gives ECDSA signatures in DER; WebCrypto wants r||s. */
+function derToRaw(der: Uint8Array): Uint8Array {
+  let i = 2
+  if (der[1] & 0x80) i += der[1] & 0x7f
+  const part = () => {
+    i += 1 // INTEGER tag
+    const len = der[i]
+    i += 1
+    let v = der.slice(i, i + len)
+    i += len
+    while (v.length > 32 && v[0] === 0) v = v.slice(1)
+    const out = new Uint8Array(32)
+    out.set(v, 32 - v.length)
+    return out
+  }
+  const r = part()
+  const s2 = part()
+  const raw = new Uint8Array(64)
+  raw.set(r, 0)
+  raw.set(s2, 32)
+  return raw
 }
 
 /** A successful online sign-in clears that person's wrong-PIN lock. */
@@ -346,6 +497,15 @@ async function signSale(sale: OfflineSale): Promise<Partial<OfflineSale>> {
 }
 useSaleSigner(signSale)
 
+// Outages are only recorded on a registered device: the server keeps them
+// against the device, and an unregistered one has nowhere to send them.
+onOutage(async (startedAt, seconds) => {
+  const info = device.value ?? (await loadDevice())
+  if (!info) return
+  const minutes = Math.round(seconds / 6) / 10
+  await logEvent('outage', `Server out of reach for ${minutes} min`, '', '', startedAt, Math.min(seconds, 7 * 86400))
+})
+
 // ---- the device's own record ---------------------------------------------------
 
 interface LocalEvent {
@@ -356,12 +516,14 @@ interface LocalEvent {
   user_id: string
   user_name: string
   sent: boolean
+  seconds?: number
 }
 
-export async function logEvent(kind: string, detail = '', userId = '', userName = ''): Promise<void> {
+export async function logEvent(kind: string, detail = '', userId = '', userName = '', at?: string,
+  seconds?: number): Promise<void> {
   try {
-    await store.put('events', { id: crypto.randomUUID(), at: new Date().toISOString(), kind, detail: detail.slice(0, 300),
-      user_id: userId, user_name: userName, sent: false } satisfies LocalEvent)
+    await store.put('events', { id: crypto.randomUUID(), at: at ?? new Date().toISOString(), kind,
+      detail: detail.slice(0, 300), user_id: userId, user_name: userName, sent: false, seconds } satisfies LocalEvent)
   } catch {
     /* storage blocked: nothing to keep it in */
   }
@@ -381,7 +543,8 @@ async function sendEvents(): Promise<void> {
   const unsent = all.filter((e) => !e.sent).slice(0, 400)
   if (unsent.length) {
     await api.post(`/offline/devices/${device.value.id}/events`, {
-      events: unsent.map(({ id, at, kind, detail, user_id, user_name }) => ({ id, at, kind, detail, user_id, user_name })),
+      events: unsent.map(({ id, at, kind, detail, user_id, user_name, seconds }) =>
+        ({ id, at, kind, detail, user_id, user_name, seconds: seconds ?? 0 })),
     })
     for (const e of unsent) await store.put('events', { ...e, sent: true })
   }
@@ -414,7 +577,7 @@ export async function reportIn(userId: string, synced = false): Promise<void> {
     const r = await api.post<{ device: string; revoke_reason: string; pass: string; server_time: string }>(
       `/offline/devices/${info.id}/report`, {
         waiting: waitingCount.value, waiting_ngwee: waitingNgwee.value, problems: problemCount.value,
-        app_version: APP_VERSION, synced, grant_id: mine?.payload.gid ?? '',
+        app_version: APP_VERSION, synced, grant_id: mine?.payload.gid ?? '', diagnostics: await diagnostics(),
       })
     await sawTime(Date.parse(r.server_time))
     if (r.device === 'unknown') {
@@ -449,6 +612,23 @@ export function reportAfterSync(userId: string) {
 onAfterSync((ok) => {
   if (reportingFor) reportIn(reportingFor, ok).catch(() => undefined)
 })
+
+// ---- what the device tells IT about itself -----------------------------------------
+
+/** Plain facts about this device for the IT view of every till. No names,
+ * customers, tokens, PINs or keys: the server also keeps only known fields. */
+export async function diagnostics(): Promise<Record<string, unknown>> {
+  const figures = await storageFigures()
+  return {
+    worker: workerState.value, worker_cache: await workerVersion(), update_waiting: updateReady.value,
+    installed: install.installed.value, secure: window.isSecureContext, db_version: DB_VERSION,
+    storage_used_mb: figures ? Math.round(figures.usage / 104857.6) / 10 : null,
+    storage_quota_mb: figures ? Math.round(figures.quota / 1048576) : null,
+    persisted: persisted.value, unsent_events: await unsentEvents(),
+    last_sync_error: lastSyncError.value, browser: navigator.userAgent.slice(0, 120),
+    screen: `${window.screen.width}x${window.screen.height}`, online_flag: navigator.onLine,
+  }
+}
 
 // ---- keeping the storage ------------------------------------------------------------
 

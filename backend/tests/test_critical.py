@@ -70,7 +70,7 @@ def test_retired_history_is_kept_and_only_made_optional():
 # ---- B. unsafe settings stop the server --------------------------------------------
 
 def _settings(**values):
-    base = {"ENVIRONMENT": "production", "JWT_SECRET": STRONG, "EMAIL_MODE": "smtp",
+    base = {"ENVIRONMENT": "production", "JWT_SECRET": STRONG, "EMAIL_MODE": "smtp", "APP_URL": "https://app.example.co.zm",
             "DATABASE_URL": "postgresql+psycopg://gb:pw@db.example.internal:5432/greenbuffet"}
     base.update(values)
     return Settings(_env_file=None, **base)
@@ -120,8 +120,11 @@ def test_open_or_unencrypted_addresses_refused_in_production(values):
 def test_the_cloud_and_the_restaurant_network_addresses_are_accepted():
     cloud = _settings(CORS_ORIGINS="https://app.example.co.zm", APP_URL="https://app.example.co.zm")
     assert cloud.cors_list == ["https://app.example.co.zm"]
-    # The counter computer serves the till over the restaurant's own network.
-    assert _settings(CORS_ORIGINS="http://192.168.1.20:8000", APP_URL="http://192.168.1.20:8000")
+    # The counter computer may still be called from the restaurant's own
+    # network, but in production the address in reset emails must be https.
+    assert _settings(CORS_ORIGINS="http://192.168.1.20:8000", APP_URL="https://pos.greenbuffet.example")
+    with pytest.raises(ValueError, match="APP_URL"):
+        _settings(CORS_ORIGINS="http://192.168.1.20:8000", APP_URL="http://192.168.1.20:8000")
     # A Render connection string is accepted as given and given the right driver.
     render = _settings(DATABASE_URL="postgresql://gb:pw@dpg-abc123-a.frankfurt-postgres.render.com/greenbuffet")
     assert render.DATABASE_URL.startswith("postgresql+psycopg://")

@@ -53,6 +53,8 @@ def records(ctx: Ctx, kind: str, f: dict, page: int) -> dict:
             stmt = stmt.where(Order.created_by == f["cashier"])
         if f.get("discounted"):
             stmt = stmt.where(Order.discount_ngwee > 0)
+        if f.get("offline"):
+            stmt = stmt.where(Order.offline_id.is_not(None))
         if f.get("product"):
             stmt = stmt.where(Order.id.in_(select(OrderLine.order_id).where(OrderLine.product_name == f["product"])))
         if f.get("category"):

@@ -58,6 +58,7 @@ owners. Nothing in that column was bought or switched on.
 | 29 | Push notifications | Moved to 29 | Needs https and a push service. In-system and email notices work |
 | 82–84 | Offline cash sales | Done (27) | IndexedDB queue, saved before the receipt; one id one sale (unique index); server re-prices and dates to the sale; price gaps and late arrivals told to owners; works for whoever was signed in, signing in fresh needs the server |
 | 85 | Kitchen during outages | Done (27) | Printed receipt is the ticket; recent offline sales reach the board on sending, older ones are recorded as served |
+| 82–85 (1.30–1.31) | Secure offline operations | Done, browser-tested | Registered devices, signed passes with PIN or fingerprint, signed and encrypted waiting sales, background sending, offline till opening by owner rule, kitchen tickets and direct receipt printing, stock guide, outages in analytics, IT view. Not done: local restaurant server, Lenco offline, real-device tests. See OFFLINE-OPERATIONS-GUIDE.md |
 
 ## Selling and payments (30–37)
 
@@ -157,4 +158,4 @@ owners. Nothing in that column was bought or switched on.
 | 27 | Installable app and offline cash sales | Done |
 | 28 | Spending, month end, checklists, food safety, equipment, rota, handover, reports, security summary | Done |
 | 28b | Bank reconciliation, overtime and corrections, dual approval for owner actions | Nothing |
-| 29 | Vercel + Render production, CI, monitoring, storage, recovery, go-live checklist, costs | Accounts, domain, approval to pay |
+| 29 | Vercel + Render production, CI, monitoring, storage, recovery, go-live checklist, costs | Staging is live on the free plans (2 Dec). Production needs a domain, a paid plan and approval to pay |

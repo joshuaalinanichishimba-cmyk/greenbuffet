@@ -2,7 +2,7 @@
 
 How The Green Buffet keeps selling when the internet is down, how it stays safe while it does, and what it cannot do. Each part starts in plain words, then gives the technical detail for developers.
 
-Version 1.30.0, 1 December 2026.
+Version 1.31.0, 2 December 2026. Section 17 lists what 1.31.0 added.
 
 ---
 
@@ -57,7 +57,7 @@ Classified against the offline specification.
 
 - **PWA (Progressive Web App).** The system is a website that the phone or computer can install like an app. It gets an icon, opens full screen, and can open without the internet.
 - **Service worker.** A small script the browser runs beside the app. It keeps a copy of the screens (HTML, scripts, styles, fonts and icons) in the browser's **Cache Storage**, and serves that copy when the network fails. It never keeps data from the server: nothing under `/api/` is cached.
-- **IndexedDB.** A small database inside the browser on that device. The till keeps the menu, the open till, offline sales, offline passes and its own event record there. It survives closing the browser and restarting the computer. It is **not encrypted** and **not guaranteed forever** (see section 10).
+- **IndexedDB.** A small database inside the browser on that device. The till keeps the menu, the open till, offline sales, offline passes and its own event record there. It survives closing the browser and restarting the computer. Since 1.31.0 each waiting sale is **encrypted** with a key the browser will not hand out; the store is still **not guaranteed forever** (see section 10).
 - **Offline pass.** A short note signed by the server: "this person may sell for cash on this device until this time". The device can check the signature but cannot change the note.
 - **Device key.** A key pair the browser makes on the till. The browser will sign with the private half but never hands it out, not even to the app's own code. The server keeps the public half.
 
@@ -247,7 +247,7 @@ There is no button anywhere to delete waiting sales. A problem sale can only be 
 
 **Revocation** reaches a device only when it reconnects. Until then a stolen till can sell for cash until its passes expire. Those sales are marked if they arrive after the revocation time.
 
-**Local storage** (IndexedDB) is not encrypted. It holds no passwords, PINs or tokens. It does hold customer first names typed on orders, and the menu. Its limits:
+**Local storage** (IndexedDB). It holds no passwords, PINs or tokens. Since 1.31.0 each waiting sale, including any customer first name typed on it, is encrypted with AES-GCM under a key the browser made on that till and will not export. Someone who copies the browser's files to another computer gets unreadable sales. Someone who can run code in the app on the till itself (the same browser profile, signed in to the computer) can still read them, because the app must. The menu is not encrypted; it is not secret. Its limits:
 - It can be lost if the browser's data is cleared, the device is lost or broken, or the browser evicts storage when the disk is full.
 - The till asks for **persistent storage** and warns when space is low.
 - Send waiting sales as soon as possible after an outage.
@@ -338,7 +338,10 @@ Offline software does not help when the power goes.
 | `frontend/src/views/ThisDeviceView.vue` | Registration, pass, connection, diagnostics |
 | `frontend/src/views/OfflineDevicesView.vue` | The owners' and IT's page |
 | `frontend/public/sw.js` | Caches the screens; updates wait to be applied |
-| `backend/tests/test_offline_devices.py` | 12 API tests: approval, signed passes, impostor keys, permissions, signatures, revocation, duplicates, manager sending, events, policy |
+| `backend/tests/test_offline_devices.py` | 17 API tests: approval, signed passes, impostor keys, permissions, signatures, revocation, duplicates, manager sending, events, policy, outages, diagnostics, re-authorisation, stock guide, opening the till offline |
+| `backend/tests/browser/offline_extras.py` | The 1.31.0 additions in a real browser: 8 checks |
+| `frontend/src/services/thermal.ts` | Printing straight to a USB serial receipt printer (ESC/POS) |
+| `backend/app/services/analytics/sections_c.py` | The Offline selling and outages section of Business analytics |
 | `backend/tests/browser/offline_day.py` | The business day in a real browser: 18 checks |
 
 ## 16. How it was tested
@@ -363,3 +366,38 @@ All on the isolated test server and database. No real email, payment or business
   - a real power cut.
 
 This is a local test result, not a statement that the system is ready for production.
+
+---
+
+## 17. Added in 1.31.0
+
+Everything here was partly done in 1.30.0 or listed as left to do.
+
+**Fingerprint or face unlock.**
+- On **This device**, a cashier with a pass can add their fingerprint or face (whatever the phone or computer offers: Windows Hello, Touch ID, Android fingerprint).
+- At Offline Mode they then press **Use fingerprint or face instead** in place of typing the PIN.
+- The PIN still works and is still required to prepare the pass. The fingerprint never leaves the device: the browser only confirms "the same person who set this up is here", and the till checks that answer's signature itself.
+- It needs an https address, like the rest of offline sign-in.
+- Technical: WebAuthn with a platform authenticator and user verification required. The credential's public key is kept with the pass; on unlock the till checks the challenge, origin, relying-party hash, the user-present and user-verified flags, and the ES256 or RS256 signature. Attempt limits and clock checks are the same as for the PIN.
+
+**Encrypted waiting sales.** See section 10. Sales kept by 1.30.0 are encrypted the first time 1.31.0 starts. A sale the till can no longer read (its key was lost with the browser data) is shown as a problem sale, never silently dropped.
+
+**Sending in the background.** On Chrome and Edge, including Android, the till asks the browser to send waiting sales when the connection returns, even if the app was closed (Background Sync, tag `gb-send-sales`). Limits: Safari and Firefox do not offer this, so there the sales go the next time the app is opened; the browser decides when to run it; and sending still needs a cashier to have signed in online on that till since the outage began, because the server must know who is sending.
+
+**Opening the till offline.** Owners can allow it under **Offline devices**, policy, **Cashiers may open a till while offline** (off by default). With it on, a pass prepared afterwards includes it. A cashier with no open till can then type the opening float and start selling. When the sales arrive, the server opens that till shift with the offline opening time and float. If the cashier already had a till open on the server, the sales go to that one and are marked "already open" for the owners.
+
+**Receipt printer without the print window.** On a computer with Chrome or Edge, a USB thermal printer that shows up as a COM port can be connected once on **This device** (speed and paper width, test print). Receipts and kitchen tickets then print straight to it and the paper is cut. If it is not connected or stops answering, the normal print window is used, so printing never simply fails. Printers that appear only as Windows printers, and network printers, still use the print window. Not tested on a physical printer.
+
+**Stock guide on the till.** The pass carries how many portions of each dish the stock on record allows, at the time it was prepared. Offline, the till shows "About N left" or "None left on record". It is a guide: it does not stop a sale, it does not know about sales on other tills during the outage, and dishes with an ingredient that has no stock record show nothing.
+
+**Outages in Business analytics.** The till records when the server stopped answering and when it came back (gaps under a minute are ignored), and reports it on reconnecting. Business analytics has a new section, **Offline selling and outages**: number of outages, minutes offline, offline sales and their share, how long they took to arrive, and those marked for a look, by day, by till and by device, with a drill-down to the orders taken offline.
+
+**IT view.** IT now sees what each till last reported (service worker, cache, update waiting, storage, unsent events, last sending error, browser and screen), reached from the IT workspace. IT can **Ask for re-authorisation**, which ends every pass on that device so each cashier must prepare again online; it does not revoke the device. Only owners approve, revoke or change the rules.
+
+**Refresh the menu kept on this device** on **This device**, for after a price change.
+
+**Still not done:**
+- the local restaurant server (section 12, a proposal);
+- Lenco during an outage: Lenco is switched off, and electronic payments stay off offline;
+- testing on real phones, a physical receipt printer and a real power cut.
+

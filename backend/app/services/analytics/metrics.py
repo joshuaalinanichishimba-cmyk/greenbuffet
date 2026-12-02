@@ -35,6 +35,7 @@ def _m(key, label, unit, good, how, source):
 
 POS = "Till records: paid orders, their lines and payments (orders, order_lines, payments)"
 BOOKS = "The books: posted journal entries (journal_entries, journal_lines)"
+OFFLINE = "What registered tills report when they reconnect (offline_events, offline_devices)"
 STOCK = "Stock movements and levels (stock_moves, stock_levels, ingredients)"
 
 METRICS: dict[str, Metric] = dict([
@@ -105,6 +106,19 @@ METRICS: dict[str, Metric] = dict([
        "ready time are left out and counted separately.", "Kitchen display (kitchen_items)"),
     _m("sales_per_labour_hour", "Sales per labour hour", "ngwee", "up",
        "Net sales divided by hours clocked by staff in the period.", POS + "; clocking (attendance)"),
+    _m("outages", "Internet outages", "count", "down",
+       "Times a registered till lost the server for a minute or more, as each till reported when it came back. "
+       "A till that never reconnected has not reported its outage yet.", OFFLINE),
+    _m("outage_minutes", "Time without the server", "minutes", "down",
+       "Total minutes the tills spent unable to reach the server, added across tills.", OFFLINE),
+    _m("offline_sales", "Sales taken offline", "ngwee", "neutral",
+       "Paid orders taken while the till was offline and received since. Already inside sales: not counted again.",
+       POS),
+    _m("sync_delay", "Average time to arrive", "minutes", "down",
+       "From the moment an offline sale was taken to the moment the server received it.", POS),
+    _m("offline_review", "Offline sales marked for a look", "count", "down",
+       "Offline sales whose pass or device signature did not check out, or that a manager sent for someone else.",
+       POS),
 ])
 
 

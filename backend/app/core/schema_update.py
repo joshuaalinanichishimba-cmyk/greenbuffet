@@ -191,3 +191,26 @@ def protect_audit_log(engine: Engine) -> None:
         return
     with engine.begin() as conn:
         conn.exec_driver_sql(AUDIT_GUARD)
+
+
+def synchronize_schema(engine: Engine) -> list[str]:
+    """Everything the application does to bring a database up to date, in
+    one call: missing tables, missing columns, the append-only audit log and
+    the unique indexes. Adds only; returns the columns it added (empty when
+    the database was already up to date, so a second run returns [])."""
+    Base.metadata.create_all(engine)
+    added = add_missing_columns(engine)
+    protect_audit_log(engine)
+    ensure_unique_indexes(engine)
+    return added
+
+
+def drop_retired(engine: Engine | None) -> None:
+    """There is no automatic removal of retired tables or columns, and this
+    function exists only to say so. Removing them would delete history (old
+    orders, payments, messages). It must be a deliberate, reviewed job:
+    archive and verify historical data first, in a copy of the database, with
+    the owners' approval. Nothing in the application calls this."""
+    raise RuntimeError("Retired tables and columns are never dropped automatically: archive and verify historical "
+                       "data first, then remove them by hand in a reviewed change.")
+

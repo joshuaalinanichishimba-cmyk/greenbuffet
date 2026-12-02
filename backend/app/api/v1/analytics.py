@@ -44,6 +44,7 @@ from app.services.analytics import forecast as FC
 from app.services.analytics import insights as INS
 from app.services.analytics import sections_a as SA
 from app.services.analytics import sections_b as SB
+from app.services.analytics import sections_c as SC
 from app.services.analytics import targets as T
 from app.services.analytics.context import Ctx
 from app.services.analytics.export import build
@@ -70,6 +71,7 @@ SECTIONS = {
     "customers": ("Customers", SB.customers, ("analytics.customers",)),
     "suppliers": ("Suppliers and purchasing", SB.suppliers, ("analytics.finance",)),
     "loss": ("Discounts, refunds and loss", SB.loss, ("analytics.view",)),
+    "offline": ("Offline selling and outages", SC.offline, ("analytics.view",)),
     "forecast": ("Forecasts", FC.section, ("analytics.view",)),
     "targets": ("Targets and budgets", T.section, ("analytics.view",)),
     "insights": ("Business insights", INS.section, ("analytics.view",)),

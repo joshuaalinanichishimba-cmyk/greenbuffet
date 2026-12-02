@@ -21,13 +21,14 @@ import { updateReady, workerState, workerVersion, applyUpdate, busy as tillBusy 
 import { install } from '../services/install'
 import { kwacha } from '../services/money'
 import {
-  DB_VERSION, lastReached, lastSyncError, lastSynced, problemCount, reachable, syncNow, syncing, waitingCount, waitingNgwee,
+  DB_VERSION, keepMenu, lastReached, lastSyncError, lastSynced, problemCount, reachable, syncNow, syncing, waitingCount, waitingNgwee,
 } from '../services/offline'
 import {
-  askToKeepStorage, device, forgetPass, loadDevice, myPass, persisted, pinProblem, prepareOffline, recentEvents,
+  addBiometric, askToKeepStorage, biometricAvailable, device, removeBiometric, forgetPass, loadDevice, myPass, persisted, pinProblem, prepareOffline, recentEvents,
   registerDevice, reportIn, storageFigures, storageNote, supported, unsentEvents, type PassSummary,
 } from '../services/offlineDevice'
 import { session } from '../stores/session'
+import { connectThermal, forgetThermal, printDirect, thermalReady, thermalSupported } from '../services/thermal'
 
 const name = ref('')
 const pin = ref('')
@@ -41,6 +42,7 @@ const swVersion = ref('')
 const events = ref<Awaited<ReturnType<typeof recentEvents>>>([])
 const unsent = ref(0)
 const checking = ref(false)
+const canBiometric = ref(false)
 
 const me = computed(() => session.user.value)
 const mayUse = computed(() => session.can('offline.use'))
@@ -61,6 +63,7 @@ async function refresh() {
 }
 
 onMounted(async () => {
+  canBiometric.value = await biometricAvailable()
   await refresh()
   if (!session.offline.value && reachable.value && me.value && device.value) {
     await reportIn(me.value.id).catch(() => undefined)
@@ -113,10 +116,58 @@ async function prepare() {
   }
 }
 
+async function biometricOn() {
+  error.value = ''
+  note.value = ''
+  try {
+    await addBiometric(me.value!.id, me.value!.name)
+    note.value = 'Fingerprint or face unlock is set up. Offline, you can use it instead of the PIN; the PIN still works.'
+    await refresh()
+  } catch (e) {
+    fail(e instanceof DOMException ? new Error('Fingerprint or face was not set up (cancelled or not available).') : e)
+  }
+}
+
+async function biometricOff() {
+  await removeBiometric(me.value!.id)
+  note.value = 'Fingerprint or face unlock removed from this device.'
+  await refresh()
+}
+
 async function remove() {
   if (!me.value) return
   await forgetPass(me.value.id, 'removed by its holder')
   await refresh()
+}
+
+const baud = ref(19200)
+const columns = ref<32 | 42>(42)
+async function connectPrinter() {
+  error.value = ''
+  note.value = ''
+  try {
+    await connectThermal(baud.value, columns.value)
+    note.value = 'Receipt printer connected. Press Test print to check it.'
+  } catch (e) {
+    fail(e instanceof DOMException ? new Error('No printer was chosen.') : e)
+  }
+}
+async function testPrint() {
+  const lines = ['The Green Buffet', 'Test print', new Date().toLocaleString('en-GB'), '', '', '']
+  const bytes = new Uint8Array([0x1b, 0x40, ...new TextEncoder().encode(lines.join('\n')), 0x1d, 0x56, 0x42, 0x03])
+  note.value = (await printDirect(bytes)) ? 'Test sent to the printer.' : ''
+}
+
+async function refreshMenu() {
+  error.value = ''
+  note.value = ''
+  try {
+    const [c, p] = await Promise.all([api.menuCategories(), api.menuProducts()])
+    await keepMenu(c, p)
+    note.value = 'The menu and prices kept on this device are now up to date.'
+  } catch {
+    error.value = 'The menu could not be loaded from the server right now.'
+  }
 }
 
 async function sendNow() {
@@ -216,6 +267,15 @@ function saveDiagnostics() {
             </button>
           </div>
           <p v-if="device.status !== 'approved'" class="muted small">Waiting for an owner to approve the device.</p>
+          <div v-if="mine && mine.state === 'ready' && canBiometric" class="row">
+            <button v-if="!mine.biometric" class="btn btn-quiet btn-small" @click="biometricOn">
+              Also unlock with fingerprint or face
+            </button>
+            <template v-else>
+              <span class="pill ok">Fingerprint or face is set up</span>
+              <button class="btn btn-ghost btn-small" @click="biometricOff">Remove it</button>
+            </template>
+          </div>
           <button v-if="mine" class="btn btn-ghost btn-small" @click="remove">Remove my offline access from this device</button>
         </template>
       </template>
@@ -236,7 +296,33 @@ function saveDiagnostics() {
       <button class="btn btn-primary" :disabled="checking || syncing || session.offline.value" @click="sendNow">
         {{ syncing ? 'Sending...' : 'Check the connection and send now' }}
       </button>
+      <button class="btn btn-ghost btn-small" :disabled="session.offline.value || !reachable" @click="refreshMenu">
+        Refresh the menu kept on this device
+      </button>
       <p v-if="session.offline.value" class="muted small">Signed in offline: sales are sent after an online sign-in.</p>
+    </section>
+
+    <section class="panel">
+      <h2>Receipt printer</h2>
+      <p v-if="!thermalSupported" class="muted">This browser prints through the print window. Printing straight to a
+        receipt printer needs Chrome or Edge on a computer.</p>
+      <template v-else>
+        <p class="muted small">For a thermal printer plugged in by USB that shows up as a COM (serial) port. Once
+          connected, receipts and kitchen tickets print straight to it and the paper is cut; if it is unplugged, the
+          print window is used instead. Printers installed only with a Windows printer driver keep using the print
+          window.</p>
+        <p v-if="thermalReady"><span class="pill ok">Connected</span></p>
+        <div class="row">
+          <label>Speed <select v-model.number="baud" class="input short"><option :value="9600">9600</option>
+            <option :value="19200">19200</option><option :value="38400">38400</option>
+            <option :value="115200">115200</option></select></label>
+          <label>Paper <select v-model.number="columns" class="input short"><option :value="42">80 mm</option>
+            <option :value="32">58 mm</option></select></label>
+          <button class="btn btn-primary btn-small" @click="connectPrinter">{{ thermalReady ? 'Change printer' : 'Connect a receipt printer' }}</button>
+          <button v-if="thermalReady" class="btn btn-quiet btn-small" @click="testPrint">Test print</button>
+          <button v-if="thermalReady" class="btn btn-ghost btn-small" @click="forgetThermal">Disconnect</button>
+        </div>
+      </template>
     </section>
 
     <section class="panel">
@@ -282,6 +368,7 @@ h2 { font-size: 1.05rem; margin: 0 0 .6rem; }
 .ok { color: var(--green-deep); font-weight: 600; }
 .error { color: var(--danger); font-weight: 600; }
 .small { font-size: .84rem; }
+.short { width: auto; min-width: 6rem; }
 .events ul { margin: .5rem 0 0; padding-left: 1rem; display: grid; gap: .25rem; font-size: .88rem; }
 .pill.ok { background: var(--ok-soft); color: var(--green-deep); }
 </style>

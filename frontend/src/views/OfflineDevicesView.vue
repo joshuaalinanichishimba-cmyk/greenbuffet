@@ -22,9 +22,10 @@ interface Device {
   decided_by: string; decided_at: string | null; revoke_reason: string; last_seen_at: string | null
   last_sync_at: string | null; reported_at: string | null; reported_waiting: number; reported_waiting_ngwee: number
   reported_problems: number; app_version: string; people: Person[]
+  diagnostics: Record<string, string | number | boolean>
 }
 interface Data {
-  devices: Device[]; hours: number; can_manage: boolean
+  devices: Device[]; hours: number; open_till: boolean; can_manage: boolean; can_reauthorise: boolean
   last_30_days: { sales: number; value_ngwee: number; average_delay_minutes: number | null; longest_delay_minutes: number | null }
   to_review: { number: string; total_ngwee: number; taken_at: string | null; why: string; by: string }[]
   events: { at: string; received_at: string; kind: string; detail: string; user: string; device_id: string }[]
@@ -34,6 +35,7 @@ const data = ref<Data | null>(null)
 const error = ref('')
 const note = ref('')
 const hours = ref(12)
+const openTill = ref(false)
 const revoking = ref<{ id: string; reason: string } | null>(null)
 
 const when = (iso?: string | null) =>
@@ -51,6 +53,7 @@ async function load() {
   try {
     data.value = await api.get<Data>('/offline/devices')
     hours.value = data.value.hours
+    openTill.value = data.value.open_till
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not load the devices.'
   }
@@ -69,9 +72,19 @@ async function act(fn: () => Promise<unknown>, done: string) {
   }
 }
 
+const reauthorise = (d: Device) => act(() => api.post(`/offline/devices/${d.id}/reauthorise`, { reason: '' }),
+  `Every offline pass on ${d.name} has ended. Each person signs in online and prepares again before working offline there.`)
+const diagLabels: Record<string, string> = {
+  worker: 'Service worker', worker_cache: 'Cache', update_waiting: 'Update waiting', installed: 'Installed',
+  secure: 'Secure address', db_version: 'Local database', storage_used_mb: 'Storage used (MB)',
+  storage_quota_mb: 'Storage available (MB)', persisted: 'Storage kept by browser', unsent_events: 'Events not sent',
+  last_sync_error: 'Last sending problem', screen: 'Screen', online_flag: 'Browser says online', browser: 'Browser',
+}
+const yesNo = (v: unknown) => (v === true ? 'yes' : v === false ? 'no' : String(v ?? ''))
 const approve = (d: Device) => act(() => api.post(`/offline/devices/${d.id}/approve`, {}), `${d.name} approved.`)
-const saveHours = () => act(() => api.put('/offline/policy', { hours: hours.value }),
-  `Offline passes now last ${hours.value} hours. Passes already issued keep their own end time.`)
+const saveHours = () => act(() => api.put('/offline/policy', { hours: hours.value, open_till: openTill.value }),
+  `Saved. Passes last ${hours.value} hours; opening a till offline is ${openTill.value ? 'allowed' : 'not allowed'}. `
+  + 'Passes already issued keep their own rules until they are renewed.')
 async function revoke() {
   if (!revoking.value) return
   const r = revoking.value
@@ -97,8 +110,13 @@ async function revoke() {
           <label for="hours">A pass lasts</label>
           <input id="hours" v-model.number="hours" class="input short" type="number" min="1" max="72" :disabled="!data.can_manage" />
           <span>hours</span>
-          <button v-if="data.can_manage" class="btn btn-primary btn-small" @click="saveHours">Save</button>
         </div>
+        <label class="check">
+          <input v-model="openTill" type="checkbox" :disabled="!data.can_manage" />
+          Cashiers may open a till while offline (off unless you switch it on: the float is then counted at the
+          till and checked only when the till is counted)
+        </label>
+        <button v-if="data.can_manage" class="btn btn-primary btn-small" @click="saveHours">Save the rules</button>
       </section>
 
       <section class="panel">
@@ -118,6 +136,9 @@ async function revoke() {
               <button v-if="d.status === 'waiting'" class="btn btn-primary btn-small" @click="approve(d)">Approve</button>
               <button v-if="d.status !== 'revoked'" class="btn btn-ghost btn-small" @click="revoking = { id: d.id, reason: '' }">Revoke</button>
             </div>
+            <div v-else-if="data.can_reauthorise && d.status === 'approved'" class="actions">
+              <button class="btn btn-ghost btn-small" @click="reauthorise(d)">Ask for re-authorisation</button>
+            </div>
           </header>
           <div v-if="revoking?.id === d.id" class="row">
             <input v-model="revoking.reason" class="input" placeholder="Why, e.g. stolen, replaced" aria-label="Reason" />
@@ -136,6 +157,14 @@ async function revoke() {
             <div><dt>App version</dt><dd>{{ d.app_version || 'not reported' }}</dd></div>
             <div><dt>Key</dt><dd><code>{{ d.key_print }}</code></dd></div>
           </dl>
+          <button v-if="data.can_manage && data.can_reauthorise && d.status === 'approved'" class="btn btn-ghost btn-small"
+                  @click="reauthorise(d)">Ask for re-authorisation</button>
+          <details v-if="Object.keys(d.diagnostics || {}).length" class="diag">
+            <summary>Device health, as reported {{ when(d.reported_at) }}</summary>
+            <dl class="facts">
+              <div v-for="(v, k) in d.diagnostics" :key="k"><dt>{{ diagLabels[k] || k }}</dt><dd>{{ yesNo(v) }}</dd></div>
+            </dl>
+          </details>
           <ul v-if="d.people.length" class="people">
             <li v-for="p in d.people" :key="p.user_id">{{ p.name }} · pass {{ p.state }}, until {{ when(p.expires_at) }}</li>
           </ul>
@@ -181,6 +210,8 @@ h3 { font-size: .95rem; margin: 1rem 0 .4rem; }
 .row { display: flex; flex-wrap: wrap; gap: .5rem; align-items: center; margin: .5rem 0; }
 .row .input { flex: 1 1 10rem; min-width: 0; }
 .short { flex: 0 0 5.5rem !important; }
+.check { display: flex; gap: .5rem; align-items: flex-start; margin: .6rem 0; }
+.check input { margin-top: .25rem; }
 .device { border: 1px solid var(--line); border-radius: 12px; padding: .9rem 1rem; margin-top: .8rem; }
 .device.revoked { opacity: .75; }
 .device header { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; }
@@ -189,6 +220,8 @@ h3 { font-size: .95rem; margin: 1rem 0 .4rem; }
 .facts div { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 .facts dt { color: var(--muted); }
 .facts dd { margin: 0; font-weight: 600; text-align: right; }
+.diag { margin-top: .6rem; font-size: .9rem; }
+.diag summary { cursor: pointer; font-weight: 600; color: var(--green-deep); }
 .people, .review { margin: .6rem 0 0; padding-left: 1.1rem; display: grid; gap: .35rem; font-size: .9rem; }
 .ok { color: var(--green-deep); font-weight: 600; }
 .error { color: var(--danger); font-weight: 600; }

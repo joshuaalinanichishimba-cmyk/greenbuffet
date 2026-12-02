@@ -16,7 +16,9 @@
  *
  * Everything is kept in IndexedDB, which survives closing the browser and
  * restarting the computer. Nothing secret is kept: no passwords, no codes.
- * IndexedDB is not encrypted and not guaranteed forever: clearing the
+ * Each sale is encrypted (AES-GCM) with a key the browser made on this
+ * device and will not export, so a copy of the browser's files elsewhere is
+ * unreadable. IndexedDB is still not guaranteed forever: clearing the
  * browser's data, a lost or broken device, or the browser evicting storage
  * when the disk is full would lose sales not yet sent. The till asks the
  * browser to keep this storage (persistent storage) and warns when space is
@@ -66,6 +68,8 @@ export interface OfflineSale {
   // second print says REPRINT.
   receipt_prints?: number
   ticket_prints?: number
+  // Set when the till itself was opened offline (owners must allow it).
+  offline_shift?: { opened_at: string; float_ngwee: number }
 }
 
 export interface SentSale {
@@ -143,10 +147,88 @@ export async function kept<T>(name: string): Promise<T | null> {
   }
 }
 
+// ---- waiting sales are kept encrypted ---------------------------------------------
+//
+// Each waiting sale is stored encrypted with AES-GCM. The key is made by the
+// browser on this device as non-extractable and kept beside the sales: the
+// browser will use it but never hand it out, so copying the database files
+// to another machine does not make the sales readable there. Someone using
+// this browser on this device can still read them through the app, which is
+// the point: this protects a copied or stolen disk, not an open till.
+// Only the id, the time and who took it stay readable, so the list can be
+// sorted and sent without opening every sale.
+interface StoredSale {
+  id: string
+  taken_at: string
+  user_id: string
+  iv?: string
+  data?: string
+}
+
+async function saleKey(): Promise<CryptoKey> {
+  const existing = await tx('device', 'readonly', (s) => s.get('sale-key')) as CryptoKey | undefined
+  if (existing) return existing
+  const key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'])
+  await tx('device', 'readwrite', (s) => s.put(key, 'sale-key'))
+  return key
+}
+
+const b64 = (bytes: ArrayBuffer | Uint8Array) => {
+  const arr = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes)
+  let text = ''
+  arr.forEach((b) => (text += String.fromCharCode(b)))
+  return btoa(text)
+}
+const unb64 = (text: string) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0))
+
+/** Asks the browser to wake the app when the connection is back, where it
+ * can (see public/sw.js). Harmless where it cannot. */
+async function askForBackgroundSend(): Promise<void> {
+  try {
+    const reg = await navigator.serviceWorker?.ready
+    const sync = (reg as ServiceWorkerRegistration & { sync?: { register: (tag: string) => Promise<void> } })?.sync
+    await sync?.register('gb-send-sales')
+  } catch {
+    /* not supported here: the app sends when it is open */
+  }
+}
+
+async function putSale(sale: OfflineSale): Promise<void> {
+  const plain = new TextEncoder().encode(JSON.stringify(sale))
+  const iv = crypto.getRandomValues(new Uint8Array(12))
+  const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, await saleKey(), plain)
+  const row: StoredSale = { id: sale.id, taken_at: sale.taken_at, user_id: sale.user_id, iv: b64(iv), data: b64(data) }
+  await tx('sales', 'readwrite', (s) => s.put(row))
+  if (sale.state === 'waiting') askForBackgroundSend().catch(() => undefined)
+}
+
+async function readSale(row: StoredSale & Partial<OfflineSale>): Promise<OfflineSale> {
+  if (!row.data || !row.iv) return row as OfflineSale // kept before encryption (1.30.0)
+  try {
+    const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(row.iv) }, await saleKey(), unb64(row.data))
+    return JSON.parse(new TextDecoder().decode(plain)) as OfflineSale
+  } catch {
+    // Never dropped: shown as a problem for a manager, who enters it by hand.
+    return {
+      id: row.id, taken_at: row.taken_at, user_id: row.user_id, user_name: '', shift_id: '', receipt_number: '?',
+      order_type: 'takeaway', customer_name: '', note: '', lines: [], charged_ngwee: 0, tendered_ngwee: null,
+      state: 'problem', problem: 'This sale cannot be read on this device. Enter it by hand from the paper receipt.',
+      tries: 0,
+    } as unknown as OfflineSale
+  }
+}
+
+/** Encrypts sales kept before encryption existed. Run once at start-up. */
+async function encryptOldSales(): Promise<void> {
+  const rows = (await tx('sales', 'readonly', (s) => s.getAll())) as (StoredSale & Partial<OfflineSale>)[]
+  for (const row of rows) if (!row.data) await putSale(row as OfflineSale)
+}
+
 async function allSales(): Promise<OfflineSale[]> {
   try {
-    const rows = (await tx('sales', 'readonly', (s) => s.getAll())) as OfflineSale[]
-    return rows.sort((a, b) => a.taken_at.localeCompare(b.taken_at))
+    const rows = (await tx('sales', 'readonly', (s) => s.getAll())) as (StoredSale & Partial<OfflineSale>)[]
+    const sales = await Promise.all(rows.map(readSale))
+    return sales.sort((a, b) => a.taken_at.localeCompare(b.taken_at))
   } catch {
     return []
   }
@@ -181,6 +263,40 @@ export function markReachable(ok: boolean) {
   if (ok) lastReached.value = new Date().toISOString()
   if (ok && !was) syncNow().catch(() => undefined)
   if (!ok) startWatching()
+  if (!ok && was) outageBegan().catch(() => undefined)
+  if (ok) outageEnded().catch(() => undefined)
+}
+
+// ---- outages ------------------------------------------------------------------
+// When the server stops answering, the time is written down on the device
+// (so a restart in the middle does not lose it). When it answers again, the
+// outage is recorded with its length and sent with the device's other events,
+// for the Offline selling and outages page in Business analytics. Short blips
+// under a minute are not recorded.
+const OUTAGE_KEY = 'outage-start'
+const OUTAGE_MIN_SECONDS = 60
+let outageHook: ((startedAt: string, seconds: number) => Promise<void>) | null = null
+export function onOutage(fn: typeof outageHook) {
+  outageHook = fn
+}
+
+async function outageBegan() {
+  if (!(await kept<string>(OUTAGE_KEY))) await keep(OUTAGE_KEY, new Date().toISOString())
+}
+
+let closing = false
+async function outageEnded() {
+  if (closing) return
+  closing = true
+  try {
+    const began = await kept<string>(OUTAGE_KEY)
+    if (!began) return
+    const seconds = Math.round((Date.now() - Date.parse(began)) / 1000)
+    if (seconds >= OUTAGE_MIN_SECONDS && outageHook) await outageHook(began, seconds)
+    await keep(OUTAGE_KEY, null)
+  } finally {
+    closing = false
+  }
 }
 
 // While offline, the server is asked once every 15 seconds whether it is
@@ -210,6 +326,10 @@ export interface Ready {
   shift_id: string | null
   user_id: string
   user_name: string
+  // How many of each product the stock on record could make when the till
+  // last loaded, and when that was. A guide only (see offline.py).
+  portions_left?: Record<string, number>
+  stock_as_of?: string
 }
 
 export async function keepMenu(categories: MenuCategory[], products: MenuProduct[]) {
@@ -222,6 +342,15 @@ export async function keptMenu() {
 
 export async function keepReady(ready: Ready) {
   await keep(`ready-${ready.user_id}`, ready)
+}
+
+/** A till opened offline by this person, until the server has it. */
+export interface OfflineShift { id: string; opened_at: string; float_ngwee: number }
+export async function keepOfflineShift(userId: string, shift: OfflineShift | null) {
+  await keep(`offline-shift-${userId}`, shift)
+}
+export async function keptOfflineShift(userId: string) {
+  return kept<OfflineShift>(`offline-shift-${userId}`)
 }
 
 export async function keptReady(userId: string) {
@@ -278,7 +407,7 @@ export async function takeOfflineSale(
     }
   }
   // Written before the receipt is shown. If this fails the sale is not taken.
-  await tx('sales', 'readwrite', (s) => s.put(JSON.parse(JSON.stringify(full))))
+  await putSale(JSON.parse(JSON.stringify(full)))
   await refreshWaiting()
   return full
 }
@@ -317,6 +446,8 @@ export function syncNow(userId?: string): Promise<void> {
             device_id: sale.device_id ?? null,
             grant_id: sale.grant_id ?? null,
             signature: sale.signature ?? null,
+            offline_shift_opened_at: sale.offline_shift?.opened_at ?? null,
+            offline_shift_float_ngwee: sale.offline_shift?.float_ngwee ?? null,
           })
           await tx('sales', 'readwrite', (s) => s.delete(sale.id))
           sent.value = [
@@ -343,7 +474,7 @@ export function syncNow(userId?: string): Promise<void> {
           // an item that no longer exists). Kept, marked, and not sent again
           // until someone looks at it.
           const marked: OfflineSale = { ...sale, state: 'problem', problem: e.message, tries: sale.tries + 1 }
-          await tx('sales', 'readwrite', (s) => s.put(marked))
+          await putSale(marked)
         }
       }
       if (!stopped) {
@@ -373,7 +504,7 @@ export async function countPrint(id: string, what: 'receipt' | 'ticket'): Promis
   if (!sale) return 0
   const field = what === 'receipt' ? 'receipt_prints' : 'ticket_prints'
   const before = sale[field] ?? 0
-  await tx('sales', 'readwrite', (s) => s.put({ ...sale, [field]: before + 1 }))
+  await putSale({ ...sale, [field]: before + 1 })
   await refreshWaiting()
   return before
 }
@@ -382,7 +513,7 @@ export async function countPrint(id: string, what: 'receipt' | 'ticket'): Promis
 export async function tryAgain(id: string) {
   const sale = (await allSales()).find((s) => s.id === id)
   if (!sale) return
-  await tx('sales', 'readwrite', (s) => s.put({ ...sale, state: 'waiting', problem: '' }))
+  await putSale({ ...sale, state: 'waiting', problem: '' })
   await refreshWaiting()
   await syncNow()
 }
@@ -416,9 +547,20 @@ function listen() {
   window.addEventListener('gb-reachable', (e) => markReachable((e as CustomEvent<boolean>).detail))
   window.addEventListener('online', () => api.health().then(() => markReachable(true), () => undefined))
   window.addEventListener('offline', () => markReachable(false))
+  // The service worker's background "sync" wakes the app to send.
+  navigator.serviceWorker?.addEventListener('message', (e) => {
+    if (e.data === 'gb-send-sales') {
+      api.health().then(() => markReachable(true), () => undefined).finally(() => syncNow().catch(() => undefined))
+    }
+  })
   // What is waiting on this device is known from the start, whoever (if
   // anyone) is signed in: the offline sign-in screen and the till show it.
-  refreshWaiting().catch(() => undefined)
+  encryptOldSales().catch(() => undefined).finally(() => refreshWaiting().catch(() => undefined))
+  // An outage still open from before the app was closed ends at the first
+  // answer from the server.
+  kept<string>(OUTAGE_KEY).then((began) => {
+    if (began) api.health().then(() => markReachable(true), () => markReachable(false))
+  }).catch(() => undefined)
 }
 listen()
 

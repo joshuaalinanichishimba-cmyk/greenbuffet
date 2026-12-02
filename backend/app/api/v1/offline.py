@@ -71,6 +71,10 @@ class OfflineSaleIn(BaseModel):
     device_id: str | None = Field(default=None, max_length=32)
     grant_id: str | None = Field(default=None, max_length=32)
     signature: str | None = Field(default=None, max_length=200)
+    # Set when the till itself was opened offline (owners must allow it): the
+    # server makes that till session when the first of its sales arrives.
+    offline_shift_opened_at: datetime | None = None
+    offline_shift_float_ngwee: int | None = Field(default=None, ge=0, le=100_000_000)
 
 
 class OfflineSaleOut(BaseModel):
@@ -105,6 +109,9 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The cash given is less than the amount charged.")
 
     shift = db.get(Shift, body.shift_id)
+    opened_offline_note = ""
+    if not shift and body.offline_shift_opened_at is not None:
+        shift, opened_offline_note = _shift_opened_offline(db, user, body)
     if not shift:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "The till this sale was taken on does not exist. A manager needs to enter it by hand.")
@@ -129,6 +136,8 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
         review = (f"Sent by {user.name} for {taker.name if taker else 'the cashier'}. " + review).strip()
         if taker and not taker.is_active:
             review += " The cashier's account is stopped."
+    if opened_offline_note:
+        review = (opened_offline_note + " " + review).strip()
     if review:
         notes.append(f"Marked for the owners to check: {review}")
     late = shift.closed_at is not None
@@ -227,12 +236,70 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
     return OfflineSaleOut(order=_order_out(order), notes=notes)
 
 
+def _shift_opened_offline(db: Session, user: User, body) -> tuple[Shift | None, str]:
+    """The till session a cashier opened while offline, made when its first
+    sale arrives, once (the id came from the device). Only when the owners
+    allowed offline opening on the pass, and never on top of a till the same
+    person already had open: then the sale goes on that open till and is
+    marked, so two tills never run side by side for one person."""
+    from app.models.offline import OfflineGrant
+    g = db.get(OfflineGrant, body.grant_id) if body.grant_id else None
+    if not g or g.user_id != user.id or "open_till" not in g.scope.split(","):
+        return None, ""
+    if not (len(body.shift_id) == 32 and all(c in "0123456789abcdef" for c in body.shift_id)):
+        return None, ""
+    existing = db.scalar(select(Shift).where(Shift.opened_by_id == user.id, Shift.closed_at.is_(None))
+                         .order_by(Shift.opened_at.desc()))
+    if existing:
+        return existing, "The till was opened offline while another till of theirs was already open; " \
+                         "the sale was put on the open one."
+    opened = body.offline_shift_opened_at
+    if opened.tzinfo is None:
+        opened = opened.replace(tzinfo=timezone.utc)
+    shift = Shift(id=body.shift_id, opened_by=user.name, opened_by_id=user.id, opened_at=opened,
+                  float_ngwee=body.offline_shift_float_ngwee or 0, created_by=user.name,
+                  note="Opened offline; float counted at the till, not checked online.")
+    db.add(shift)
+    db.flush()
+    record(db, user.name, "sales", "Till opened offline",
+           f"float {shift.float_ngwee} ngwee, opened {local_time(opened)}", shift.id)
+    notify_owners(db, "offline_sales", "A till was opened offline",
+                  f"{user.name} opened a till offline with a float of K{shift.float_ngwee / 100:,.2f}. "
+                  "Check the float when the till is counted.", link="/end-of-day", level="info")
+    return shift, ""
+
+
 class OfflineStatusOut(BaseModel):
     # What the till needs to keep selling without the server.
     shift_id: str | None
     user_id: str
     user_name: str
     server_time: str
+    # Roughly how many of each product the stock on record could still make,
+    # for products with a recipe. Only a guide: the stock count is as of now,
+    # other tills keep selling, and offline the till counts down from here
+    # by itself. Products without a recipe are left out (no limit known).
+    portions_left: dict[str, int] = {}
+    stock_as_of: str = ""
+
+
+def _portions_left(db: Session) -> dict[str, int]:
+    from app.models.menu import Product, RecipeLine
+    from app.models.stock import StockLevel
+    levels = {i: q for i, q in db.execute(select(StockLevel.ingredient_id, StockLevel.quantity_milli)).all()}
+    need: dict[str, list[tuple[str, int]]] = {}
+    for product_id, ingredient_id, qty in db.execute(
+            select(RecipeLine.product_id, RecipeLine.ingredient_id, RecipeLine.quantity_milli)
+            .join(Product, Product.id == RecipeLine.product_id)
+            .where(RecipeLine.product_id.is_not(None), Product.is_active.is_(True), RecipeLine.quantity_milli > 0)).all():
+        need.setdefault(product_id, []).append((ingredient_id, qty))
+    out = {}
+    for product_id, lines in need.items():
+        # An ingredient nobody keeps stock of says nothing about the limit.
+        if any(i not in levels for i, _ in lines):
+            continue
+        out[product_id] = max(0, min(levels[i] // q for i, q in lines))
+    return out
 
 
 @router.get("/ready", response_model=OfflineStatusOut)
@@ -241,5 +308,6 @@ def offline_ready(db: Session = Depends(get_db), user: User = Depends(can_sell))
     should the network drop a minute later."""
     shift = db.scalar(select(Shift).where(Shift.opened_by_id == user.id, Shift.closed_at.is_(None))
                       .order_by(Shift.opened_at.desc()))
+    now = datetime.now(timezone.utc).isoformat()
     return OfflineStatusOut(shift_id=shift.id if shift else None, user_id=user.id, user_name=user.name,
-                            server_time=datetime.now(timezone.utc).isoformat())
+                            server_time=now, portions_left=_portions_left(db), stock_as_of=now)

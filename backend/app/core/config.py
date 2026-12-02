@@ -21,6 +21,8 @@ ENVIRONMENTS = ("development", "test", "demo", "staging", "production")
 TEST_SIGN_IN_ALLOWED = ("development", "test", "demo")
 # Only these may run with the built-in development secret and database.
 RELAXED = ("development", "test")
+# Reached from the internet by real people: the strictest rules apply.
+SECURE = ("staging", "production")
 WEAK_SECRETS = {"change-me-in-env", "changeme", "change-me", "secret", "jwt-secret", "password",
                 "greenbuffet", "greenbuffet2026", "test", "dev", "development"}
 LENCO_MODES = ("off", "sandbox", "live")
@@ -53,6 +55,15 @@ def _secure_or_local(url: str) -> bool:
     except ValueError:
         return False
     return address.is_loopback or address.is_private
+
+
+def _is_test_database(url: str) -> bool:
+    """True when the database name says it is a test database, such as the
+    isolated test stack's greenbuffet_test. Real data must never go there,
+    and test data must never be mistaken for the restaurant's books."""
+    from urllib.parse import urlparse
+    name = urlparse(url.replace("postgresql+psycopg://", "postgresql://")).path.lstrip("/").lower()
+    return name == "test" or name.startswith("test_") or "_test" in name
 
 
 class Settings(BaseSettings):
@@ -121,6 +132,8 @@ class Settings(BaseSettings):
                             "for example the output of: python -c \"import secrets;print(secrets.token_urlsafe(48))\")")
         if self.DATABASE_URL == DEFAULT_DATABASE_URL or ":devpass@" in self.DATABASE_URL:
             problems.append("DATABASE_URL must be this environment's own database, not the development default")
+        elif env in SECURE and _is_test_database(self.DATABASE_URL):
+            problems.append("DATABASE_URL points at a test database, which staging and production must never use")
         if self.EMAIL_MODE.strip().lower() == "file":
             problems.append("EMAIL_MODE=file is for development and tests only")
         # The browser may only call this API from the restaurant's own front
@@ -133,7 +146,12 @@ class Settings(BaseSettings):
                 problems.append("CORS_ORIGINS must list the front end's exact address, never a wildcard")
             elif not _secure_or_local(origin):
                 problems.append(f"CORS_ORIGINS entry {origin} must use https")
-        if not _secure_or_local(self.APP_URL):
+        # The address in password reset emails is opened from a phone or
+        # another computer, so in staging and production it must be the
+        # public https address. A local address there would be a dead link.
+        if env in SECURE and not self.APP_URL.strip().lower().startswith("https://"):
+            problems.append("APP_URL must be the https address people open (it is the address in password reset emails)")
+        elif not _secure_or_local(self.APP_URL):
             problems.append("APP_URL must use https (it is the address in password reset emails)")
         if problems:
             raise UnsafeSettings(f"Unsafe settings for {env}: " + "; ".join(problems) + ".")
@@ -169,6 +187,12 @@ class Settings(BaseSettings):
         if problems:
             raise UnsafeSettings("Unsafe Lenco settings: " + "; ".join(problems) + ".")
         self.LENCO_BASE_URL = base
+
+    @property
+    def secure_deployment(self) -> bool:
+        """Staging and production: real people sign in from the internet, so
+        every check that fails closed applies in full."""
+        return self.ENVIRONMENT in SECURE
 
     @property
     def lenco_enabled(self) -> bool:
