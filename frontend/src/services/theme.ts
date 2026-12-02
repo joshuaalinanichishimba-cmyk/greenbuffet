@@ -1,9 +1,9 @@
 /**
  * Light, dark, or whatever Windows is set to.
  *
- * The demo's colours come in both themes and follow the computer's setting by
- * default, which is how the till turned dark on a laptop in dark mode. This
- * lets each screen choose. It is a per-device setting on purpose: the kitchen
+ * The green (dark) look is the default on every device, so the system looks
+ * the same on everyone's phone whatever their phone's own setting is. Each
+ * screen can still choose light, or follow the device, from the account menu. It is a per-device setting on purpose: the kitchen
  * wall might want dark while the counter wants light.
  *
  * The choice is applied in main.ts before the first paint, so the screen
@@ -16,9 +16,9 @@ const KEY = 'gb-theme'
 export function savedTheme(): ThemeChoice {
   try {
     const value = localStorage.getItem(KEY)
-    return value === 'light' || value === 'dark' ? value : 'system'
+    return value === 'light' || value === 'dark' || value === 'system' ? value : 'dark'
   } catch {
-    return 'system'
+    return 'dark'
   }
 }
 
@@ -27,20 +27,19 @@ export function applyTheme(choice: ThemeChoice) {
   if (choice === 'system') delete root.dataset.theme
   else root.dataset.theme = choice
   try {
-    if (choice === 'system') localStorage.removeItem(KEY)
-    else localStorage.setItem(KEY, choice)
+    localStorage.setItem(KEY, choice)
   } catch {
     /* a private window keeps the choice until it closes */
   }
 }
 
-/** System, then light, then dark, then back to system. */
+/** Dark, then light, then the device's own setting, then back to dark. */
 export function nextTheme(choice: ThemeChoice): ThemeChoice {
-  return choice === 'system' ? 'light' : choice === 'light' ? 'dark' : 'system'
+  return choice === 'dark' ? 'light' : choice === 'light' ? 'system' : 'dark'
 }
 
 export const THEME_LABELS: Record<ThemeChoice, string> = {
-  system: 'Colours: match Windows',
+  system: 'Colours: match this device',
   light: 'Colours: always light',
-  dark: 'Colours: always dark',
+  dark: 'Colours: green (dark)',
 }
