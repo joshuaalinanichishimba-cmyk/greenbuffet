@@ -30,7 +30,7 @@ from app.core.config import settings
 from app.models.access import EmailChallenge, EmailMessage, User
 
 CODE_MINUTES = 5          # sign-in and address codes
-RESET_MINUTES = 10        # password reset links: long enough to open the email, short enough to be useless if it leaks
+RESET_MINUTES = 30        # password reset links
 MAX_TRIES = 5             # wrong codes before a challenge is spent
 RESEND_SECONDS = 60       # between two codes for the same purpose
 MAX_PER_15_MIN = 5        # codes per person per purpose in 15 minutes
@@ -216,9 +216,7 @@ def send_code(db: Session, user: User, purpose: str, email: str, code: str) -> N
 
 
 def send_reset(db: Session, user: User, token: str) -> None:
-    # The token goes after a "#": browsers never send that part to a server,
-    # so it cannot end up in a web server's log or a proxy's.
-    link = f"{settings.APP_URL.rstrip('/')}/reset-password#token={token}"
+    link = f"{settings.APP_URL.rstrip('/')}/reset-password?token={token}"
     send(db, user.email, "Reset your Green Buffet password", (
         f"Hello {user.name.split()[0]},\n\nSomeone asked to reset the password for this account.\n\n"
         f"Choose a new password here (the link works once, for {RESET_MINUTES} minutes):\n{link}\n\n"

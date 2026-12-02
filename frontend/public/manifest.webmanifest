@@ -1,7 +1,7 @@
 {
   "name": "The Green Buffet",
   "short_name": "Green Buffet",
-  "description": "Till, kitchen, stock, books and business analytics for The Green Buffet, Kitwe.",
+  "description": "Till, kitchen and back office for The Green Buffet.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -10,114 +10,8 @@
   "background_color": "#F7F5EF",
   "theme_color": "#1F8A3B",
   "icons": [
-    {
-      "src": "/icons/icon-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/icon-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icons/maskable-192.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "maskable"
-    },
-    {
-      "src": "/icons/maskable-512.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    }
-  ],
-  "lang": "en-ZM",
-  "dir": "ltr",
-  "display_override": [
-    "standalone",
-    "minimal-ui"
-  ],
-  "categories": [
-    "business",
-    "food",
-    "productivity"
-  ],
-  "prefer_related_applications": false,
-  "launch_handler": {
-    "client_mode": "focus-existing"
-  },
-  "shortcuts": [
-    {
-      "name": "Till",
-      "short_name": "Till",
-      "description": "Take an order and payment",
-      "url": "/till",
-      "icons": [
-        {
-          "src": "/icons/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "Kitchen board",
-      "short_name": "Kitchen",
-      "description": "Orders to cook",
-      "url": "/kitchen",
-      "icons": [
-        {
-          "src": "/icons/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "Business analytics",
-      "short_name": "Analytics",
-      "description": "How the restaurant is doing",
-      "url": "/analytics",
-      "icons": [
-        {
-          "src": "/icons/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    },
-    {
-      "name": "My clocking",
-      "short_name": "Clocking",
-      "description": "Clock in and out",
-      "url": "/hours",
-      "icons": [
-        {
-          "src": "/icons/icon-192.png",
-          "sizes": "192x192",
-          "type": "image/png"
-        }
-      ]
-    }
-  ],
-  "screenshots": [
-    {
-      "src": "/icons/screen-phone.png",
-      "sizes": "540x1170",
-      "type": "image/png",
-      "form_factor": "narrow",
-      "label": "Signing in on a phone"
-    },
-    {
-      "src": "/icons/screen-wide.png",
-      "sizes": "1280x800",
-      "type": "image/png",
-      "form_factor": "wide",
-      "label": "Signing in on a computer"
-    }
+    { "src": "/icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icons/maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ]
 }

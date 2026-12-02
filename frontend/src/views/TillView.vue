@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import {
   ApiError, api,
@@ -12,9 +12,8 @@ import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
 import {
   keepMenu, keepReady, keepReceiptHeader, keptMenu, keptReady, keptReceiptHeader, reachable, sent,
-  setAside, syncNow, takeOfflineSale, tryAgain, waiting, countPrint, type OfflineSale,
+  setAside, syncNow, takeOfflineSale, tryAgain, waiting, type OfflineSale,
 } from '../services/offline'
-import { busy as saleOpenForUpdates } from '../services/appUpdate'
 
 type CartLine = {
   product: MenuProduct
@@ -342,54 +341,24 @@ async function takeOfflineCash() {
     })
     offlineReceipt.value = saved
     offlinePay.open = false
-    receipt.value = await receiptFromSale(saved, false)
+    const header = await keptReceiptHeader()
+    receipt.value = {
+      business: header?.business || 'The Green Buffet', address: header?.address || '', phone: header?.phone || '',
+      tpin: header?.tpin || '', number: `${saved.receipt_number} (offline)`,
+      at: new Date(saved.taken_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
+      served_by: me.name, order_type: saved.order_type.replace('_', ' '), customer: saved.customer_name, status: 'paid',
+      lines: saved.lines.map((l) => ({ name: l.name, quantity: l.quantity, each_ngwee: Math.round(l.total_ngwee / l.quantity), total_ngwee: l.total_ngwee, options: l.option_names, note: l.note })),
+      subtotal_ngwee: saved.charged_ngwee, discount_ngwee: 0, total_ngwee: saved.charged_ngwee, vat_ngwee: 0,
+      payments: [{ label: 'Cash', amount_ngwee: given ?? saved.charged_ngwee, reference: '', is_refund: false }],
+      change_ngwee: given !== null ? given - saved.charged_ngwee : 0,
+      footer: 'Taken while the till was offline. Your order number follows when the system reconnects. ' + (header?.footer || ''),
+    }
   } catch {
     error.value = 'This device could not save the sale, so it was not taken. Do not hand over the food; try again.'
   } finally {
     offlinePay.saving = false
   }
 }
-
-/** The receipt for a sale saved on this device, built from what was saved. */
-async function receiptFromSale(sale: OfflineSale, reprint: boolean): Promise<Receipt> {
-  const header = await keptReceiptHeader()
-  const given = sale.tendered_ngwee
-  return {
-    business: header?.business || 'The Green Buffet', address: header?.address || '', phone: header?.phone || '',
-    tpin: header?.tpin || '', number: `${sale.receipt_number} (offline)${reprint ? ' REPRINT' : ''}`,
-    at: new Date(sale.taken_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' }),
-    served_by: sale.user_name, order_type: sale.order_type.replace('_', ' '), customer: sale.customer_name, status: 'paid',
-    lines: sale.lines.map((l) => ({ name: l.name, quantity: l.quantity, each_ngwee: Math.round(l.total_ngwee / l.quantity), total_ngwee: l.total_ngwee, options: l.option_names, note: l.note })),
-    subtotal_ngwee: sale.charged_ngwee, discount_ngwee: 0, total_ngwee: sale.charged_ngwee, vat_ngwee: 0,
-    payments: [{ label: 'Cash', amount_ngwee: given ?? sale.charged_ngwee, reference: '', is_refund: false }],
-    change_ngwee: given !== null ? given - sale.charged_ngwee : 0,
-    // Said plainly: this is the device's own record until the system has it.
-    footer: 'Offline receipt: taken while the till could not reach the system, and not yet recorded there. '
-      + 'Your order number follows when it reconnects. ' + (header?.footer || ''),
-  } as Receipt
-}
-
-// What the printer is given: the customer's receipt or the kitchen's ticket.
-const printMode = ref<'receipt' | 'ticket'>('receipt')
-const ticket = ref<{ sale: OfflineSale; reprint: boolean } | null>(null)
-
-async function printOffline(sale: OfflineSale, what: 'receipt' | 'ticket') {
-  const before = await countPrint(sale.id, what)
-  if (what === 'receipt') {
-    receipt.value = await receiptFromSale(sale, before > 0)
-    printMode.value = 'receipt'
-  } else {
-    ticket.value = { sale, reprint: before > 0 }
-    printMode.value = 'ticket'
-  }
-  await nextTick()
-  window.print()
-}
-
-// While a basket or a payment is open, an app update waits.
-watch([() => cart.value.length, () => offlinePay.open], ([items, paying]) => {
-  saleOpenForUpdates.value = items > 0 || paying
-}, { immediate: true })
 
 async function loadPhotos() {
   const stored = await api.storedFiles({ attached_to: 'product', kind: 'photo' })
@@ -727,11 +696,7 @@ async function pay() {
   }
 }
 
-async function printReceipt() {
-  // An offline sale's receipt counts its prints, so a second one says REPRINT.
-  if (offlineReceipt.value) return printOffline(offlineReceipt.value, 'receipt')
-  printMode.value = 'receipt'
-  await nextTick()
+function printReceipt() {
   window.print()
 }
 
@@ -765,23 +730,8 @@ function startNextOrder() {
         <b>Offline.</b> Cash sales only, at the menu prices from
         {{ menuKeptAt ? new Date(menuKeptAt).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : 'the last load' }}.
         Each sale is saved on this device and sent as soon as the server answers.
-        No discounts, promotion codes or stamp cards until then. Card, mobile money and Lenco payments
-        need the internet and are off: they never show as paid without the payment provider's answer.
+        No discounts, promotion codes or stamp cards until then.
       </p>
-      <section v-if="myWaiting.length" class="panel held">
-        <b>On this device, waiting to send ({{ myWaiting.length }})</b>
-        <ul class="waiting-list">
-          <li v-for="s in myWaiting" :key="s.id">
-            <span><b>{{ s.receipt_number }}</b> · {{ kwacha(s.charged_ngwee) }} ·
-              {{ new Date(s.taken_at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }}
-              <span class="muted">· {{ s.lines.map((l) => `${l.quantity} × ${l.name}`).join(', ') }}</span></span>
-            <span class="row">
-              <button class="btn-quiet btn-small" @click="printOffline(s, 'receipt')">Reprint receipt</button>
-              <button class="btn-quiet btn-small" @click="printOffline(s, 'ticket')">Reprint kitchen ticket</button>
-            </span>
-          </li>
-        </ul>
-      </section>
       <p v-if="error" class="error">{{ error }}</p>
 
       <section v-if="myProblems.length" class="panel problems">
@@ -956,12 +906,11 @@ function startNextOrder() {
           <p class="muted">
             {{ kwacha(offlineReceipt.charged_ngwee) }} cash
             <template v-if="receipt.change_ngwee">· change {{ kwacha(receipt.change_ngwee) }}</template>.
-            Print the receipt for the customer and the ticket for the kitchen: the kitchen screen only
-            sees this order once the connection is back.
+            Print the receipt and give the kitchen its copy: the kitchen screen only sees it once the
+            connection is back.
           </p>
           <div class="row">
             <button class="btn-primary" @click="printReceipt">Print the receipt</button>
-            <button class="btn-quiet" @click="printOffline(offlineReceipt, 'ticket')">Print the kitchen ticket</button>
             <button class="btn-quiet" @click="startNextOrder">Next order</button>
           </div>
         </section>
@@ -1211,30 +1160,7 @@ function startNextOrder() {
       @cancel="approval.retry = null"
     />
 
-    <div v-if="ticket && printMode === 'ticket'" class="print-only receipt ticket">
-      <h2>KITCHEN TICKET<template v-if="ticket.reprint"> (REPRINT)</template></h2>
-      <p>
-        <b class="big">{{ ticket.sale.receipt_number }}</b><br />
-        {{ new Date(ticket.sale.taken_at).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) }}<br />
-        {{ ticket.sale.order_type.replace('_', ' ') }}<template v-if="ticket.sale.customer_name"> · {{ ticket.sale.customer_name }}</template><br />
-        Cashier {{ ticket.sale.user_name }}
-      </p>
-      <table>
-        <tbody>
-          <tr v-for="(line, i) in ticket.sale.lines" :key="i">
-            <td class="qty">{{ line.quantity }} ×</td>
-            <td>
-              <b>{{ line.name }}</b>
-              <small v-if="line.option_names.length"><br />{{ line.option_names.join(', ') }}</small>
-              <small v-if="line.note"><br />NOTE: {{ line.note }}</small>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-      <p class="footer">Taken offline. Not on the kitchen screen until the till reconnects.</p>
-    </div>
-
-    <div v-if="receipt && printMode === 'receipt'" class="print-only receipt">
+    <div v-if="receipt" class="print-only receipt">
       <h2>{{ receipt.business }}</h2>
       <p>{{ receipt.address }}<br />{{ receipt.phone }}<template v-if="receipt.tpin"><br />TPIN {{ receipt.tpin }}</template></p>
       <p>
@@ -1282,8 +1208,6 @@ function startNextOrder() {
 <style scoped>
 .open-till, .shift-bar, .closing, .done, .paying, .problems { margin-bottom: 1rem; }
 .offline-note { margin: 0 0 1rem; }
-.waiting-list { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .5rem; }
-.waiting-list li { display: flex; justify-content: space-between; gap: .5rem; flex-wrap: wrap; align-items: center; }
 .problems ul { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; gap: .6rem; }
 .problems li { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: .6rem; }
 .problems p { margin: .3rem 0 0; }
@@ -1373,9 +1297,6 @@ function startNextOrder() {
   .receipt .grand td { font-weight: 700; font-size: 0.92rem; padding-top: 0.2rem; }
   .receipt small { font-size: 0.68rem; }
   .receipt .footer { margin-top: 0.6rem; border-top: 1px dashed #000; padding-top: 0.3rem; }
-  .ticket .big { font-size: 1.4rem; }
-  .ticket td { font-size: 0.95rem; }
-  .ticket .qty { width: 2.2rem; font-weight: 700; }
 }
 .bar-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .held ul { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .4rem; }

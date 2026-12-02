@@ -43,7 +43,7 @@ const word = computed(() => ({ good: 'Better', bad: 'Worse', flat: 'Steady', unk
       <span class="was">{{ compareLabel || 'Before' }}: {{ fmt(kpi.previous, kpi.unit) }}</span>
     </div>
     <p v-if="kpi.note" class="note">{{ kpi.note }}</p>
-    <div v-if="kpi.spark && kpi.spark.length > 1" class="spark"><Spark :values="kpi.spark.map((v) => Math.max(v, 0))" /></div>
+    <Spark v-if="kpi.spark && kpi.spark.length > 1" :values="kpi.spark.map((v) => Math.max(v, 0))" />
     <div v-if="open" class="explain">
       <p>{{ kpi.how }}</p>
       <p v-if="kpi.source" class="src">From: {{ kpi.source }}</p>
@@ -72,8 +72,6 @@ header { display: flex; justify-content: space-between; gap: .5rem; align-items:
 .v-good .trend { color: var(--green-deep); }
 .v-bad .trend { color: var(--danger); }
 .was { color: var(--muted); }
-.spark { height: 34px; }
-.spark :deep(.kpi-spark) { position: static; display: block; width: 100%; height: 34px; margin: 0; }
 .note { margin: 0; font-size: .78rem; color: var(--muted); }
 .explain { font-size: .8rem; color: var(--ink); background: var(--leaf-soft); border-radius: 10px; padding: .5rem .6rem; }
 .explain p { margin: 0 0 .25rem; }

@@ -14,17 +14,9 @@ import '@fontsource/karla/700.css'
 import '@fontsource/karla/800.css'
 import './styles.css'
 import { applyTheme, savedTheme } from './services/theme'
-import { listenForInstall } from './services/install'
-import { registerWorker } from './services/appUpdate'
-// Loaded early so offline sales are signed with this device's key from the
-// first one.
-import './services/offlineDevice'
 
 // Before anything is drawn, so the screen never flashes the wrong theme.
 applyTheme(savedTheme())
-// The browser offers its install prompt once, early; it is kept for the
-// Install button on the install page.
-listenForInstall()
 
 createApp(App).use(createPinia()).use(router).mount('#app')
 
@@ -32,4 +24,8 @@ createApp(App).use(createPinia()).use(router).mount('#app')
 // the system installable as an app. Only in the built system: in development
 // it would keep stale copies of files that change on every save. Browsers
 // only allow it on https or on localhost.
-if (import.meta.env.PROD) registerWorker()
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('/sw.js').catch(() => undefined)
+  })
+}

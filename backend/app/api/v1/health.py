@@ -5,7 +5,7 @@ is exactly when someone is asking it. It used to fail with a server error and
 a traceback; now it says in plain words what is wrong, with a 503 so scripts
 can still tell it apart from a working system.
 """
-from fastapi import APIRouter, Request
+from fastapi import APIRouter
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -49,43 +49,3 @@ def health():
             )
         return JSONResponse(body, status_code=503)
     return body
-
-
-def _lan_addresses() -> list[str]:
-    """This computer's addresses on the local network (Wi-Fi or cable)."""
-    import socket
-
-    found: list[str] = []
-    try:
-        # Opening a UDP socket sends nothing; it only asks the system which
-        # address it would use to go out, which is the one phones can reach.
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-            probe.connect(("10.255.255.255", 1))
-            found.append(probe.getsockname()[0])
-    except OSError:
-        pass
-    try:
-        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
-            found.append(info[4][0])
-    except OSError:
-        pass
-    keep = []
-    for ip in found:
-        if ip.startswith("127.") or ip.startswith("169.254.") or ip in keep:
-            continue
-        keep.append(ip)
-    return keep
-
-
-@router.get("/install/addresses")
-def install_addresses(request: Request) -> dict:
-    """The addresses a phone on the same network can open, for the code on
-    the install page. Only answered to the server computer itself (someone
-    sitting at it and opening localhost); anyone else gets nothing, so the
-    network layout is never handed to the outside."""
-    client = request.client.host if request.client else ""
-    if client not in ("127.0.0.1", "::1"):
-        return {"addresses": []}
-    port = request.url.port
-    suffix = f":{port}" if port and port not in (80, 443) else ""
-    return {"addresses": [f"{request.url.scheme}://{ip}{suffix}" for ip in _lan_addresses()]}

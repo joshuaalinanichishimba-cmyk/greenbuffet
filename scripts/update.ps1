@@ -108,28 +108,17 @@ try {
     Pop-Location
 }
 
-# The screens at http://localhost:8000 are the built copy in frontend\dist, not
-# the source files. Without this step new screens are copied in but the old
-# build keeps being shown, which looks exactly like "nothing changed".
-Step 'Building the screens'
-Push-Location $frontend
-try {
-    npm run build --silent
-    if ($LASTEXITCODE -ne 0) { Warn 'The screens did not build; the old ones are still being shown. Check the output above.' }
-    else { Ok 'built' }
-} finally {
-    Pop-Location
-}
-
 Write-Host ''
 Write-Host '  Update finished.' -ForegroundColor Green
 
 # If the system was installed to run by itself, this script has just stopped
-# it (it stops every python). Start it again, so the
+# it (it stops every python). Rebuild the front end and start it again, so the
 # till is working when this finishes. Nobody should have to remember that.
 $installed = Get-ScheduledTask -TaskName 'Green Buffet' -ErrorAction SilentlyContinue
 if ($installed) {
-    Write-Host '  This computer runs The Green Buffet by itself, so restarting it.' -ForegroundColor DarkGray
+    Write-Host '  This computer runs The Green Buffet by itself, so rebuilding and restarting it.' -ForegroundColor DarkGray
+    Push-Location $frontend
+    try { npm run build --silent } finally { Pop-Location }
     Start-ScheduledTask -TaskName 'Green Buffet'
     Write-Host ''
     Write-Host '  Starting it up. This takes up to a minute; wait for "Running again".' -ForegroundColor DarkGray
