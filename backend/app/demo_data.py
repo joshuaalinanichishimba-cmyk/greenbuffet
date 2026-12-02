@@ -62,6 +62,7 @@ PEOPLE = [
     ("kitchen", "kitchen@greenbuffet.zm", "Kelvin Sakala", "Head cook", "Kitchen", 5600),
     ("kitchen", "ruth@greenbuffet.zm", "Ruth Mbewe", "Cook", "Kitchen", 4500),
     ("it", "it@greenbuffet.zm", "Daniel Chileshe", "IT support", "Technical", 6000),
+    ("analyst", "analyst@greenbuffet.zm", "Chipo Mulenga", "Business analyst", "Management", 7000),
 ]
 CUSTOMERS = ["Thandiwe", "Mapalo", "Chilufya", "Kondwani", "Natasha", "Bwalya", "Musonda", "Lubono", "Mulenga",
              "Chipo", "Wezi", "Kabwe", "Precious", "Mwape", "Joseph", "Esther", "Daniel", "Ruth", "Peter", ""]
