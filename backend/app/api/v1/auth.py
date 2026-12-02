@@ -155,7 +155,10 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     if show:
         for u in users:
             entry = {"name": u.name, "email": u.email}
-            if test_password:
+            # On the public demo only the invented staff share the test
+            # password; a real account (the owner's own) keeps its own and is
+            # never shown with one.
+            if test_password and (settings.ENVIRONMENT != "demo" or u.created_by == "demo"):
                 entry["password"] = test_password
             by_role.setdefault(u.role_id, []).append(entry)
     return [

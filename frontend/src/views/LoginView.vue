@@ -238,6 +238,8 @@ async function submit() {
               <b>{{ r.label }}</b>
               <span>{{ r.sees }}</span>
               <small v-if="r.accounts.length === 1" class="who">{{ r.accounts[0].name }} · {{ r.accounts[0].email }}</small>
+              <small v-if="r.accounts.length === 1 && r.accounts[0].password" class="who test-pw">
+                Test password: <code>{{ r.accounts[0].password }}</code></small>
               <small v-else-if="!r.accounts.length" class="who none">No account yet. Ask the owner to make one.</small>
             </button>
             <div v-if="r.id === roleId && r.accounts.length > 1" class="people">
@@ -248,10 +250,14 @@ async function submit() {
                 class="person"
                 :class="{ on: email === a.email }"
                 @click="choosePerson(a)"
-              >{{ a.name }}</button>
+              >{{ a.name }}<template v-if="a.password"> · <code>{{ a.password }}</code></template></button>
             </div>
           </div>
         </div>
+        <p v-if="testMode" class="hint test-note">
+          Test system: tap a card and the email and test password are filled in, then press
+          Sign in. Everything here is made-up test data.
+        </p>
         <p class="hint">
           Tap your card and your email is filled in; type your password and sign in. Each kind of
           account only sees what it is allowed to, and the server checks your account really is the
@@ -342,4 +348,6 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 .4rem; width: 
   border: 1.5px dashed var(--line); border-radius: 999px; color: var(--green-deep); font-weight: 700; font-size: .9rem;
   text-decoration: none; }
 .forgot { display: block; text-align: center; margin-top: .6rem; font-size: .9rem; color: var(--green-deep); font-weight: 700; }
+.test-pw code, .person code { font-weight: 700; }
+.test-note { font-weight: 600; }
 </style>
