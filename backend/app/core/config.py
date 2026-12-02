@@ -34,6 +34,27 @@ class UnsafeSettings(ValueError):
     does not start; the message says what to fix, never a secret's value."""
 
 
+def _secure_or_local(url: str) -> bool:
+    """https anywhere, or plain http to this computer or the restaurant's own
+    network (localhost, a computer name, 127.x, 10.x, 172.16-31.x, 192.168.x)."""
+    import ipaddress
+    from urllib.parse import urlparse
+    parts = urlparse(url.strip())
+    if parts.scheme == "https":
+        return True
+    if parts.scheme != "http" or not parts.hostname:
+        return False
+    # A computer name with no dots (GREENBUFFET-PC) or a .local name only
+    # resolves inside the restaurant's own network.
+    if parts.hostname == "localhost" or parts.hostname.endswith(".local") or "." not in parts.hostname:
+        return True
+    try:
+        address = ipaddress.ip_address(parts.hostname)
+    except ValueError:
+        return False
+    return address.is_loopback or address.is_private
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=str(ENV_FILE), env_file_encoding="utf-8", extra="ignore")
 
@@ -57,6 +78,10 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = ""
     EMAIL_FROM_NAME: str = "The Green Buffet"
     EMAIL_FILE_DIR: str = ""
+    # Where staff photos, receipts and other uploaded files are kept. Empty
+    # means backend/uploads next to the code, as on the restaurant computer.
+    # On Render it must be the mounted disk, or every deploy wipes the files.
+    UPLOADS_DIR: str = ""
     # Lenco mobile money collections (stage 28B foundation). Off until the
     # business has Lenco keys. "sandbox" needs LENCO_BASE_URL set to the
     # sandbox address Lenco gives with the sandbox keys; "live" is refused
@@ -98,6 +123,18 @@ class Settings(BaseSettings):
             problems.append("DATABASE_URL must be this environment's own database, not the development default")
         if self.EMAIL_MODE.strip().lower() == "file":
             problems.append("EMAIL_MODE=file is for development and tests only")
+        # The browser may only call this API from the restaurant's own front
+        # end. A wildcard would let any website use a signed-in person's
+        # session; a plain http address on the internet would send sign-in
+        # tokens in the clear. Plain http is still fine for the counter
+        # computer and the restaurant's own network.
+        for origin in self.cors_list:
+            if origin == "*" or "*" in origin:
+                problems.append("CORS_ORIGINS must list the front end's exact address, never a wildcard")
+            elif not _secure_or_local(origin):
+                problems.append(f"CORS_ORIGINS entry {origin} must use https")
+        if not _secure_or_local(self.APP_URL):
+            problems.append("APP_URL must use https (it is the address in password reset emails)")
         if problems:
             raise UnsafeSettings(f"Unsafe settings for {env}: " + "; ".join(problems) + ".")
         return self

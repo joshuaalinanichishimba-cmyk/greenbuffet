@@ -22,7 +22,8 @@ import AccountMenu from './AccountMenu.vue'
 import Avatar from './Avatar.vue'
 import logoMark from '../assets/logo-mark.png'
 import { homeFor, type HomeKind } from '../services/home'
-import { reachable, syncing, waiting } from '../services/offline'
+import { lastSyncError, reachable, syncing, waiting } from '../services/offline'
+import { applyUpdate, busy as saleOpen, updateReady } from '../services/appUpdate'
 import { THEME_LABELS, applyTheme, nextTheme, savedTheme, type ThemeChoice } from '../services/theme'
 
 const router = useRouter()
@@ -33,12 +34,30 @@ const mineWaiting = computed(() => waiting.value.filter((s) => s.user_id === ses
 const mineProblems = computed(() => waiting.value.filter((s) => s.user_id === session.user.value?.id && s.state === 'problem').length)
 const othersWaiting = computed(() => waiting.value.filter((s) => s.user_id !== session.user.value?.id).length)
 const down = computed(() => !session.connected.value || !reachable.value)
+// One word for the connection, from the server actually answering, never
+// from the Wi-Fi alone. Green only when the server answers and nothing is
+// stuck.
+const link = computed(() => {
+  if (session.offline.value && reachable.value) return { word: 'Sign in online to send', tone: 'warn' }
+  if (session.offline.value || down.value) return { word: 'Offline', tone: 'bad' }
+  if (mineProblems.value) return { word: 'Action needed', tone: 'warn' }
+  if (syncing.value) return { word: 'Sending', tone: 'busy' }
+  if (lastSyncError.value && mineWaiting.value) return { word: 'Send failed, retrying', tone: 'warn' }
+  if (mineWaiting.value) return { word: `${mineWaiting.value} to send`, tone: 'busy' }
+  return { word: 'Online', tone: 'good' }
+})
+const offlineUntil = computed(() => session.offlineUntil.value
+  ? new Date(session.offlineUntil.value).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) : '')
+function goOnline() {
+  session.leaveOffline()
+  router.replace('/login')
+}
 const can = (...codes: string[]) => session.canAny(...codes)
 
 // The first link is each account's own home, named for what it holds.
 const home = computed(() => homeFor(session.user.value?.role_id, session.permissions.value))
 const HOME_LABELS: Record<HomeKind, string> = {
-  overview: 'Overview', system: 'System', money: 'Money', cashier: 'My till', stock: 'Store room', kitchen: 'Overview', it: 'IT workspace',
+  overview: 'Overview', system: 'System', money: 'Money', cashier: 'My till', stock: 'Store room', kitchen: 'Overview', it: 'IT workspace', analytics: 'Business analytics',
 }
 
 interface Link { to: string; label: string; icon: string; show: boolean; also?: string[] }
@@ -48,7 +67,7 @@ const groups = computed(() =>
     {
       name: 'Today',
       links: [
-        { to: '/', label: HOME_LABELS[home.value], icon: 'home', show: home.value !== 'kitchen' },
+        { to: '/', label: HOME_LABELS[home.value], icon: 'home', show: home.value !== 'kitchen' && home.value !== 'analytics' },
         { to: '/overview', label: 'Business overview', icon: 'chart', show: home.value !== 'overview' && can('reports.view') },
         { to: '/till', label: 'Till', icon: 'till', show: can('pos.use') },
         { to: '/orders', label: 'Orders', icon: 'receipt', show: can('pos.use', 'orders.view', 'reports.view') },
@@ -102,6 +121,8 @@ const groups = computed(() =>
       name: 'Technical',
       links: [
         { to: '/it', label: 'IT workspace', icon: 'device', show: can('it.view'), also: ['/it'] },
+        { to: '/devices', label: 'Offline devices', icon: 'shield', show: can('offline.manage', 'it.view') },
+        { to: '/device', label: 'This device', icon: 'device', show: can('pos.use', 'offline.use', 'offline.manage', 'it.view') },
       ],
     },
   ]
@@ -242,10 +263,28 @@ async function signOut() {
           <span class="live" />
           Open · {{ waitMinutes }} min wait
         </RouterLink>
+        <RouterLink to="/device" class="link-chip" :class="link.tone" :title="'Connection: ' + link.word">
+          <span class="dot" aria-hidden="true" />{{ link.word }}
+        </RouterLink>
         <AccountMenu class="acct-slot" />
       </header>
 
-      <p v-if="down" class="offline" role="status">
+      <p v-if="session.offline.value" class="offline" role="status">
+        <template v-if="reachable">
+          The internet is back. Finish the sale on screen, then
+          <button class="linkish" :disabled="saleOpen" @click="goOnline">sign in online</button> so the
+          offline sales are sent.
+        </template>
+        <template v-else>
+          Offline sign-in: cash sales only, until {{ offlineUntil }}. Everything else waits for the connection.
+        </template>
+      </p>
+      <p v-if="updateReady" class="offline queued" role="status">
+        A new version of the system is ready.
+        <button class="linkish" :disabled="saleOpen" @click="applyUpdate()">{{ saleOpen ? 'Finish the sale first' : 'Update now' }}</button>
+      </p>
+
+      <p v-if="down && !session.offline.value" class="offline" role="status">
         No connection to the server. Reconnecting…
         <template v-if="can('pos.use')"> The till keeps taking <b>cash</b> sales on this device<template v-if="mineWaiting">; {{ mineWaiting }} waiting to send</template>.</template>
         <template v-else> What is on screen is kept; nothing is sent twice.</template>
@@ -269,6 +308,21 @@ async function signOut() {
 
 <style scoped>
 .shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
+
+/* ---- the connection chip ---- */
+.link-chip { display: inline-flex; align-items: center; gap: .4rem; padding: .25rem .65rem; border-radius: 999px;
+  font-size: .8rem; font-weight: 700; text-decoration: none; border: 1px solid var(--line); color: var(--ink);
+  background: var(--paper); white-space: nowrap; }
+.link-chip .dot { width: .55rem; height: .55rem; border-radius: 50%; background: var(--muted); }
+.link-chip.good .dot { background: var(--green); }
+.link-chip.busy .dot { background: var(--warn); }
+.link-chip.warn { border-color: var(--warn); color: var(--warn); }
+.link-chip.warn .dot { background: var(--warn); }
+.link-chip.bad { border-color: var(--danger); color: var(--danger); }
+.link-chip.bad .dot { background: var(--danger); }
+.linkish { border: 0; background: none; padding: 0; font: inherit; font-weight: 700; text-decoration: underline;
+  color: inherit; cursor: pointer; }
+.linkish:disabled { cursor: not-allowed; opacity: .7; }
 
 /* ---- the sidebar, as measured from the demo ---- */
 .side {
@@ -355,6 +409,10 @@ nav section { display: grid; gap: .15rem; }
 .expiry { margin: 0; padding: .55rem 2rem; background: var(--warn-soft); color: var(--warn); font-size: .88rem; }
 
 .page { padding: 1.4rem 2rem 5rem; max-width: 1220px; width: 100%; }
+/* Big office screens and TVs: use the extra width for more cards per row
+   instead of leaving half the screen empty. */
+@media (min-width: 1500px) { .page { max-width: 1560px; } }
+@media (min-width: 2200px) { .page { max-width: 1880px; } }
 
 .scrim { display: none; }
 

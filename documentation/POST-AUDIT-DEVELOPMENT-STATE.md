@@ -1,5 +1,15 @@
 # Post-audit development state
 
+**Update, 1 December 2026 (1.30.0): secure offline operations**
+- **What was added:** registered devices, signed offline passes with a PIN, signed offline sales, kitchen tickets, controlled updates, owner and IT pages. See OFFLINE-OPERATIONS-GUIDE.md.
+- **Fixed:** reopening the app offline no longer lets the last person carry on unchecked.
+- **Not done:** pushing to GitHub is still blocked by GitHub access, so nothing is deployed yet.
+
+**Update, 1 December 2026 (1.28.3):**
+- **Password recovery:** checked end to end in a browser and covered by 8 new tests.
+- **Cloud set-up prepared for Vercel and Render:** see CLOUD-DEPLOYMENT-GUIDE.md. No account, plan or deploy was created.
+- **Tests:** 240 passed; security probe 26 of 26. Still not pushed.
+
 **Update, 1 December 2026:**
 - **What was added:** Business analytics (version 1.28.2), on the local branch `analytics` on top of `stage-28b`. See BUSINESS-ANALYTICS-GUIDE.md.
 - **Bug fixed:** books are now dated by the Kitwe day. A sale between midnight and 02:00 had been booked on the previous day.
@@ -30,7 +40,7 @@ Run on the isolated stack only (PostgreSQL 16 on loopback port 55432, database `
 | 5 | Backup confidence | **Open.** No verified off-site backup or isolated restore of real data yet. |
 | 6 | Payment settlement | **Partly.** Bank reconciliation built. Lenco foundation built but off; no sandbox keys. |
 | 7 | Browser coverage | **Partly.** Screenshot sweeps and one interactive flow; no automated browser suite. |
-| 8 | 114-section specification | **Not received.** |
+| 8 | 114-section specification | **Mapped** in MASTER-SPEC-STATUS.md; cloud rows updated 1 December. |
 | new | Accounting errors swallowed | **Fixed.** Kept as accounting tasks; month end blocked until cleared. Tested. |
 | new | Concurrent or repeated refunds | **Fixed.** Row lock and idempotency key. Tested, including simultaneous refunds. |
 

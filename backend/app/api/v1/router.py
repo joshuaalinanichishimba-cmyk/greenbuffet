@@ -3,7 +3,7 @@ from fastapi import APIRouter
 from app.api.v1 import (
     admin, auth, books, customers, dashboard,
     home, health, kitchen, menu, people, reports,
-    analytics, banking, expenses, hours, it, lenco, offline, owner, rota, safety, sales, settings_api, stock, team,
+    analytics, banking, devices, expenses, hours, it, lenco, offline, owner, rota, safety, sales, settings_api, stock, team,
 )
 
 api_router = APIRouter(prefix="/api/v1")
@@ -13,6 +13,7 @@ api_router.include_router(admin.router)
 api_router.include_router(menu.router)
 api_router.include_router(sales.router)
 api_router.include_router(offline.router)
+api_router.include_router(devices.router)
 api_router.include_router(expenses.router)
 api_router.include_router(safety.router)
 api_router.include_router(rota.router)

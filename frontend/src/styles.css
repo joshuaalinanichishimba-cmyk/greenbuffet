@@ -314,3 +314,11 @@ tbody tr:hover td { background: color-mix(in srgb, var(--leaf-soft) 35%, var(--p
 .home-list a { color: var(--green-deep); font-weight: 700; text-decoration: none; }
 .home-list a:hover { text-decoration: underline; }
 .kpi-sub { color: var(--muted); font-size: .88rem; }
+
+/* The smallest phones (320 to 400 pixels wide): a long button label wraps onto
+   a second line instead of pushing the screen sideways. */
+@media (max-width: 400px) {
+  .btn, .btn-primary, .btn-quiet, .btn-danger, .btn-dark, .btn-outline, .btn-sprout, .btn-ghost {
+    white-space: normal; text-align: center; max-width: 100%;
+  }
+}

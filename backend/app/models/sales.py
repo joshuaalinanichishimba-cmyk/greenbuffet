@@ -121,6 +121,13 @@ class Order(Base, TimestampMixin):
     # right day; this keeps a record that it arrived late.
     offline_taken_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     offline_synced_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Which registered device took it, under which signed offline pass, and
+    # what the server found when it checked that pass ("" when it was fine).
+    # A sale whose pass does not check out is still kept, because the cash
+    # was taken; it is marked here for the owners to look at.
+    offline_device_id: Mapped[str | None] = mapped_column(String(32), nullable=True, index=True)
+    offline_grant_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    offline_review: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     cancelled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     cancelled_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     cancel_reason: Mapped[str] = mapped_column(String(300), default="", nullable=False)

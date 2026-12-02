@@ -8,12 +8,25 @@ const router = createRouter({
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/forgot-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
     { path: '/reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
+    // How to install the app; staff open it before they have signed in.
+    { path: '/install', component: () => import('./views/InstallView.vue'), meta: { public: true } },
+    // The offline sign-in (pass and PIN), used when the server cannot be reached.
+    { path: '/offline-unlock', component: () => import('./views/OfflineUnlockView.vue'), meta: { public: true } },
+    // This device: offline registration, the person's pass, and diagnostics.
+    { path: '/device', component: () => import('./views/ThisDeviceView.vue'),
+      meta: { anyOf: ['pos.use', 'offline.use', 'offline.manage', 'it.view'], offlineOk: true } },
+    // Every offline device, for owners (and IT, read only).
+    { path: '/devices', component: () => import('./views/OfflineDevicesView.vue'),
+      meta: { anyOf: ['offline.manage', 'it.view'] } },
     { path: '/change-password', component: () => import('./views/ChangePasswordView.vue') },
     {
       path: '/',
       component: () => import('./views/HomeView.vue'),
       // The kitchen goes straight to its board, as in the demo.
-      beforeEnter: () => (homeFor(session.user.value?.role_id, session.permissions.value) === 'kitchen' ? '/kitchen' : true),
+      beforeEnter: () => {
+        const home = homeFor(session.user.value?.role_id, session.permissions.value)
+        return home === 'kitchen' ? '/kitchen' : home === 'analytics' ? '/analytics' : true
+      },
     },
     // Profiles and the team (stage 23). Everyone has their own profile;
     // the directory and other people's profiles check permissions on the server.
@@ -169,8 +182,17 @@ const router = createRouter({
 
 router.beforeEach(async (to) => {
   if (!session.ready.value) await session.restore()
+  // Opened with the server out of reach: the offline sign-in, not the normal one.
+  if (session.needsOfflineUnlock.value && !session.signedIn.value && to.path !== '/offline-unlock'
+      && (to.path === '/login' || !to.meta.public)) {
+    return { path: '/offline-unlock' }
+  }
   if (to.meta.public) return true
   if (!session.signedIn.value) return { path: '/login' }
+  // An offline sign-in reaches the till and this device's page, nothing else.
+  if (session.offline.value) {
+    return to.path === '/till' || to.meta.offlineOk ? true : { path: '/till' }
+  }
   if (session.user.value?.must_change_password && to.path !== '/change-password') {
     return { path: '/change-password' }
   }

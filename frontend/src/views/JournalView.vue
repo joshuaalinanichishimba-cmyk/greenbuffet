@@ -368,6 +368,12 @@ async function openLedger(account: BookAccount) {
 .lines td { border: 0; padding: 0.18rem 0.5rem 0.18rem 0; font-size: 0.9rem; }
 .lines .code { width: 3.5rem; }
 .lines small { display: block; font-size: 0.76rem; }
+/* On the narrowest phones the four columns are tight: smaller figures and
+   less space between them keep the amounts on the card. */
+@media (max-width: 360px) {
+  .lines td { padding-right: .3rem; font-size: .82rem; }
+  .lines .code { width: 2.6rem; }
+}
 .entry > footer { display: flex; justify-content: space-between; gap: 0.8rem; align-items: center; flex-wrap: wrap; border-top: 1px solid var(--line); padding-top: 0.5rem; }
 .entry > footer .muted { font-size: 0.82rem; }
 .actions { display: flex; gap: 0.4rem; }

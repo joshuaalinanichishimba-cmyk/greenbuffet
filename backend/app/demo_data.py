@@ -2,9 +2,15 @@
 
     python -m app.demo_data
 
-Runs ONLY when ENVIRONMENT is "demo". It refuses on the restaurant's own
-computer (development) and on a real server (production), so it can never
-mix invented sales into real books.
+Runs ONLY when ENVIRONMENT is "demo" or "staging". It refuses on the
+restaurant's own computer (development) and on a real server (production),
+so it can never mix invented sales into real books.
+
+On staging the invented staff get a fresh random password on every run,
+known to nobody, and no invented owners are made: staging is reached over
+the internet and keeps production's sign-in rules, so a shared test
+password would let anyone in. The owner tries the other roles by giving
+one of the invented accounts a temporary password from Team.
 
 What it makes, the first time:
     named accounts for every role, all with the test password, on the
@@ -36,7 +42,12 @@ from app.models.books import JournalEntry
 from app.models.people import Attendance, Employee, LeaveRequest
 
 LUSAKA = timezone(timedelta(hours=2))
-PASSWORD = "greenbuffet2026"
+import os as _os
+import secrets as _secrets
+# The demo's shared password, shown on its sign-in cards. On staging a fresh
+# random one, used only inside this run.
+PASSWORD = _secrets.token_urlsafe(24) if _os.environ.get("ENVIRONMENT", "").strip().lower() == "staging" \
+    else "greenbuffet2026"
 MARK = "demo.loaded_through"
 
 # Invented people. None of them is a real member of staff.
@@ -118,7 +129,10 @@ class Till:
 
 
 def _people(db) -> None:
+    staging = settings.ENVIRONMENT == "staging"
     for role, email, name, job, dept, pay in PEOPLE:
+        if staging and role == "owner":
+            continue
         user = db.scalar(select(User).where(User.email == email))
         if not user:
             user = User(email=email, role_id=role, name=name, password_hash=hash_password(PASSWORD),
@@ -137,6 +151,9 @@ def _people(db) -> None:
                             phone=f"097{random.randint(1000000, 9999999)}", user_id=user.id,
                             start_date=date(2026, random.randint(1, 9), random.randint(1, 28)),
                             created_by="demo"))
+    if staging:
+        db.commit()
+        return
     for key, value, label in (("signin.fill_passwords", "true", "Sign-in screen fills test passwords"),
                               ("signin.show_accounts", "true", "Sign-in cards list the accounts"),
                               # Visitors come and go; a screen locking itself mid-look would only confuse.
@@ -266,8 +283,9 @@ def _clocking(db, d: date, today: bool) -> None:
 
 
 def main() -> int:
-    if settings.ENVIRONMENT != "demo":
-        print("Refused: this only runs on the online demo (ENVIRONMENT=demo). It would put made-up sales in real books.")
+    if settings.ENVIRONMENT not in ("demo", "staging"):
+        print("Refused: this only runs on the online demo or staging (ENVIRONMENT=demo or staging). "
+              "It would put made-up sales in real books.")
         return 1
     random.seed()
     with SessionLocal() as db:
