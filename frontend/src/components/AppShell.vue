@@ -181,6 +181,13 @@ onMounted(() => {
 })
 onUnmounted(() => window.clearInterval(timer))
 
+// The full search hint does not fit a phone's top bar; a short one does.
+const narrowQuery = window.matchMedia('(max-width: 600px)')
+const narrowTop = ref(narrowQuery.matches)
+const onNarrow = (e: MediaQueryListEvent) => { narrowTop.value = e.matches }
+narrowQuery.addEventListener('change', onNarrow)
+onUnmounted(() => narrowQuery.removeEventListener('change', onNarrow))
+
 const theme = ref<ThemeChoice>(savedTheme())
 function cycleTheme() {
   theme.value = nextTheme(theme.value)
@@ -254,7 +261,7 @@ async function signOut() {
           <input
             v-model="query"
             type="search"
-            placeholder="Find an order, e.g. 1402 or a name"
+            :placeholder="narrowTop ? 'Search' : 'Find an order, e.g. 1402 or a name'"
             aria-label="Find an order"
           />
         </form>

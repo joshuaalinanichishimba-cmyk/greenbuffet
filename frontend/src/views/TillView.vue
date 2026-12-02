@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import {
   ApiError, api,
@@ -32,6 +32,23 @@ const shift = ref<Shift | null>(null)
 const categories = ref<MenuCategory[]>([])
 const products = ref<MenuProduct[]>([])
 const cart = ref<CartLine[]>([])
+// On a phone the order sits under the menu, so a bar at the bottom keeps the
+// count and total in sight and jumps to the order with one tap.
+const cartBox = ref<HTMLElement | null>(null)
+const itemCount = computed(() => cart.value.reduce((n, l) => n + l.quantity, 0))
+function showOrder() {
+  cartBox.value?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+}
+// Hidden while the order itself is on screen, so it never covers its buttons.
+const cartInView = ref(false)
+let cartWatch: IntersectionObserver | undefined
+watch(cartBox, (el) => {
+  cartWatch?.disconnect()
+  if (!el || typeof IntersectionObserver === 'undefined') return
+  cartWatch = new IntersectionObserver(([e]) => { cartInView.value = e.isIntersecting }, { threshold: 0.15 })
+  cartWatch.observe(el)
+})
+onUnmounted(() => cartWatch?.disconnect())
 const loading = ref(true)
 const error = ref('')
 const busy = ref(false)
@@ -1154,7 +1171,7 @@ function startNextOrder() {
             </ul>
           </section>
 
-          <aside class="cart panel">
+          <aside ref="cartBox" class="cart panel">
             <b>{{ changing ? `Changing ${changing.number}` : 'Order' }}</b>
             <p v-if="!cart.length" class="muted">Tap an item to start.</p>
             <ul v-else class="lines">
@@ -1246,6 +1263,10 @@ function startNextOrder() {
               <button class="btn-quiet" :disabled="!cart.length" @click="clearCart(); changing = null">Clear</button>
             </div>
           </aside>
+          <button v-if="cart.length && !cartInView" type="button" class="order-bar" @click="showOrder">
+            <span>{{ itemCount }} {{ itemCount === 1 ? 'item' : 'items' }} · <b>{{ kwacha(total) }}</b></span>
+            <span>View order</span>
+          </button>
         </div>
       </template>
 
@@ -1438,8 +1459,25 @@ function startNextOrder() {
 
 .print-only { display: none; }
 
-@media (min-width: 960px) {
-  .till { grid-template-columns: 1fr 340px; }
+/* Phones: the order is under the menu; this bar stays at the bottom. */
+.order-bar {
+  position: sticky; bottom: max(0.75rem, env(safe-area-inset-bottom)); z-index: 5;
+  display: flex; justify-content: space-between; align-items: center; gap: 1rem;
+  width: 100%; min-height: 52px; padding: 0.6rem 1.1rem; border: 0; border-radius: 999px;
+  background: var(--green); color: var(--green-ink); font-weight: 800; font-size: 1rem;
+  box-shadow: var(--shadow); cursor: pointer;
+}
+.order-bar b { font-variant-numeric: tabular-nums; }
+
+/* Tablets (portrait included) and up: menu and order side by side. */
+@media (min-width: 720px) {
+  .till { grid-template-columns: minmax(0, 1fr) 300px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(135px, 1fr)); }
+  .order-bar { display: none; }
+  .cart { max-height: calc(100dvh - 6rem); overflow-y: auto; }
+}
+@media (min-width: 1100px) {
+  .till { grid-template-columns: minmax(0, 1fr) 360px; }
 }
 
 /* The receipt fits an 80 mm till roll; on A4 it prints at the top left. */
