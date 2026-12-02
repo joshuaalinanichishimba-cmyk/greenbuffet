@@ -1,0 +1,50 @@
+# The Green Buffet staging copy on Render's free plan: the API and its
+# database, for trying the system with made-up data. Never for real sales:
+# the free API sleeps when idle and the free database is deleted after 30
+# days. Production uses render.yaml (paid plans, backups, a disk).
+#
+# Values marked sync: false are asked for when the Blueprint is applied and
+# are never written here. JWT_SECRET is made by Render and seen by nobody.
+services:
+  - type: web
+    name: greenbuffet-staging-api
+    runtime: python
+    region: frankfurt
+    plan: free
+    rootDir: backend
+    buildCommand: pip install -r requirements.txt
+    startCommand: sh staging-start.sh
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.13.1"
+      - key: ENVIRONMENT
+        value: staging
+      - key: DATABASE_URL
+        fromDatabase:
+          name: greenbuffet-staging-db
+          property: connectionString
+      - key: JWT_SECRET
+        generateValue: true
+      - key: JWT_EXPIRE_MINUTES
+        value: "480"
+      - key: CORS_ORIGINS
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: EMAIL_MODE
+        value: "off"
+      - key: LENCO_MODE
+        value: "off"
+      - key: BOOTSTRAP_OWNER_EMAIL
+        sync: false
+      - key: BOOTSTRAP_OWNER_PASSWORD
+        sync: false
+
+databases:
+  - name: greenbuffet-staging-db
+    region: frankfurt
+    plan: free
+    databaseName: greenbuffet
+    user: greenbuffet
+    ipAllowList: []

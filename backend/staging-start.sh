@@ -1,0 +1,14 @@
+#!/bin/sh
+# Start-up for the staging copy on Render's free plan. Never used at the
+# restaurant, and never for real sales.
+# 1. Adds any new tables and columns (removes nothing, makes no owner).
+# 2. Makes the first owner from BOOTSTRAP_OWNER_EMAIL and _PASSWORD, only
+#    while the system has no owner at all; it does nothing after that.
+# 3. Loads the menu if it is empty.
+# 4. Starts the server, then tops up the made-up trade in the background.
+set -e
+python -m app.migrate
+python -m app.bootstrap_owner || true
+python -m app.seed_menu || true
+( sleep 40; python -m app.demo_data > /tmp/demo-data.log 2>&1 || tail -n 20 /tmp/demo-data.log ) &
+exec python -m uvicorn app.main:app --host 0.0.0.0 --port "${PORT:-10000}" --workers 1 --proxy-headers --forwarded-allow-ips "*"
