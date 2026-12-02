@@ -7,6 +7,11 @@
   at the page.
 
   Only the person who locked it can unlock it, with their own password.
+  When the server cannot be reached, a cashier whose offline access is
+  prepared on this device unlocks with their offline PIN instead, checked on
+  the device with the same attempt limits as Offline Mode, so a dropped
+  connection never leaves the till covered. Back online, the server asks for
+  the password again if it still has the session locked.
   Anyone else taps "Switch person": this session is signed out (its till
   basket is kept for its owner), and they sign in as themselves, so every
   sale is in the name of whoever made it.
@@ -16,6 +21,7 @@ import { nextTick, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Avatar from './Avatar.vue'
 import { ApiError, api } from '../services/api'
+import { myPass, unlockOffline } from '../services/offlineDevice'
 import { session } from '../stores/session'
 
 const router = useRouter()
@@ -23,6 +29,8 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const box = ref<HTMLInputElement | null>(null)
+const pinMode = ref(false)
+const pin = ref('')
 
 watch(() => session.locked.value, async (on) => {
   if (on) {
@@ -45,6 +53,32 @@ async function unlock() {
     error.value = e instanceof ApiError ? e.message : 'Could not unlock.'
     password.value = ''
     if (e instanceof ApiError && e.status === 409) await switchPerson()
+    if (e instanceof ApiError && e.status === 0 && session.user.value) {
+      const pass = await myPass(session.user.value.id).catch(() => null)
+      if (pass?.state === 'ready') {
+        pinMode.value = true
+        error.value = 'The server cannot be reached. Unlock with your offline PIN.'
+      } else {
+        error.value = 'The server cannot be reached, and offline access is not prepared for you on this device. '
+          + 'Wait for the connection, or ask a manager.'
+      }
+    }
+  } finally {
+    busy.value = false
+  }
+}
+
+async function unlockWithPin() {
+  if (!pin.value || !session.user.value) return
+  busy.value = true
+  try {
+    const r = await unlockOffline(session.user.value.id, pin.value)
+    pin.value = ''
+    if (r.ok) {
+      session.locked.value = false
+      pinMode.value = false
+      error.value = ''
+    } else error.value = r.reason
   } finally {
     busy.value = false
   }
@@ -58,15 +92,23 @@ async function switchPerson() {
 
 <template>
   <div v-if="session.locked.value && session.user.value" class="lock" role="dialog" aria-modal="true" aria-label="Screen locked">
-    <form class="card" @submit.prevent="unlock">
+    <form class="card" @submit.prevent="pinMode ? unlockWithPin() : unlock()">
       <Avatar :user-id="session.user.value.id" :name="session.user.value.name" :photo-id="session.user.value.photo_id" :size="76" status="away" />
       <h2>{{ session.user.value.name }}</h2>
       <p class="muted">{{ session.user.value.role_label }} · screen locked</p>
-      <label class="sr" for="lock-pw">Password</label>
-      <input id="lock-pw" ref="box" v-model="password" class="input" type="password" autocomplete="current-password"
-             placeholder="Your password" :disabled="busy" />
+      <template v-if="!pinMode">
+        <label class="sr" for="lock-pw">Password</label>
+        <input id="lock-pw" ref="box" v-model="password" class="input" type="password" autocomplete="current-password"
+               placeholder="Your password" :disabled="busy" />
+      </template>
+      <template v-else>
+        <label class="sr" for="lock-pin">Offline PIN</label>
+        <input id="lock-pin" v-model="pin" class="input" type="password" inputmode="numeric" autocomplete="off"
+               maxlength="12" placeholder="Your offline PIN" :disabled="busy" />
+      </template>
       <p v-if="error" class="error">{{ error }}</p>
-      <button class="btn btn-primary btn-block" :disabled="busy || !password">{{ busy ? 'Checking…' : 'Unlock' }}</button>
+      <button class="btn btn-primary btn-block" :disabled="busy || (pinMode ? !pin : !password)">{{ busy ? 'Checking…' : 'Unlock' }}</button>
+      <button v-if="pinMode" type="button" class="btn btn-ghost btn-block" @click="pinMode = false; error = ''">Use my password</button>
       <button type="button" class="btn btn-ghost btn-block" :disabled="busy" @click="switchPerson">
         Not {{ session.user.value.name.split(' ')[0] }}? Switch person
       </button>

@@ -14,6 +14,7 @@ import '@fontsource/karla/700.css'
 import '@fontsource/karla/800.css'
 import './styles.css'
 import { applyTheme, savedTheme } from './services/theme'
+import { applyTextSize } from './services/preferences'
 import { listenForInstall } from './services/install'
 import { registerWorker } from './services/appUpdate'
 import { reconnectThermal } from './services/thermal'
@@ -23,6 +24,7 @@ import './services/offlineDevice'
 
 // Before anything is drawn, so the screen never flashes the wrong theme.
 applyTheme(savedTheme())
+applyTextSize()
 // The browser offers its install prompt once, early; it is kept for the
 // Install button on the install page.
 listenForInstall()

@@ -2,7 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import {
-  ApiError, api,
+  ApiError, api, serverNotAnswering,
   type MenuCategory, type MenuOptionItem, type MenuProduct, type Order, type ProductOption,
   type CardTerminal, type LencoCollection, type Receipt, type Shift,
 } from '../services/api'
@@ -284,6 +284,15 @@ const momoNetwork = computed(() => {
 })
 const momoNumberOk = computed(() => /^(0\d{9}|260\d{9})$/.test(momoDigits.value))
 watch(momoNetwork, (n) => { if (n && isMomo.value) payment.method = n })
+// A different way to pay starts clean: a card's approval code or a message
+// about the card machine has nothing to do with Airtel, and the reverse.
+watch(() => payment.method, (now, before) => {
+  if (now === before) return
+  error.value = ''
+  payment.confirmed = false
+  const momoSwitch = ['airtel', 'mtn', 'zamtel'].includes(now) && ['airtel', 'mtn', 'zamtel'].includes(before)
+  if (!momoSwitch) payment.reference = ''
+})
 const promptWaiting = computed(() => !!collection.value && ['requested', 'pending', 'pay-offline'].includes(collection.value.status))
 
 async function loadPaymentHelpers() {
@@ -401,8 +410,26 @@ function clearPrompt() {
 async function load() {
   loading.value = true
   error.value = ''
+  // Already known to be offline: open the offline till straight away rather
+  // than waiting for the server to fail to answer.
+  if ((navigator.onLine === false || reachable.value === false) && (await startOfflineTill())) {
+    loading.value = false
+    return
+  }
   try {
-    const [s, c, p] = await Promise.all([api.currentShift(), api.menuCategories(), api.menuProducts()])
+    // A server that does not answer within ten seconds is treated as out of
+    // reach, so the till goes on taking cash instead of sitting on Loading.
+    // If it answers later, the till reloads by itself once it is reachable.
+    let slow: number | undefined
+    const tooSlow = new Promise<never>((_, reject) => {
+      slow = window.setTimeout(() => {
+        serverNotAnswering()
+        reject(new ApiError(0, 'The server is not answering.'))
+      }, 10_000)
+    })
+    const [s, c, p] = await Promise.race([
+      Promise.all([api.currentShift(), api.menuCategories(), api.menuProducts()]), tooSlow,
+    ]).finally(() => window.clearTimeout(slow))
     shift.value = s
     categories.value = c
     products.value = p
@@ -431,6 +458,7 @@ async function load() {
 // first and sent when the server answers.
 const offline = ref(false)
 const offlinePay = reactive({ open: false, tendered: '', saving: false })
+const note = ref('')
 const offlineReceipt = ref<OfflineSale | null>(null)
 
 // A till opened offline: only when the owners allow it, which the person's
@@ -521,11 +549,20 @@ const recentlySent = computed(() => sent.value.filter((s) => s.notes.length).sli
 
 function goOfflinePay() {
   if (!cart.value.length) return
-  if (discountNgwee.value || promo.code.trim() || customer.phone.trim()) {
-    error.value = 'Offline, the till takes cash at menu prices only. Clear the discount, promotion code and phone number, or wait for the connection.'
-    return
-  }
+  // Discounts, promotion codes and stamp cards are decided by the server, so
+  // offline they are left off and the sale goes through at menu prices,
+  // rather than holding up the customer. The cashier is told what was left off.
+  const left: string[] = []
+  if (discountNgwee.value) left.push('the discount')
+  if (promo.code.trim()) left.push('the promotion code')
+  if (customer.phone.trim()) left.push('the stamp card')
+  customer.discount = ''
+  promo.code = ''
+  customer.phone = ''
   error.value = ''
+  note.value = left.length
+    ? `Offline: sold at menu prices. ${left.join(', ').replace(/, ([^,]*)$/, ' and $1')} ${left.length === 1 ? 'needs' : 'need'} the connection, so ${left.length === 1 ? 'it was' : 'they were'} left off this sale.`
+    : ''
   offlinePay.tendered = ''
   offlinePay.open = true
 }
@@ -991,6 +1028,7 @@ async function printReceipt() {
 }
 
 function startNextOrder() {
+  note.value = ''
   loadHeld()
   cart.value = []
   customer.name = ''
@@ -1052,6 +1090,7 @@ function startNextOrder() {
         </ul>
       </section>
       <p v-if="error" class="error">{{ error }}</p>
+      <p v-if="note && offline" class="notice">{{ note }}</p>
 
       <section v-if="myProblems.length" class="panel problems">
         <b>Offline sales the server could not take</b>

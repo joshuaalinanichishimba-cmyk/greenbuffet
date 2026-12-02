@@ -1,5 +1,13 @@
 # Post-audit development state
 
+**Update, 2 December 2026 (1.33.0): offline till that never stalls, Back, the profile area**
+- Till: `load()` races the server against ten seconds (`serverNotAnswering()` in api.ts), and opens offline at once when the browser already knows it is offline. Requests give up after 45 s (reads) or 60 s (writes) so nothing hangs forever, long enough for a sleeping hosted server to wake.
+- Offline sale: discount, promotion and stamp-card phone are cleared with a notice instead of blocking. Changing payment method clears the error, the approval code and the tick.
+- Back button in the top bar (`router.back()` or home). Phone top bar: search folds into a button; at 380 px the connection chip shows its dot only.
+- Profile: grouped navigation, Preferences (`services/preferences.ts`: theme, text size, start page used after sign-in, notice chime), notices filter and paging, activity timeline with filters and search, problem reports with progress and pictures (`POST/GET /tickets/{id}/screenshots`: reporter only adds, reporter and IT see, re-encoded, 6 MB, 3 per report).
+- Sign-out guard (`services/signout.ts`, `SignOutDialog.vue`); lock screen falls back to the offline PIN when the server is out of reach.
+- Tests: 293, probe 26, browser 18, 8, 25 and 24 (`everyday_ux.py`), 39 screens at 7 sizes.
+
 **Update, 2 December 2026 (1.32.0): stock, menu, Lenco at the till, card machines**
 - **Shopping list** kept on the server (`shopping_items`), with suggestions, free-typed items, plus and minus, bought and remove. **Units**: counted units (bottle, can, packet, tray and others) and supplier packs on ingredients; a unit cannot change between weight, volume and count once stock exists.
 - **Lenco** at the till: number in, network picked, request sent, till polls; new `abandoned` state (stop waiting after 90 seconds), other payments and cancelling are refused while a request waits. Only the keys remain: see the last section of LENCO-INTEGRATION-PLAN.md.

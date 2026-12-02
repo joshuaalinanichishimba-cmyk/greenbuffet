@@ -14,7 +14,7 @@
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { session } from '../stores/session'
 import { api } from '../services/api'
 import Icon from './Icon.vue'
@@ -24,7 +24,9 @@ import logoMark from '../assets/logo-mark.png'
 import { homeFor, type HomeKind } from '../services/home'
 import { lastSyncError, reachable, syncing, waiting } from '../services/offline'
 import { applyUpdate, busy as saleOpen, updateReady } from '../services/appUpdate'
-import { THEME_LABELS, applyTheme, nextTheme, savedTheme, type ThemeChoice } from '../services/theme'
+import { THEME_LABELS, nextTheme } from '../services/theme'
+import { theme } from '../services/preferences'
+import { askSignOut } from '../services/signout'
 
 const router = useRouter()
 
@@ -153,8 +155,18 @@ async function loadWait() {
 }
 
 const query = ref('')
+// On a phone the search is a magnifier button that opens a full-width box,
+// so the back button, connection and account never get squeezed.
+const searchOpen = ref(false)
+const searchBox = ref<HTMLInputElement | null>(null)
+async function openSearch() {
+  searchOpen.value = true
+  await new Promise((r) => setTimeout(r))
+  searchBox.value?.focus()
+}
 function findOrder() {
   const term = query.value.trim()
+  searchOpen.value = false
   if (!term) return
   router.push({ path: '/orders', query: { q: term } })
   query.value = ''
@@ -188,16 +200,23 @@ const onNarrow = (e: MediaQueryListEvent) => { narrowTop.value = e.matches }
 narrowQuery.addEventListener('change', onNarrow)
 onUnmounted(() => narrowQuery.removeEventListener('change', onNarrow))
 
-const theme = ref<ThemeChoice>(savedTheme())
 function cycleTheme() {
   theme.value = nextTheme(theme.value)
-  applyTheme(theme.value)
 }
 const themeIcon = computed(() => (theme.value === 'light' ? 'sun' : theme.value === 'dark' ? 'moon' : 'monitor'))
 
-async function signOut() {
-  await session.signOutEverywhere()
-  router.replace('/login')
+function signOut() {
+  askSignOut(() => router.replace('/login'))
+}
+
+// Back: the previous page in this app, or the home page when there is none
+// (a page opened from a link or a notice). The installed app has no browser
+// back button, so this is the way back on a phone or tablet.
+const route = useRoute()
+const showBack = computed(() => route.path !== '/')
+function goBack() {
+  if (window.history.state?.back) router.back()
+  else router.push('/')
 }
 </script>
 
@@ -256,12 +275,19 @@ async function signOut() {
         <button class="burger" aria-label="Open menu" @click="drawerOpen = true">
           <Icon name="burger" />
         </button>
-        <form class="search" role="search" @submit.prevent="findOrder">
+        <button v-if="showBack" class="back" aria-label="Back" title="Back to the previous page" @click="goBack">
+          <Icon name="back" />
+          <span>Back</span>
+        </button>
+        <button class="search-btn" aria-label="Find an order" @click="openSearch"><Icon name="search" :size="20" /></button>
+        <form class="search" :class="{ open: searchOpen }" role="search" @submit.prevent="findOrder">
           <Icon name="search" :size="18" />
           <input
+            ref="searchBox"
             v-model="query"
+            @blur="!query && (searchOpen = false)"
             type="search"
-            :placeholder="narrowTop ? 'Search' : 'Find an order, e.g. 1402 or a name'"
+            :placeholder="narrowTop ? 'Order number or name' : 'Find an order, e.g. 1402 or a name'"
             aria-label="Find an order"
           />
         </form>
@@ -287,13 +313,15 @@ async function signOut() {
         </template>
       </p>
       <p v-if="updateReady" class="offline queued" role="status">
-        A new version of the system is ready.
-        <button class="linkish" :disabled="saleOpen" @click="applyUpdate()">{{ saleOpen ? 'Finish the sale first' : 'Update now' }}</button>
+        A new version of the system is ready. Updating keeps your work and any offline sales.
+        <template v-if="down">It installs once the connection is back.</template>
+        <button v-else class="linkish" :disabled="saleOpen" @click="applyUpdate()">{{ saleOpen ? 'Finish the sale first' : 'Update now' }}</button>
       </p>
 
       <p v-if="down && !session.offline.value" class="offline" role="status">
         No connection to the server. Reconnecting…
-        <template v-if="can('pos.use')"> The till keeps taking <b>cash</b> sales on this device<template v-if="mineWaiting">; {{ mineWaiting }} waiting to send</template>.</template>
+        <template v-if="can('pos.use')"> The till keeps taking <b>cash</b> sales on this device<template v-if="mineWaiting">; {{ mineWaiting }} waiting to send</template>.
+          <RouterLink v-if="route.path !== '/till'" to="/till">Open the till</RouterLink></template>
         <template v-else> What is on screen is kept; nothing is sent twice.</template>
       </p>
       <p v-else-if="mineWaiting || mineProblems || othersWaiting" class="offline queued" role="status">
@@ -409,6 +437,9 @@ nav section { display: grid; gap: .15rem; }
   font-size: .85rem; font-weight: 800; text-decoration: none; white-space: nowrap;
 }
 .live { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 25%, transparent); }
+.back { display: inline-flex; align-items: center; gap: .2rem; min-height: 40px; padding: 0 .7rem 0 .45rem; border-radius: 999px;
+  border: 1px solid var(--line); background: transparent; color: var(--ink); font-weight: 700; cursor: pointer; flex: none; }
+.back:hover { background: var(--leaf-soft); }
 .offline { margin: 0; padding: .55rem 2rem; background: var(--warn-soft); color: var(--warn); font-size: .88rem; font-weight: 700; }
 .offline.queued { background: var(--panel); color: var(--ink); border-bottom: 1px solid var(--line); font-weight: 600; }
 .offline a { color: inherit; }
@@ -439,12 +470,30 @@ nav section { display: grid; gap: .15rem; }
   .search { flex: 1 1 auto; }
   .acct-slot { margin-left: auto; }
   .offline { padding: .55rem 1rem; }
+  .back span { display: none; }
+  .back { padding: 0 .45rem; }
   .page { padding: 1.1rem max(1rem, env(safe-area-inset-left, 0px)) 4rem; }
 }
 @media (max-width: 520px) {
   .open-pill { padding: .35rem .6rem; font-size: .78rem; }
 }
+.search-btn { display: none; }
+@media (max-width: 600px) {
+  .top { position: relative; }
+  .search-btn { display: inline-grid; place-items: center; width: 40px; height: 40px; border-radius: 999px;
+    border: 1px solid var(--line); background: transparent; color: var(--ink); cursor: pointer; flex: none; }
+  .search { display: none; }
+  .search.open { display: flex; position: absolute; left: .6rem; right: .6rem; top: 50%; transform: translateY(-50%);
+    z-index: 30; background: var(--paper); }
+}
 @media (max-width: 460px) {
   .open-pill { display: none; }
+}
+/* The smallest phones: the connection chip keeps its coloured dot and drops
+   its word, so the account button stays on screen. */
+@media (max-width: 380px) {
+  .top { gap: .4rem; }
+  .link-chip { font-size: 0; gap: 0; padding: .55rem; }
+  .link-chip .dot { margin: 0; }
 }
 </style>

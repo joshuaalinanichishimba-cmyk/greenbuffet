@@ -2,6 +2,7 @@
 import { onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import LockScreen from './components/LockScreen.vue'
+import SignOutDialog from './components/SignOutDialog.vue'
 import { startPresence, stopPresence } from './services/presence'
 import { reachable, startOffline, stopOffline } from './services/offline'
 import { logEvent, reportAfterSync, reportIn } from './services/offlineDevice'
@@ -106,5 +107,6 @@ onUnmounted(() => {
 
 <template>
   <RouterView />
+  <SignOutDialog />
   <LockScreen />
 </template>

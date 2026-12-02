@@ -7,7 +7,7 @@
   heartbeat keeps its count fresh without polling of its own.
 -->
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import Avatar from './Avatar.vue'
 import Icon from './Icon.vue'
@@ -16,6 +16,8 @@ import { api, type Notice } from '../services/api'
 import { ago, lockNow } from '../services/presence'
 import { session } from '../stores/session'
 import { install } from '../services/install'
+import { askSignOut } from '../services/signout'
+import { chime, noticeSound } from '../services/preferences'
 
 const props = withDefaults(defineProps<{ dark?: boolean }>(), { dark: false })
 
@@ -65,11 +67,16 @@ async function lock() {
   await lockNow()
 }
 
-async function signOut() {
+function signOut() {
   open.value = ''
-  await session.signOutEverywhere()
-  router.replace('/login')
+  askSignOut(() => router.replace('/login'))
 }
+
+// A new notice can make a short sound, if the person chose that in
+// Preferences (off unless they do).
+watch(() => session.unread.value, (now, before) => {
+  if (noticeSound.value && before !== undefined && now > before) chime()
+})
 
 function outside(e: MouseEvent) {
   if (open.value && root.value && !root.value.contains(e.target as Node)) open.value = ''
@@ -122,10 +129,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <button role="menuitem" @click="go('/profile')"><Icon name="user" :size="18" /> My profile</button>
-      <button role="menuitem" @click="go('/profile/overview?edit=1')"><Icon name="settings" :size="18" /> Account settings</button>
+      <button role="menuitem" @click="go('/profile/preferences')"><Icon name="settings" :size="18" /> Account settings</button>
       <button role="menuitem" @click="go('/profile/security')"><Icon name="lock" :size="18" /> Security settings</button>
       <button role="menuitem" @click="go('/profile/notifications')"><Icon name="bell" :size="18" /> Notification preferences</button>
       <button role="menuitem" @click="go('/profile/activity')"><Icon name="chart" :size="18" /> My activity</button>
+      <button role="menuitem" @click="go('/profile/attendance')"><Icon name="clock" :size="18" /> Attendance and shifts</button>
       <button v-if="session.can('tickets.report')" role="menuitem" @click="open = ''; reporting = true"><Icon name="alert" :size="18" /> Report a problem</button>
       <button v-if="!install.installed.value" role="menuitem" @click="go('/install')"><Icon name="phone" :size="18" /> Install the app</button>
       <hr />

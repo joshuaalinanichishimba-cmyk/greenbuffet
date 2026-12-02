@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.32.0'
+export const APP_VERSION = '1.33.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -40,6 +40,11 @@ export function setToken(value: string | null) {
 let lastReached = true
 /** When the server last answered anything, for the connection page. */
 export let lastAnswerAt = ''
+/** A screen that gave up waiting says so, so the first answer that does come
+ * back is noticed as the server returning. */
+export function serverNotAnswering() {
+  reached(false)
+}
 function reached(ok: boolean) {
   if (ok) lastAnswerAt = new Date().toISOString()
   if (ok === lastReached) return
@@ -64,12 +69,20 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
     headers['Idempotency-Key'] = crypto.randomUUID()
   }
 
+  // A network that is down but not refused (weak signal, a sleeping router)
+  // can leave a request hanging for minutes. After this long the screen is
+  // told the server cannot be reached. Long enough for a hosted server that
+  // was asleep to wake; the till has its own, shorter wait.
+  const controller = new AbortController()
+  const limit = window.setTimeout(() => controller.abort(), options.method && options.method !== 'GET' ? 60_000 : 45_000)
   let response: Response
   try {
-    response = await fetch(`${BASE}${path}`, { ...options, headers })
+    response = await fetch(`${BASE}${path}`, { ...options, headers, signal: options.signal ?? controller.signal })
   } catch {
     reached(false)
     throw new ApiError(0, 'Cannot reach the server. Check the network, or that the system is running.')
+  } finally {
+    window.clearTimeout(limit)
   }
   reached(true)
 

@@ -250,7 +250,7 @@ tbody tr:hover td { background: color-mix(in srgb, var(--leaf-soft) 35%, var(--p
 .notice { background: var(--leaf-soft); color: var(--green-deep); }
 .error { background: var(--danger-soft); color: var(--danger); }
 .warn-note { background: var(--warn-soft); color: var(--warn); }
-.info-note { background: color-mix(in srgb, var(--kraft) 16%, var(--paper)); color: var(--kraft-dark); }
+.info-note { background: color-mix(in srgb, var(--kraft) 14%, var(--paper)); color: var(--ink); border-left: 4px solid var(--kraft); }
 .demo-strip { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; color: var(--muted); font-size: .88rem; margin: 0 0 1rem; }
 
 .muted { color: var(--muted); font-size: .9rem; }

@@ -6,6 +6,7 @@
  * the demo does not have (the till, the books, payroll and so on).
  */
 export const ICONS: Record<string, string> = {
+  back: '<path d="M15 18l-6-6 6-6"></path>',
   bell: '<path d="M6 8a6 6 0 1 1 12 0c0 7 3 8 3 8H3s3-1 3-8"></path><path d="M10.3 20a2 2 0 0 0 3.4 0"></path>',
   user: '<circle cx="12" cy="8" r="4"></circle><path d="M4 21a8 8 0 0 1 16 0"></path>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path>',

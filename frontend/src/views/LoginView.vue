@@ -12,6 +12,7 @@
 import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { session } from '../stores/session'
+import { landingPage } from '../services/preferences'
 import { api, ApiError } from '../services/api'
 import logo from '../assets/logo-full.png'
 import Icon from '../components/Icon.vue'
@@ -132,7 +133,7 @@ async function submitCode() {
     const result = await session.signInCode(ticket.value, code.value.trim())
     remember(result.user.role_id)
     ticket.value = ''
-    router.replace(result.user.must_change_password ? '/change-password' : '/')
+    router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Something went wrong. Try again.'
     code.value = ''
@@ -164,7 +165,7 @@ async function submit() {
       return
     }
     remember(result.user.role_id)
-    router.replace(result.user.must_change_password ? '/change-password' : '/')
+    router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Something went wrong. Try again.'
   } finally {

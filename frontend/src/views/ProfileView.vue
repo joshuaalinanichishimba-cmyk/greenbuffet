@@ -9,12 +9,15 @@
   suspend, demote or archive the other.
 -->
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import QRCode from 'qrcode'
 import AppShell from '../components/AppShell.vue'
 import Avatar from '../components/Avatar.vue'
 import Icon from '../components/Icon.vue'
+import ReportProblem from '../components/ReportProblem.vue'
+import { securedImage } from '../services/files'
+import { START_PAGES, chime, noticeSound, startPage, textSize, theme } from '../services/preferences'
 import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
 import { kwacha } from '../services/money'
 import { ago, clock } from '../services/presence'
@@ -47,14 +50,24 @@ const base = computed(() => (isMe.value ? '/profile' : `/team/${userId.value}`))
 const TAB_LABELS: Record<string, string> = {
   overview: 'Overview', activity: 'Activity', attendance: 'Attendance & shifts', permissions: 'Roles & permissions',
   logins: 'Sign-in history', sessions: 'Devices', employment: 'Employment', payroll: 'Pay & documents',
-  security: 'Security', notifications: 'Notifications', support: 'Problem reports',
+  security: 'Security', notifications: 'Notifications', support: 'Problem reports', preferences: 'Preferences',
 }
 const tabs = computed(() => {
   const list = [...(profile.value?.tabs ?? ['overview'])]
-  if (isMe.value) list.push('notifications')
+  if (isMe.value) list.push('preferences', 'notifications')
   if (isMe.value && session.can('tickets.report')) list.push('support')
   return list
 })
+// The tabs in four plain groups, so the list never runs off the screen.
+const NAV_GROUPS: [string, string[]][] = [
+  ['You', ['overview', 'preferences']],
+  ['Work', ['attendance', 'activity', 'employment', 'payroll', 'permissions']],
+  ['Security', ['security', 'logins', 'sessions']],
+  ['Messages', ['notifications', 'support']],
+]
+const navGroups = computed(() => NAV_GROUPS
+  .map(([name, list]) => ({ name, list: list.filter((t) => tabs.value.includes(t)) }))
+  .filter((g) => g.list.length))
 const tab = computed(() => {
   const asked = (route.params.tab as string | undefined) ?? 'overview'
   return tabs.value.includes(asked) ? asked : 'overview'
@@ -179,7 +192,10 @@ async function loadTab() {
     if (t === 'employment') data.value.employment = await api.get(`/team/${id}/employment`)
     if (t === 'payroll') data.value.payroll = await api.get(`/team/${id}/payroll`)
     if (t === 'notifications') data.value.notices = await api.get<Notice[]>('/notifications?limit=100')
-    if (t === 'support') data.value.tickets = await api.get('/tickets/mine')
+    if (t === 'support') {
+      data.value.tickets = await api.get('/tickets/mine')
+      loadShots()
+    }
   } catch (e) {
     fail(e, 'Could not load this tab.')
   }
@@ -340,6 +356,70 @@ const useMethod = (method: 'email' | 'app') => emailCall(async () => {
   await load()
 }, 'Could not change it.')
 
+// ---- notices: unread first if asked, twenty at a time ----
+const noticeView = reactive({ only: 'all' as 'all' | 'unread', show: 20 })
+const noticesShown = computed(() => {
+  const all = (data.value.notices ?? []) as Notice[]
+  return (noticeView.only === 'unread' ? all.filter((n) => !n.read) : all).slice(0, noticeView.show)
+})
+const noticesTotal = computed(() => {
+  const all = (data.value.notices ?? []) as Notice[]
+  return noticeView.only === 'unread' ? all.filter((n) => !n.read).length : all.length
+})
+
+// ---- my activity: a timeline that can be filtered and searched ----
+const KINDS: [string, string, RegExp][] = [
+  ['signin', 'Signing in', /sign|password|two-step|locked|unlock|session/i],
+  ['money', 'Money and orders', /order|payment|refund|till|cash|discount|mobile money|card|journal|payroll/i],
+  ['stock', 'Stock and menu', /stock|ingredient|purchase|menu|product|shopping|bought/i],
+  ['people', 'People and accounts', /account|role|staff|employee|leave|clock/i],
+]
+const actView = reactive({ kind: '', q: '', show: 30 })
+const kindOf = (action: string) => KINDS.find(([, , re]) => re.test(action))?.[0] ?? 'other'
+const actions = computed(() => {
+  const rows = ((data.value.activity?.recent ?? []) as { action: string; detail: string; at: string }[])
+  const q = actView.q.trim().toLowerCase()
+  return rows.filter((a) => (!actView.kind || kindOf(a.action) === actView.kind)
+    && (!q || `${a.action} ${a.detail}`.toLowerCase().includes(q)))
+})
+const actionDays = computed(() => {
+  const out: { day: string; rows: typeof actions.value }[] = []
+  for (const a of actions.value.slice(0, actView.show)) {
+    const day = new Date(a.at).toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Africa/Lusaka' })
+    const last = out[out.length - 1]
+    if (last && last.day === day) last.rows.push(a)
+    else out.push({ day, rows: [a] })
+  }
+  return out
+})
+const timeOnly = (iso: string) => new Date(iso).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' })
+
+// ---- problem reports: progress and pictures ----
+const reporting = ref(false)
+const shots = ref<Record<string, string>>({})
+const STEPS = [['new', 'Sent'], ['investigating', 'IT is looking'], ['waiting', 'Waiting on you'], ['resolved', 'Fixed']]
+function stepIndex(status: string) {
+  if (status === 'closed') return 3
+  return Math.max(0, STEPS.findIndex(([s]) => s === status))
+}
+async function loadShots() {
+  for (const t of (data.value.tickets ?? []) as { id: string; screenshots?: string[] }[]) {
+    for (const id of t.screenshots ?? []) {
+      if (shots.value[id]) continue
+      try {
+        shots.value = { ...shots.value, [id]: await securedImage(`/tickets/${t.id}/screenshots/${id}`) }
+      } catch {
+        /* shown as missing */
+      }
+    }
+  }
+}
+async function afterReport() {
+  reporting.value = false
+  data.value.tickets = await api.get('/tickets/mine')
+  loadShots()
+}
+
 // ---- notices ----
 async function savePrefs(kind: string, on: boolean) {
   if (!profile.value?.preferences) return
@@ -440,9 +520,15 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 
       <p v-if="notice" class="ok">{{ notice }}</p>
 
-      <nav class="ptabs" aria-label="Profile">
-        <RouterLink v-for="t in tabs" :key="t" :to="`${base}/${t}`" :class="{ on: tab === t }">{{ TAB_LABELS[t] }}</RouterLink>
+      <div class="pbody">
+      <nav class="pnav" aria-label="Profile sections">
+        <div v-for="g in navGroups" :key="g.name" class="pgroup">
+          <span class="pgroup-name">{{ g.name }}</span>
+          <RouterLink v-for="t in g.list" :key="t" :to="`${base}/${t}`" :class="{ on: tab === t }"
+                      :aria-current="tab === t ? 'page' : undefined">{{ TAB_LABELS[t] }}</RouterLink>
+        </div>
       </nav>
+      <div class="pcontent">
 
       <!-- ===== overview ===== -->
       <section v-if="tab === 'overview'" class="split">
@@ -480,11 +566,68 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <p v-if="isMe" class="muted small note">You can change your photograph, phone, password and notices. Your role, pay, staff number and employment status are changed by an owner or manager.</p>
         </div>
         <div class="card">
-          <div class="card-head"><h3>Responsibilities</h3></div>
-          <div v-for="g in profile.responsibilities" :key="g.area" class="resp">
-            <b>{{ g.area }}</b>
-            <p>{{ g.items.join(' · ') }}</p>
+          <div class="card-head"><h3>Responsibilities</h3>
+            <RouterLink v-if="tabs.includes('permissions')" :to="`${base}/permissions`" class="link">See each one</RouterLink>
           </div>
+          <p class="muted small">{{ profile.role_label }}: {{ profile.responsibilities.reduce((n, g) => n + g.items.length, 0) }} things, in {{ profile.responsibilities.length }} areas.</p>
+          <ul class="areas">
+            <li v-for="g in profile.responsibilities" :key="g.area">
+              <span>{{ g.area }}</span><b>{{ g.items.length }}</b>
+            </li>
+          </ul>
+          <div v-if="isMe" class="quick">
+            <RouterLink :to="`${base}/security`" class="btn btn-outline btn-sm"><Icon name="lock" :size="16" /> Password and sign-in</RouterLink>
+            <RouterLink :to="`${base}/preferences`" class="btn btn-outline btn-sm"><Icon name="settings" :size="16" /> Preferences</RouterLink>
+            <RouterLink :to="`${base}/attendance`" class="btn btn-outline btn-sm"><Icon name="clock" :size="16" /> My hours</RouterLink>
+          </div>
+        </div>
+      </section>
+
+      <!-- ===== preferences (this device) ===== -->
+      <section v-if="tab === 'preferences' && isMe" class="stack">
+        <div class="card">
+          <div class="card-head"><h3>Appearance</h3></div>
+          <p class="muted small">Saved on this device only, so the kitchen screen and the counter can differ.</p>
+          <div class="choices" role="radiogroup" aria-label="Colours">
+            <label v-for="[v, l, d] in [['dark', 'Green', 'The Green Buffet look'], ['light', 'Light', 'Dark text on white'], ['system', 'Match this device', 'Follows the phone or computer']]"
+                   :key="v" class="choice" :class="{ on: theme === v }">
+              <input v-model="theme" type="radio" name="theme" :value="v" />
+              <span class="swatch" :class="v" aria-hidden="true" />
+              <b>{{ l }}</b><small>{{ d }}</small>
+            </label>
+          </div>
+          <div class="choices" role="radiogroup" aria-label="Text size">
+            <label v-for="[v, l] in [['normal', 'Normal text'], ['large', 'Larger text'], ['larger', 'Largest text']]" :key="v"
+                   class="choice" :class="{ on: textSize === v }">
+              <input v-model="textSize" type="radio" name="size" :value="v" />
+              <b :style="{ fontSize: v === 'normal' ? '1rem' : v === 'large' ? '1.08rem' : '1.16rem' }">Aa</b><small>{{ l }}</small>
+            </label>
+          </div>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>When I sign in</h3></div>
+          <label class="field-row">
+            <span>Open this page first</span>
+            <select v-model="startPage" class="input inline">
+              <option v-for="p in START_PAGES.filter((x) => x.needs.every(session.can))" :key="p.path" :value="p.path">{{ p.label }}</option>
+            </select>
+          </label>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Sounds</h3></div>
+          <label class="switch-row">
+            <input v-model="noticeSound" type="checkbox" />
+            <span>Play a short sound when a new notice arrives</span>
+          </label>
+          <button class="link small" @click="chime">Play it now</button>
+          <p class="muted small">The kitchen display has its own sound for new orders, switched on and off there.
+            Which notices you get is set under <RouterLink :to="`${base}/notifications`">Notifications</RouterLink>.</p>
+        </div>
+        <div class="card">
+          <div class="card-head"><h3>Your details</h3></div>
+          <p class="muted small">Your phone number and photograph are on the <RouterLink :to="`${base}/overview?edit=1`">Overview</RouterLink>;
+            your password, email and two-step sign-in under <RouterLink :to="`${base}/security`">Security</RouterLink>.
+            Your name, role, pay and staff number are changed by an owner or manager.</p>
         </div>
       </section>
 
@@ -517,14 +660,23 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             </ul>
           </div>
           <div class="card">
-            <div class="card-head"><h3>Recent actions</h3></div>
-            <p v-if="!data.activity.recent.length" class="home-empty">No actions recorded.</p>
-            <ul class="home-list">
-              <li v-for="(a, i) in data.activity.recent" :key="i">
-                <div><b>{{ a.action }}</b> <span class="muted">{{ a.detail }}</span></div>
-                <span class="muted small nowrap">{{ clock(a.at) }}</span>
-              </li>
-            </ul>
+            <div class="card-head"><h3>Recent actions</h3><span class="muted small">{{ actions.length }} shown of {{ data.activity.recent.length }}</span></div>
+            <div class="filters">
+              <button class="chip" :class="{ on: !actView.kind }" @click="actView.kind = ''; actView.show = 30">All</button>
+              <button v-for="[k, l] in KINDS" :key="k" class="chip" :class="{ on: actView.kind === k }" @click="actView.kind = k; actView.show = 30">{{ l }}</button>
+              <input v-model="actView.q" type="search" class="input inline grow" placeholder="Search actions" aria-label="Search actions" />
+            </div>
+            <p v-if="!actions.length" class="home-empty">Nothing matches.</p>
+            <div v-for="d in actionDays" :key="d.day" class="day">
+              <h4>{{ d.day }}</h4>
+              <ul class="timeline">
+                <li v-for="(a, i) in d.rows" :key="i" :class="kindOf(a.action)">
+                  <span class="time">{{ timeOnly(a.at) }}</span>
+                  <div><b>{{ a.action }}</b><span v-if="a.detail" class="muted"> · {{ a.detail }}</span></div>
+                </li>
+              </ul>
+            </div>
+            <button v-if="actions.length > actView.show" class="btn btn-ghost btn-sm" @click="actView.show += 30">Show more</button>
             <p class="muted small note">{{ data.activity.note }}</p>
           </div>
         </template>
@@ -811,17 +963,27 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 
       <!-- ===== my problem reports ===== -->
       <section v-if="tab === 'support' && isMe && data.tickets" class="card">
-        <div class="card-head"><h3>Problem reports</h3><span class="muted small">Send a new one from the menu under your picture</span></div>
+        <div class="card-head"><h3>Problem reports</h3>
+          <button class="btn btn-primary btn-sm" @click="reporting = true">Report a problem</button>
+        </div>
         <p v-if="!data.tickets.length" class="home-empty">You have not reported a problem.</p>
-        <ul class="home-list">
+        <ul class="tickets">
           <li v-for="t in data.tickets" :key="t.id">
-            <div>
-              <b>{{ t.number }}</b> <span class="muted">· {{ clock(t.created_at) }}</span>
-              <p class="sub">{{ t.description }}</p>
-              <p v-for="(n, k) in t.notes" :key="k" class="sub reply"><b>{{ n.by }}:</b> {{ n.note }}</p>
-              <p v-if="t.resolution" class="sub reply"><b>Done:</b> {{ t.resolution }}</p>
+            <div class="t-head">
+              <b>{{ t.number }}</b>
+              <span class="muted small">{{ clock(t.created_at) }}<template v-if="t.module"> · {{ t.module }}</template></span>
             </div>
-            <span class="pill" :class="t.status === 'resolved' || t.status === 'closed' ? '' : 'warn'">{{ t.status }}</span>
+            <ol class="progress" :aria-label="`Progress: ${t.status}`">
+              <li v-for="([s, l], i) in STEPS" :key="s" :class="{ done: i <= stepIndex(t.status), now: i === stepIndex(t.status) }">{{ l }}</li>
+            </ol>
+            <p class="sub">{{ t.description }}</p>
+            <div v-if="t.screenshots?.length" class="t-shots">
+              <a v-for="id in t.screenshots" :key="id" :href="shots[id]" target="_blank" rel="noopener">
+                <img v-if="shots[id]" :src="shots[id]" alt="Picture sent with the report" />
+              </a>
+            </div>
+            <p v-for="(n, k) in t.notes" :key="k" class="sub reply"><b>{{ n.by }}:</b> {{ n.note }}</p>
+            <p v-if="t.resolution" class="sub reply"><b>Done:</b> {{ t.resolution }}</p>
           </li>
         </ul>
       </section>
@@ -830,9 +992,14 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <section v-if="tab === 'notifications' && isMe" class="split">
         <div class="card">
           <div class="card-head"><h3>Notices</h3><button v-if="data.notices?.some((n: Notice) => !n.read)" class="link" @click="readAll">Mark all read</button></div>
-          <p v-if="!data.notices?.length" class="home-empty">No notices.</p>
+          <div class="filters">
+            <button class="chip" :class="{ on: noticeView.only === 'all' }" @click="noticeView.only = 'all'; noticeView.show = 20">All</button>
+            <button class="chip" :class="{ on: noticeView.only === 'unread' }" @click="noticeView.only = 'unread'; noticeView.show = 20">
+              Unread ({{ (data.notices ?? []).filter((n: Notice) => !n.read).length }})</button>
+          </div>
+          <p v-if="!noticesShown.length" class="home-empty">{{ noticeView.only === 'unread' ? 'Nothing unread.' : 'No notices.' }}</p>
           <ul class="home-list">
-            <li v-for="n in data.notices" :key="n.id" :class="{ unread: !n.read }">
+            <li v-for="n in noticesShown" :key="n.id" :class="{ unread: !n.read }">
               <div>
                 <b>{{ n.title }}</b>
                 <p v-if="n.body" class="sub">{{ n.body }}</p>
@@ -843,9 +1010,12 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
               </span>
             </li>
           </ul>
+          <button v-if="noticesTotal > noticeView.show" class="btn btn-ghost btn-sm" @click="noticeView.show += 20">
+            Show more ({{ noticesTotal - noticeView.show }} older)</button>
         </div>
         <div class="card">
           <div class="card-head"><h3>What to tell me</h3></div>
+          <p class="muted small">A sound for new notices can be switched on under <RouterLink :to="`${base}/preferences`">Preferences</RouterLink>.</p>
           <p class="muted small">Notices about your own account's security (a new device, a password change) always come. Going online and offline is never a notice; see the Team page for that.</p>
           <ul v-if="profile.preferences" class="prefs">
             <li v-for="(label, kind) in profile.preferences.labels" :key="kind">
@@ -857,7 +1027,10 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           </ul>
         </div>
       </section>
+      </div>
+      </div>
     </template>
+    <ReportProblem v-if="reporting" @close="afterReport" />
   </AppShell>
 </template>
 
@@ -875,12 +1048,64 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 .ask { display: grid; gap: .6rem; margin-top: .85rem; max-width: 640px; }
 .temp { font-family: ui-monospace, monospace; font-size: 1.5rem; font-weight: 800; letter-spacing: .08em; color: var(--brown); }
 .ok { margin: .85rem 0 0; color: var(--green-deep); font-weight: 700; }
-.ptabs { display: flex; gap: .25rem; margin: 1.25rem 0 1rem; border-bottom: 1px solid var(--line); overflow-x: auto; scrollbar-width: thin; }
-.ptabs a {
-  padding: .6rem .9rem; text-decoration: none; color: var(--muted); font-weight: 700; white-space: nowrap;
-  border-bottom: 3px solid transparent; margin-bottom: -1px;
+/* Sections: wrapping groups on phones and tablets, a list down the side on
+   wide screens. Never a strip that scrolls sideways. */
+.pbody { display: grid; gap: 1rem; margin-top: 1.1rem; }
+.pcontent { min-width: 0; }
+.pnav { display: flex; flex-wrap: wrap; gap: .5rem 1rem; padding-bottom: .9rem; border-bottom: 1px solid var(--line); }
+.pgroup { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.pgroup-name { font-size: .72rem; font-weight: 800; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-right: .15rem; }
+.pnav a { padding: .45rem .8rem; border-radius: 999px; text-decoration: none; color: var(--ink); font-weight: 700; font-size: .9rem;
+  border: 1px solid var(--line); min-height: 38px; display: inline-flex; align-items: center; }
+.pnav a:hover { background: var(--leaf-soft); }
+.pnav a.on { background: var(--green); color: var(--green-ink); border-color: var(--green); }
+@media (min-width: 1100px) {
+  .pbody { grid-template-columns: 220px minmax(0, 1fr); align-items: start; }
+  .pnav { position: sticky; top: 1rem; flex-direction: column; flex-wrap: nowrap; gap: 1rem; border-bottom: 0; padding: 0; }
+  .pgroup { flex-direction: column; align-items: stretch; gap: .15rem; }
+  .pgroup-name { margin: 0 0 .2rem .8rem; }
+  .pnav a { border: 0; border-radius: 10px; }
 }
-.ptabs a.on { color: var(--green-deep); border-bottom-color: var(--green); }
+.pcontent .split { display: grid; gap: 1rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); align-items: start; }
+.card-head .link { white-space: nowrap; }
+.areas { list-style: none; margin: .6rem 0 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .4rem; }
+.areas li { display: flex; justify-content: space-between; padding: .5rem .7rem; border-radius: 10px; background: var(--leaf-soft); font-weight: 600; }
+.quick { display: flex; flex-wrap: wrap; gap: .5rem; margin-top: 1rem; }
+.choices { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: .6rem; margin-top: .8rem; }
+.choice { position: relative; display: grid; gap: .2rem; padding: .75rem .9rem; border: 1.5px solid var(--line); border-radius: 12px; cursor: pointer; }
+.choice.on { border-color: var(--green); box-shadow: 0 0 0 2px var(--green) inset; }
+.choice input { position: absolute; opacity: 0; pointer-events: none; }
+.choice:focus-within { outline: 2px solid var(--green); outline-offset: 2px; }
+.choice small { color: var(--muted); }
+.swatch { width: 36px; height: 22px; border-radius: 6px; border: 1px solid var(--line); }
+.swatch.dark { background: linear-gradient(135deg, #0f2a18 50%, #2f9e44 50%); }
+.swatch.light { background: linear-gradient(135deg, #ffffff 50%, #2f9e44 50%); }
+.swatch.system { background: linear-gradient(135deg, #ffffff 50%, #0f2a18 50%); }
+.field-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; flex-wrap: wrap; font-weight: 600; }
+.filters { display: flex; flex-wrap: wrap; gap: .4rem; align-items: center; margin: .4rem 0 .9rem; }
+.chip { min-height: 36px; padding: .3rem .8rem; border-radius: 999px; border: 1px solid var(--line); background: transparent; color: var(--ink); font-weight: 700; cursor: pointer; }
+.chip.on { background: var(--green); color: var(--green-ink); border-color: var(--green); }
+.grow { flex: 1 1 12rem; }
+.day h4 { margin: .9rem 0 .4rem; font-size: .85rem; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; }
+.timeline { list-style: none; margin: 0; padding: 0; border-left: 2px solid var(--line); }
+.timeline li { position: relative; display: grid; grid-template-columns: 3.4rem minmax(0, 1fr); gap: .6rem; padding: .4rem 0 .4rem .9rem; }
+.timeline li::before { content: ""; position: absolute; left: -6px; top: .75rem; width: 10px; height: 10px; border-radius: 50%; background: var(--muted); }
+.timeline li.signin::before { background: #4c8bf5; }
+.timeline li.money::before { background: var(--green); }
+.timeline li.stock::before { background: var(--kraft); }
+.timeline li.people::before { background: #b06ad6; }
+.timeline .time { color: var(--muted); font-variant-numeric: tabular-nums; font-size: .88rem; }
+.timeline div { min-width: 0; overflow-wrap: anywhere; }
+.tickets { list-style: none; margin: 0; padding: 0; display: grid; gap: .9rem; }
+.tickets > li { border: 1px solid var(--line); border-radius: 12px; padding: .8rem .9rem; display: grid; gap: .45rem; }
+.t-head { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; }
+.progress { list-style: none; display: flex; gap: .3rem; margin: 0; padding: 0; flex-wrap: wrap; }
+.progress li { flex: 1 1 5rem; text-align: center; font-size: .78rem; font-weight: 700; padding: .3rem .4rem; border-radius: 999px;
+  background: var(--panel); color: var(--muted); border: 1px solid var(--line); }
+.progress li.done { background: var(--leaf-soft); color: var(--green-deep); border-color: transparent; }
+.progress li.now { background: var(--green); color: var(--green-ink); }
+.t-shots { display: flex; gap: .5rem; flex-wrap: wrap; }
+.t-shots img { width: 120px; height: 80px; object-fit: cover; border-radius: 8px; border: 1px solid var(--line); }
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }
 .facts dt { color: var(--muted); font-weight: 600; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }

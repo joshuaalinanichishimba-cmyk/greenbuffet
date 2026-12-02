@@ -21,7 +21,8 @@ import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
+from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, inspect as sa_inspect, select, text
 from sqlalchemy.orm import Session
@@ -688,7 +689,87 @@ def _ticket_out(db: Session, t: Ticket, notes: bool = False) -> dict:
            "incident_id": t.incident_id, "created_at": t.created_at.isoformat(), "updated_at": t.updated_at.isoformat()}
     if notes:
         out["notes"] = _notes(db, "ticket", t.id)
+    out["screenshots"] = [d.id for d in _shots(db, t.id)]
     return out
+
+
+# ---- screenshots on a problem report ----
+# A picture of the problem, from the person who reported it. Re-drawn from
+# its pixels before it is stored, so only a real image is kept and anything
+# hidden in the file (location, camera details, a disguised script) is
+# dropped. Seen only by the person who reported it and by IT.
+SHOT_LIMIT = 3
+SHOT_BYTES = 6 * 1024 * 1024
+
+
+def _shots(db: Session, ticket_id: str):
+    from app.models.files import Document
+    return db.scalars(select(Document).where(Document.attached_to == "ticket", Document.attached_id == ticket_id)
+                      .order_by(Document.created_at)).all()
+
+
+def _ticket_for(db: Session, ticket_id: str, user: User) -> Ticket:
+    t = db.get(Ticket, ticket_id)
+    if not t or (t.reporter_id != user.id and "it.view" not in user.role.permission_codes):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such problem report.")
+    return t
+
+
+@router.post("/tickets/{ticket_id}/screenshots", status_code=status.HTTP_201_CREATED)
+async def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+                         user: User = Depends(can_report)) -> dict:
+    from io import BytesIO
+
+    from PIL import Image, UnidentifiedImageError
+
+    from app.api.v1.settings_api import UPLOADS
+    from app.models.files import Document
+    t = _ticket_for(db, ticket_id, user)
+    if t.reporter_id != user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the person who reported the problem adds pictures to it.")
+    if len(_shots(db, t.id)) >= SHOT_LIMIT:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"A report can have up to {SHOT_LIMIT} pictures.")
+    content = await file.read(SHOT_BYTES + 1)
+    if not content:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That file is empty.")
+    if len(content) > SHOT_BYTES:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Pictures can be up to 6 MB.")
+    try:
+        image = Image.open(BytesIO(content))
+        image.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That is not a picture. Use a PNG or JPEG screenshot.")
+    if image.width * image.height > 40_000_000:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That picture is too large.")
+    image.thumbnail((2400, 2400))
+    if image.mode not in ("RGB", "L"):
+        image = image.convert("RGB")
+    doc = Document(name=f"{t.number} screenshot", kind="photo", attached_to="ticket", attached_id=t.id,
+                   media_type="image/jpeg", size_bytes=0, created_by=user.name, path="")
+    folder = UPLOADS / "ticket"
+    folder.mkdir(parents=True, exist_ok=True)
+    out = BytesIO()
+    image.save(out, "JPEG", quality=85)
+    (folder / f"{doc.id}.jpg").write_bytes(out.getvalue())
+    doc.path, doc.size_bytes = f"ticket/{doc.id}.jpg", out.tell()
+    db.add(doc)
+    t.updated_at = now()
+    record(db, user.name, "it", "Screenshot added to a problem report", t.number, t.id)
+    db.commit()
+    return _ticket_out(db, t, notes=True)
+
+
+@router.get("/tickets/{ticket_id}/screenshots/{doc_id}")
+def screenshot(ticket_id: str, doc_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+    from app.api.v1.settings_api import UPLOADS
+    t = _ticket_for(db, ticket_id, user)
+    doc = next((d for d in _shots(db, t.id) if d.id == doc_id), None)
+    if not doc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture.")
+    full = UPLOADS / doc.path
+    if not full.resolve().is_relative_to(UPLOADS.resolve()) or not full.exists():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That picture is no longer on disk.")
+    return FileResponse(full, media_type="image/jpeg")
 
 
 @router.post("/tickets", status_code=status.HTTP_201_CREATED)

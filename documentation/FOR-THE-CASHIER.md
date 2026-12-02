@@ -111,6 +111,17 @@ You cannot close the till while sales are waiting to send. If one shows
 under "Offline sales the server could not take", call a manager; the cash
 stays in the drawer.
 
+
+**Since 1.33.0:** if the server does not answer within ten seconds, the till
+switches to offline by itself: you do not need to refresh or write anything
+on paper. Take cash as usual; each sale is kept on the device and sent by
+itself when the connection is back (the banner at the top counts them). A
+stamp-card number, discount or promotion code cannot be used offline, so the
+till leaves it off and tells you, instead of refusing the sale. If you sign
+out with sales still waiting, the system asks first; the sales stay on the
+device and go up the next time you sign in there. If you locked the screen
+and the server is down, unlock with your offline PIN.
+
 ## Things that go wrong
 
 **"Open the till before taking an order."** You have not opened the till yet,

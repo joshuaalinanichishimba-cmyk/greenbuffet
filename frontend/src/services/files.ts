@@ -28,3 +28,15 @@ export function forgetFile(id: string) {
     cache.delete(key)
   }
 }
+
+/** A picture behind the sign-in token at any API path, as a blob address. */
+export async function securedImage(path: string): Promise<string> {
+  const held = cache.get(path)
+  if (held) return held
+  const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+  const response = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+  if (!response.ok) throw new Error('not available')
+  const url = URL.createObjectURL(await response.blob())
+  cache.set(path, url)
+  return url
+}
