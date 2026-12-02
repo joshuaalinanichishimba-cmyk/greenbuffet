@@ -13,17 +13,6 @@ const locked = ref(false)
 const unread = ref(0)
 // false while the server cannot be reached (network down, load shedding).
 const connected = ref(true)
-// Signed in on this device with an offline pass and PIN, not by the server.
-// Only the till works in this state; the server checks every sale again
-// when it arrives.
-const offline = ref(false)
-const offlineUntil = ref<number | null>(null)
-// The app opened with the server out of reach and no offline sign-in yet:
-// the offline unlock screen is shown instead of the normal sign-in.
-const needsOfflineUnlock = ref(false)
-// What an offline sign-in may do. Nothing else is reachable offline anyway,
-// because every other screen needs the server.
-const OFFLINE_PERMISSIONS = ['pos.use', 'offline.use']
 
 function readExpiry(): number | null {
   try {
@@ -85,9 +74,6 @@ export const session = {
   locked,
   unread,
   connected,
-  offline,
-  offlineUntil,
-  needsOfflineUnlock,
   signedIn: computed(() => !!user.value),
   can: (code: string) => permissions.value.includes(code),
   canAny: (...codes: string[]) => codes.some((c) => permissions.value.includes(c)),
@@ -111,9 +97,6 @@ export const session = {
 
   accept(result: LoginResult) {
     locked.value = false
-    offline.value = false
-    offlineUntil.value = null
-    needsOfflineUnlock.value = false
     setToken(result.token)
     writeExpiry(result.expires_at)
     user.value = result.user
@@ -140,14 +123,15 @@ export const session = {
       expiresAt.value = expiry
       keepMe(result.user, result.permissions)
     } catch (e) {
-      // The server could not be reached at all (status 0). Opening the app
-      // like this needs the offline sign-in (pass and PIN): the saved sign-in
-      // is kept for when the server is back, but it does not open anything
-      // by itself. Any other answer (wrong, expired, stopped account) means
-      // the sign-in is no longer good, and never leads to offline access.
-      if ((e as { status?: number }).status === 0 && keptMe()) {
+      // The server could not be reached at all (status 0): keep the session
+      // and the details from last time, so the till can keep selling for
+      // cash. Any other answer means the sign-in is no longer good.
+      const me = (e as { status?: number }).status === 0 ? keptMe() : null
+      if (me) {
+        user.value = me.user
+        permissions.value = me.permissions
+        expiresAt.value = expiry
         connected.value = false
-        needsOfflineUnlock.value = true
       } else {
         setToken(null)
         writeExpiry(null)
@@ -158,28 +142,6 @@ export const session = {
     }
   },
 
-  /** After a good offline unlock: a till-only session for the pass holder. */
-  enterOffline(p: { uid: string; name: string; role: string; exp: number }) {
-    user.value = {
-      id: p.uid, name: p.name, email: '', role_id: 'offline', role_label: `${p.role} (offline)`, is_active: true,
-      must_change_password: false,
-    }
-    permissions.value = [...OFFLINE_PERMISSIONS]
-    offline.value = true
-    offlineUntil.value = p.exp * 1000
-    needsOfflineUnlock.value = false
-    locked.value = false
-    connected.value = false
-  },
-
-  /** Ends an offline sign-in. The saved online sign-in, if any, is untouched. */
-  leaveOffline() {
-    offline.value = false
-    offlineUntil.value = null
-    user.value = null
-    permissions.value = []
-  },
-
   /** Keeps the signed-in details in step after the user edits their own account. */
   update(next: User) {
     user.value = next
@@ -188,13 +150,6 @@ export const session = {
 
   /** Ends this device's session on the server too (best effort), then here. */
   async signOutEverywhere(handOver = false) {
-    // Offline there is no server session to end: the person is simply
-    // signed out here and the offline sign-in screen comes back.
-    if (offline.value) {
-      session.leaveOffline()
-      needsOfflineUnlock.value = true
-      return
-    }
     try {
       if (getToken()) await api.logout(handOver)
     } catch {
@@ -205,8 +160,6 @@ export const session = {
 
   signOut() {
     locked.value = false
-    offline.value = false
-    offlineUntil.value = null
     unread.value = 0
     setToken(null)
     writeExpiry(null)

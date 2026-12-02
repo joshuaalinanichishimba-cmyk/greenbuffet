@@ -6,7 +6,7 @@
  * till and reports lands on the Overview, and "Store hand" with only stock
  * lands on the store-room home.
  */
-export type HomeKind = 'overview' | 'system' | 'money' | 'cashier' | 'kitchen' | 'stock' | 'it' | 'analytics'
+export type HomeKind = 'overview' | 'system' | 'money' | 'cashier' | 'kitchen' | 'stock' | 'it'
 
 // The five account types. The Administrator and Inventory staff roles were
 // retired (24 Nov 2026): the system panel now sits on the owner's Overview,
@@ -18,8 +18,6 @@ const BY_ROLE: Record<string, HomeKind> = {
   cashier: 'cashier',
   kitchen: 'kitchen',
   it: 'it',
-  // The business analyst reads analytics and nothing else, so it opens there.
-  analyst: 'analytics',
 }
 
 export function homeFor(roleId: string | undefined, permissions: string[]): HomeKind {
@@ -32,7 +30,6 @@ export function homeFor(roleId: string | undefined, permissions: string[]): Home
   if (has('pos.use')) return 'cashier'
   if (has('kitchen.view')) return 'kitchen'
   if (has('inventory.view', 'inventory.adjust', 'purchases.manage')) return 'stock'
-  if (has('analytics.view', 'analytics.finance', 'analytics.people', 'analytics.customers')) return 'analytics'
   return 'overview'
 }
 

@@ -4,7 +4,7 @@
 
 Makes the second owner account (owner2@greenbuffet.zm) if there is only one
 owner, and one account for each other kind that has none yet (manager@...,
-accountant@..., analyst@..., cashier@..., kitchen@...), with a temporary password, printed once. Each
+accountant@..., cashier@..., kitchen@...), with a temporary password, printed once. Each
 person must choose their own password at their first sign-in. Roles that
 already have an account are left alone, so running it twice changes nothing.
 
@@ -25,7 +25,6 @@ STARTERS = [
     ("owner", "owner2@greenbuffet.zm", "Second owner"),
     ("manager", "manager@greenbuffet.zm", "Manager"),
     ("accountant", "accountant@greenbuffet.zm", "Accountant"),
-    ("analyst", "analyst@greenbuffet.zm", "Business analyst"),
     ("cashier", "cashier@greenbuffet.zm", "Cashier"),
     ("kitchen", "kitchen@greenbuffet.zm", "Kitchen"),
     ("it", "it@greenbuffet.zm", "IT support"),

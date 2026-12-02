@@ -18,7 +18,6 @@
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
-import Icon from '../components/Icon.vue'
 import PageHead from '../components/PageHead.vue'
 import DataTable from '../components/analytics/DataTable.vue'
 import DrillPanel from '../components/analytics/DrillPanel.vue'
@@ -484,7 +483,7 @@ onMounted(async () => { await loadMeta(); await load() })
 
       <ul v-if="data.warnings.length" class="warnings">
         <li v-for="w in data.warnings" :key="w.text" :class="`w-${w.level}`">
-          <Icon :name="w.level === 'info' ? 'message' : 'alert'" :size="18" class="icon" />
+          <span class="icon" aria-hidden="true">{{ w.level === 'critical' ? '⛔' : w.level === 'warning' ? '⚠' : 'ℹ' }}</span>
           <span><span class="sr-only">{{ w.level }}: </span>{{ w.text }}<RouterLink v-if="w.link" :to="w.link"> Open</RouterLink></span>
         </li>
       </ul>
@@ -506,7 +505,7 @@ onMounted(async () => { await loadMeta(); await load() })
             <div class="t-head">
               <span>{{ t.label }}</span>
               <span :class="t.on_track ? 'good' : t.on_track === false ? 'bad' : ''">
-                {{ t.on_track ? 'On track' : t.on_track === false ? 'Off track' : '' }}
+                {{ t.on_track ? '✓ On track' : t.on_track === false ? '✗ Off track' : '' }}
               </span>
             </div>
             <div class="bar" role="progressbar" :aria-valuenow="t.achieved ?? 0" aria-valuemin="0" aria-valuemax="100" :aria-label="t.label">
@@ -526,7 +525,7 @@ onMounted(async () => { await loadMeta(); await load() })
         <article v-for="i in data.insights" :key="i.key" class="card insight" :class="`sev-${i.severity}`">
           <header>
             <h3>{{ i.title }}</h3>
-            <span class="sev-pill" :class="`p-${i.severity}`">{{ SEV[i.severity] }}</span>
+            <span class="sev-pill" :class="`p-${i.severity}`">{{ i.severity === 'high' ? '⬤ ' : i.severity === 'medium' ? '◐ ' : '○ ' }}{{ SEV[i.severity] }}</span>
           </header>
           <p>{{ i.what }}</p>
           <dl class="figs">
@@ -612,7 +611,6 @@ onMounted(async () => { await loadMeta(); await load() })
 .when .row { margin-left: auto; }
 .row { display: flex; gap: .4rem; flex-wrap: wrap; align-items: center; }
 .warnings { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
-.warnings .icon { flex: none; margin-top: 1px; }
 .warnings li { display: flex; gap: .5rem; padding: .5rem .7rem; border-radius: 10px; font-size: .88rem; background: var(--leaf-soft); color: var(--ink); }
 .warnings .w-warning { background: var(--warn-soft); }
 .warnings .w-critical { background: var(--danger-soft); }

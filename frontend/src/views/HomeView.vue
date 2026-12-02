@@ -16,7 +16,6 @@ const HOMES = {
   stock: defineAsyncComponent(() => import('./StockHome.vue')),
   kitchen: defineAsyncComponent(() => import('./KitchenView.vue')),
   it: defineAsyncComponent(() => import('./ITView.vue')),
-  analytics: defineAsyncComponent(() => import('./BusinessAnalyticsView.vue')),
 }
 
 const view = computed(() => HOMES[homeFor(session.user.value?.role_id, session.permissions.value)])

@@ -68,8 +68,6 @@ PERMISSION_CATALOGUE: list[tuple[str, str, str, int]] = [
     ("feedback.view", "Customer feedback", "Administration", 440),
     ("team.view", "Team directory: who is working and online", "Administration", 450),
     ("security.manage", "Others' sign-in history, devices, archiving and two-step reset", "Administration", 460),
-    ("offline.use", "Sell cash at the till when the internet is down (on an approved device)", "Sales and service", 95),
-    ("offline.manage", "Approve and revoke offline devices, and set the offline rules", "Administration", 470),
     ("tickets.report", "Report a technical problem", "Technical", 500),
     ("it.view", "IT workspace: system health, diagnostics, errors, incidents, tickets", "Technical", 510),
     ("it.repair", "Run controlled repairs and integrity fixes", "Technical", 520),
@@ -112,7 +110,7 @@ DEFAULT_ROLES: dict[str, tuple[str, str, list[str]]] = {
         "Day-to-day running, approvals at the till, stock, books and people; no payroll approval",
         OPS + ["books.view", "books.edit", "hr.view", "hr.manage", "payroll.view",
                "attendance.clock", "attendance.manage", "leave.approve", "audit.view", "team.view", "tickets.report",
-               "analytics.view", "analytics.people", "analytics.export", "offline.use"],
+               "analytics.view", "analytics.people", "analytics.export"],
     ),
     "accountant": (
         "Accountant",
@@ -128,7 +126,7 @@ DEFAULT_ROLES: dict[str, tuple[str, str, list[str]]] = {
         "Cashier",
         "Till, payments, small discounts, refund requests, cash drops, own attendance",
         ["pos.use", "orders.view", "orders.update", "attendance.clock",
-         "discounts.give", "refunds.request", "cash.move", "tickets.report", "safety.record", "offline.use"],
+         "discounts.give", "refunds.request", "cash.move", "tickets.report", "safety.record"],
     ),
     "kitchen": (
         "Kitchen staff",

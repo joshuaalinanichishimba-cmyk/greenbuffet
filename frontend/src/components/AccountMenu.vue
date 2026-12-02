@@ -15,7 +15,6 @@ import ReportProblem from './ReportProblem.vue'
 import { api, type Notice } from '../services/api'
 import { ago, lockNow } from '../services/presence'
 import { session } from '../stores/session'
-import { install } from '../services/install'
 
 const props = withDefaults(defineProps<{ dark?: boolean }>(), { dark: false })
 
@@ -127,7 +126,6 @@ onBeforeUnmount(() => {
       <button role="menuitem" @click="go('/profile/notifications')"><Icon name="bell" :size="18" /> Notification preferences</button>
       <button role="menuitem" @click="go('/profile/activity')"><Icon name="chart" :size="18" /> My activity</button>
       <button v-if="session.can('tickets.report')" role="menuitem" @click="open = ''; reporting = true"><Icon name="alert" :size="18" /> Report a problem</button>
-      <button v-if="!install.installed.value" role="menuitem" @click="go('/install')"><Icon name="phone" :size="18" /> Install the app</button>
       <hr />
       <button role="menuitem" @click="lock"><Icon name="lock" :size="18" /> Lock screen</button>
       <button role="menuitem" class="out" @click="signOut"><Icon name="logout" :size="18" /> Sign out</button>

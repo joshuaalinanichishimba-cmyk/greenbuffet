@@ -66,11 +66,6 @@ class OfflineSaleIn(BaseModel):
     # What the till charged and what the customer handed over.
     charged_ngwee: int = Field(gt=0, le=1_000_000_000)
     tendered_ngwee: int | None = Field(default=None, ge=0, le=1_000_000_000)
-    # Present when the sale was taken after an offline unlock: the device,
-    # the signed pass it was taken under, and the device's own signature.
-    device_id: str | None = Field(default=None, max_length=32)
-    grant_id: str | None = Field(default=None, max_length=32)
-    signature: str | None = Field(default=None, max_length=200)
 
 
 class OfflineSaleOut(BaseModel):
@@ -105,40 +100,18 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The cash given is less than the amount charged.")
 
     shift = db.get(Shift, body.shift_id)
-    if not shift:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                            "The till this sale was taken on does not exist. A manager needs to enter it by hand.")
-    on_behalf = shift.opened_by_id != user.id
-    if on_behalf and "cash.approve" not in set(user.role.permission_codes):
+    if not shift or shift.opened_by_id != user.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "This sale was taken on someone else's till. They send it when they next sign in.")
-    # A manager may send a sale for the cashier who took it, for example when
-    # that cashier is not coming back or their account was stopped. The cash
-    # is in the drawer, so the sale must not be lost because of it.
-    taker = db.get(User, shift.opened_by_id) if on_behalf else user
 
     notes: list[str] = []
-    # The offline pass and the device's signature are checked, but a sale
-    # that fails the check is kept and marked: refusing it would hide cash
-    # that is already in the drawer.
-    from app.api.v1.devices import check_sale_pass
-    review = check_sale_pass(db, taker or user, device_id=body.device_id, grant_id=body.grant_id,
-                             signature=body.signature, sale_id=body.id.lower(), charged=body.charged_ngwee,
-                             taken_at=taken_at)
-    if on_behalf:
-        review = (f"Sent by {user.name} for {taker.name if taker else 'the cashier'}. " + review).strip()
-        if taker and not taker.is_active:
-            review += " The cashier's account is stopped."
-    if review:
-        notes.append(f"Marked for the owners to check: {review}")
     late = shift.closed_at is not None
 
     order = Order(
         number=_next_number(db), shift_id=shift.id, order_type=body.order_type,
         customer_name=body.customer_name.strip(), customer_phone="",
-        note=body.note.strip(), created_by=taker.name if taker else user.name, status="open",
+        note=body.note.strip(), created_by=user.name, status="open",
         offline_id=body.id.lower(), offline_taken_at=taken_at, offline_synced_at=now,
-        offline_device_id=body.device_id, offline_grant_id=body.grant_id, offline_review=review[:300],
     )
     db.add(order)
     db.flush()
@@ -209,7 +182,7 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
            + (f"; {' '.join(notes)}" if notes else ""), order.number,
            after={"offline_id": order.offline_id, "charged": body.charged_ngwee, "priced": server_total,
                   "late": late})
-    if gap or late or review:
+    if gap or late:
         notify_owners(db, "offline_sales", f"Offline sale {order.number} needs a look",
                       " ".join(notes), link="/orders", level="warning")
     try:

@@ -290,14 +290,6 @@ def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Dep
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
-    # A temporary password chosen for someone else is a way into their
-    # account. Between the two owners that would let one take over the other,
-    # so an owner who has lost their password uses the emailed link, or
-    # scripts\reset-owner.ps1 on the server computer, which is recorded.
-    if target.role_id == "owner" and target.id != user.id:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            "One owner cannot set a password for the other. They can use Forgot your password on "
-                            "the sign-in screen, or scripts\\reset-owner.ps1 on the server computer.")
     temporary = generate_temp_password()
     target.password_hash = hash_password(temporary)
     target.must_change_password = True

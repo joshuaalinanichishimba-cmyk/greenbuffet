@@ -1,6 +1,6 @@
 # Master specification: where each section stands
 
-Checked against the code on 25 November 2026, after stage 24, and updated on 1 December 2026 for the cloud set-up. Sections
+Checked against the code on 25 November 2026, after stage 24. Sections
 that were already built were skipped, as asked. "Needs you" means it cannot
 be finished without an account, a key, a purchase or a decision from the
 owners. Nothing in that column was bought or switched on.
@@ -18,16 +18,16 @@ owners. Nothing in that column was bought or switched on.
 | § | Subject | Status | Notes |
 |---|---|---|---|
 | 1–2 | Role, non-negotiable rules | Followed | Inspected before changing; nothing removed without approval; no fake features |
-| 3 | Technology stack | **Prepared, needs you** | FastAPI + PostgreSQL + Vue. Vercel + Render files are in the repository (1 December 2026); creating them needs your accounts, a domain and approval to pay. See CLOUD-DEPLOYMENT-GUIDE.md |
+| 3 | Technology stack | **Needs you** | Today: FastAPI + PostgreSQL + Vue, served from one server. Vercel + Render split is prepared in stage 29 and needs your Vercel and Render accounts and a domain |
 | 4 | Central architecture | Done | One backend, one PostgreSQL database; the screens never touch the database |
 
 ## Hosting, database, migration (5–9)
 
 | § | Subject | Status | Notes |
 |---|---|---|---|
-| 5 | Vercel front end | **Prepared** | `frontend/vercel.json` (routing, security headers, caching), API address set at build time, page security policy written for that address, separate Preview address. Not created on Vercel |
-| 6 | Render back end | **Prepared** | `render.yaml`: API and private database, add-only pre-deploy update (`app.migrate`, makes no owner), health check, deploy only after checks pass, disk for uploads. Plan names to confirm in the dashboard. Not created |
-| 7 | Front/back security, CORS | Done | Production refuses `*` and any http origin or reset address outside a local network. Bearer tokens, so no cross-site cookies |
+| 5 | Vercel front end | Planned (29) | `vercel.json`, API address, preview isolation |
+| 6 | Render back end | Partly | Docker image, health endpoint, PORT binding, startup migrations work (the demo runs on Render). `render.yaml`, paid plan: stage 29 |
+| 7 | Front/back security, CORS | Partly | Strict CORS list, HTTPS headers. Cross-domain set-up comes with Vercel (29) |
 | 8 | PostgreSQL | Done | Keys, foreign keys, unique constraints, indexes, money in whole ngwee, UTC times |
 | 9 | Migration, data preservation | Done | Add-only migrations at start-up, backup before every update, verified restore |
 
@@ -42,11 +42,11 @@ owners. Nothing in that column was bought or switched on.
 | 14 | Email two-factor codes | Done (25) | Six digits, 5 minutes, once, five tries, resend after 60 s, stored only as a keyed fingerprint. Owners and IT choose email or authenticator app |
 | 15 | Transactional email | Done (25), Gmail for now | SMTP. Sends from Joshua's Gmail with an App Password (`email-setup.ps1`). For the restaurant's own domain later: Resend or Brevo SMTP and DNS records |
 | 16 | Secure email change | Done (25) | Codes to both old and new; both told; other devices signed out; owners' addresses cannot be changed by anyone else |
-| 17 | Recovery | Done | Recovery codes, reset by owner, reset-owner script, email reset links (10 minutes with a countdown on screen, once, ends every session) |
+| 17 | Recovery | Done | Recovery codes, reset by owner, reset-owner script, email reset links (30 minutes, once, ends every session) |
 | 18–19 | Attack protection | **Partly (stage 24)** | Parameterised queries (ORM), validation, CSP, HSTS, frame, referrer, rate limits. Threat model and outside test: 29 |
 | 20 | Security centre | **Done (stage 24)** | IT workspace → Security: failed and locked sign-ins, refusals, rate limits, with review notes |
 | 21 | Sessions and devices | Done | Per-device sessions, revoke one or all, inactivity lock |
-| 22 | Infrastructure secrets | Mostly | Secrets only in `.env` or the host's store; Render makes the signing key itself; a CI job fails if an environment file or private key is committed. Branch protection and GitHub secret scanning are switched on by the owner |
+| 22 | Infrastructure secrets | Partly | Secrets only in `.env`, never in Git, push script refuses them. Branch protection, scanning: 29 |
 | 23 | Profiles and presence | Done | Stage 23 |
 | 24 | Audit log | **Done (stage 24)** | Now append-only inside PostgreSQL: no one can edit or delete an entry |
 
@@ -143,7 +143,7 @@ owners. Nothing in that column was bought or switched on.
 | 94–95 | UI, performance | Ongoing | Every screen checked at phone and desktop width, light and dark |
 | 96 | Data protection | Partly | Least access, pay hidden, no surveillance. Retention policy: 29 |
 | 97–98 | Environments, secrets | Partly | Development, demo and production kept apart. Staging: 29 |
-| 99 | CI/CD | **Prepared** | `.github/workflows/checks.yml`: every API test and the security probe on a throwaway database, screens build, secret check. Not yet run on GitHub (branch not pushed) |
+| 99 | CI/CD | Planned (29) | GitHub Actions |
 | 100–101 | Costs, ownership | Planned (29) | `HOSTING-COSTS.md` |
 | 102 | Remove or defer | Done earlier | Delivery, online ordering, catering and messages removed in stage 22 with your approval |
 | 103–110 | Mandatory testing, go-live | Ongoing | Each stage adds tests; go-live checklist in stage 29 |

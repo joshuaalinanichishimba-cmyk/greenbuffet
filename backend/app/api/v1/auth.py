@@ -110,12 +110,11 @@ def _article(word: str) -> str:
 
 
 # What each kind of account opens on, in the words of the sign-in screen.
-SIGN_IN_ORDER = ["owner", "manager", "accountant", "analyst", "cashier", "kitchen", "it"]
+SIGN_IN_ORDER = ["owner", "manager", "accountant", "cashier", "kitchen", "it"]
 SIGN_IN_SEES = {
     "owner": "Everything: sales, money, staff and settings",
     "manager": "Service, approvals at the till, menu, stock, staff and reports",
     "accountant": "Takings, the books, suppliers and payroll",
-    "analyst": "Business analytics and reports: reads everything, changes nothing",
     "cashier": "The till, orders and collection",
     "kitchen": "The kitchen display, sold-out items, stock counts and waste",
 }
@@ -603,12 +602,8 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> d
     """Always the same answer, so it cannot be used to find out who has an
     account. A link goes only to a confirmed address of an active account."""
     email = body.email.strip().lower()
-    # The same answer, and the same countdown, whether or not a link went out.
     answer = {"message": "If that address belongs to an account with a confirmed email, a reset link is on its way. "
-                         f"It works once, for {mail.RESET_MINUTES} minutes. If nothing arrives in a minute or two, "
-                         "check the spam folder; if it is still not there, the address may not be confirmed yet: "
-                         "ask an owner to give you a temporary password.",
-              "expires_in_seconds": mail.RESET_MINUTES * 60}
+                         "It works for 30 minutes. If nothing arrives, ask an owner or manager."}
     user = db.scalar(select(User).where(User.email == email))
     from app.services.ops import security_event
     security_event(db, "password_reset_asked", "low", "Reset link requested", account=email,
@@ -622,32 +617,6 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> d
             pass
     db.commit()
     return answer
-
-
-class LinkIn(BaseModel):
-    token: str = Field(min_length=20, max_length=200)
-
-
-@router.post("/password/reset/check")
-def check_reset_link(body: LinkIn, db: Session = Depends(get_db)) -> dict:
-    """Says whether a reset link can still be used, before the person types a
-    new password, so an old or used link is explained straight away. It
-    changes nothing and never says whose link it is beyond a masked address."""
-    challenge = mail.find_link(db, body.token)
-    user = db.get(User, challenge.user_id) if challenge else None
-    if not challenge or not user or not user.is_active:
-        return {"usable": False, "reason": "That link is not valid. Ask for a new one."}
-    if challenge.cancelled_at is not None:
-        return {"usable": False, "reason": "A newer link was sent after this one. Use the latest email."}
-    if challenge.used_at is not None:
-        return {"usable": False, "reason": "That link has already been used. Ask for a new one if you need it."}
-    if challenge.expires_at <= mail.now():
-        return {"usable": False, "reason": "That link has expired. Ask for a new one."}
-    # Seconds left, worked out here, so a phone with the wrong time still
-    # counts down correctly.
-    left = int((challenge.expires_at - mail.now()).total_seconds())
-    return {"usable": True, "email": mail.mask(user.email),
-            "expires_at": challenge.expires_at.isoformat(), "seconds_left": max(left, 0)}
 
 
 class ResetIn(BaseModel):

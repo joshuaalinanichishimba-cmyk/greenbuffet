@@ -45,9 +45,8 @@ def _is_dish_photo(doc: Document) -> bool:
     return doc.attached_to == "product" and doc.kind == "photo"
 LUSAKA = timezone(timedelta(hours=2))
 
-# backend/uploads, next to the code and inside what the backup script copies,
-# unless UPLOADS_DIR names a mounted disk (the cloud set-up).
-UPLOADS = Path(config.UPLOADS_DIR) if config.UPLOADS_DIR.strip() else Path(__file__).resolve().parents[3] / "uploads"
+# backend/uploads, next to the code and inside what the backup script copies.
+UPLOADS = Path(__file__).resolve().parents[3] / "uploads"
 BACKUPS = Path(__file__).resolve().parents[3].parent / "backups"
 
 MAX_BYTES = 8 * 1024 * 1024

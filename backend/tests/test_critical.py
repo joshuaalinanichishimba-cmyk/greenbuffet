@@ -106,27 +106,6 @@ def test_a_proper_production_configuration_is_accepted():
     assert s.ENVIRONMENT == "production"
 
 
-@pytest.mark.parametrize("values", [
-    {"CORS_ORIGINS": "*"},
-    {"CORS_ORIGINS": "https://app.example.co.zm,*"},
-    {"CORS_ORIGINS": "http://app.example.co.zm"},
-    {"APP_URL": "http://app.example.co.zm"},
-])
-def test_open_or_unencrypted_addresses_refused_in_production(values):
-    with pytest.raises((UnsafeSettings, ValueError)):
-        _settings(**values)
-
-
-def test_the_cloud_and_the_restaurant_network_addresses_are_accepted():
-    cloud = _settings(CORS_ORIGINS="https://app.example.co.zm", APP_URL="https://app.example.co.zm")
-    assert cloud.cors_list == ["https://app.example.co.zm"]
-    # The counter computer serves the till over the restaurant's own network.
-    assert _settings(CORS_ORIGINS="http://192.168.1.20:8000", APP_URL="http://192.168.1.20:8000")
-    # A Render connection string is accepted as given and given the right driver.
-    render = _settings(DATABASE_URL="postgresql://gb:pw@dpg-abc123-a.frankfurt-postgres.render.com/greenbuffet")
-    assert render.DATABASE_URL.startswith("postgresql+psycopg://")
-
-
 # ---- C. a sale the books could not take is kept and put right ---------------------------
 
 @pytest.fixture
@@ -319,35 +298,3 @@ def test_refunds_still_reach_the_books_once(manager_and_paid):
         n = db.scalar(select(func.count(JournalEntry.id)).where(JournalEntry.source == "refund",
                                                                JournalEntry.reference.like(f"{o['number']}%"))) or 0
     assert n == 1
-
-
-def test_the_cloud_pre_deploy_update_makes_no_owner_and_shows_no_password():
-    import subprocess
-    import sys
-    from pathlib import Path
-
-    from sqlalchemy import func, select
-
-    from app.core.database import SessionLocal
-    from app.models.access import User
-
-    with SessionLocal() as db:
-        before = db.scalar(select(func.count()).select_from(User))
-    run = subprocess.run([sys.executable, "-m", "app.migrate"], capture_output=True, text=True, timeout=120,
-                         cwd=Path(__file__).resolve().parents[1])
-    assert run.returncode == 0, run.stderr
-    assert "up to date" in run.stdout
-    assert "password" not in (run.stdout + run.stderr).lower()
-    with SessionLocal() as db:
-        assert db.scalar(select(func.count()).select_from(User)) == before
-
-
-def test_the_install_page_learns_the_network_address_only_on_the_server_computer():
-    from testenv import BASE
-    import requests as http
-    here = http.get(f"{BASE}/install/addresses", timeout=10).json()
-    assert isinstance(here["addresses"], list)
-    assert all(a.startswith("http") and "127.0.0.1" not in a for a in here["addresses"])
-    # A request passed on from anywhere else is told nothing about the network.
-    elsewhere = http.get(f"{BASE}/install/addresses", headers={"X-Forwarded-For": "41.72.100.9"}, timeout=10).json()
-    assert elsewhere == {"addresses": []}

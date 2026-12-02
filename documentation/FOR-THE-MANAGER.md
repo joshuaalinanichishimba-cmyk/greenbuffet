@@ -249,12 +249,7 @@ Once `email-setup.ps1` has been run (see `STAGE-25-REPORT.md`), each person
 confirms their address under Profile → Security. After that:
 
 - **Forgot your password?** on the sign-in screen sends a link that works for
-  10 minutes, once. The screen counts down the time left, and turns red in the
-  last minute. Only confirmed addresses get one.
-- **A reset link or code never arrived?** On the server computer run
-  `.\scripts\email-why.ps1 their@address`. It says whether email is switched
-  on, whether that address has an account and is confirmed, and whether the
-  last email was sent or why it failed.
+  30 minutes. Only confirmed addresses get one.
 - Owners and IT can choose **email code** instead of the authenticator app for
   two-step sign-in. Keep the recovery codes either way.
 - Changing an address needs a code from the old address and the new one.
@@ -298,8 +293,3 @@ or Edge and use the install icon in the address bar.
 The bell, top right, shows account and security notices: new accounts,
 suspensions, role changes, repeated wrong passwords, new devices. Choose which
 ones you get under **Notification preferences**.
-
-## Putting the system on a phone
-
-On the sign-in screen, tap **Install the app on this phone or computer**, or open `/install`. It shows the steps for that phone. iPhones must use Safari. Installing needs the system's https address; on the plain restaurant Wi-Fi address it works in the browser but cannot be installed. The details are in INSTALL-ON-PHONES.md.
-
