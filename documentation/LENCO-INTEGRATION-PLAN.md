@@ -46,7 +46,7 @@ Taken from Lenco's v2 API reference, checked on 30 November 2026:
 - [ ] Lenco sandbox account and keys, and the sandbox base address, from Lenco.
 - [ ] Put `LENCO_MODE=sandbox`, `LENCO_API_TOKEN`, `LENCO_BASE_URL` in the server's `.env` only (never in GitHub, never in a screenshot).
 - [ ] Register the webhook address with Lenco (needs a public HTTPS address: Stage 29).
-- [ ] Build the till button and a review list for items needing attention, against real sandbox answers.
+- [x] The till: the cashier types the customer's number, the network is picked from it, the request is sent, the till waits and checks every few seconds, and shows paid, not paid, or needs a manager (1.32.0). The list of requests, with those needing attention on top, is under Payments.
 - [ ] Confirm the signature scheme with a real sandbox notice; confirm `pay-offline` behaviour with each network.
 - [ ] Decide whether Lenco's fee is borne by the business (`bearer=merchant`, the current choice) or the customer.
 - [ ] Settlement: match Lenco settlements to the bank through Bank reconciliation (a Lenco account tied to its own ledger account).
@@ -57,3 +57,45 @@ Taken from Lenco's v2 API reference, checked on 30 November 2026:
 - [ ] Production deployed with HTTPS and the webhook reachable.
 - [ ] Live keys entered by the owners on the server; `LENCO_LIVE_APPROVED=approved-by-both-owners` set only after their approval.
 - [ ] A small live test payment and refund, reconciled to the bank statement.
+
+
+## Switching it on (1.32.0): everything is built, only the keys are missing
+
+Everything on the till and the server is ready. What remains is the owners'
+part, because the keys must never pass through anyone else.
+
+1. Get the **sandbox** API token and sandbox address from Lenco.
+2. On Render, open the API service, **Environment**, and add:
+   - `LENCO_MODE` = `sandbox`
+   - `LENCO_API_TOKEN` = the token from Lenco
+   - `LENCO_BASE_URL` = the sandbox address Lenco gives (it must start with https)
+   Save. Render restarts the server. If anything is missing or wrong the server
+   refuses to start and the log says which setting, rather than taking money wrongly.
+3. In Lenco's dashboard, set the webhook address to
+   `https://<the API address>/api/v1/lenco/webhook`
+   (for staging: `https://greenbuffet-staging-api-mzae.onrender.com/api/v1/lenco/webhook`).
+4. On the till, choose Airtel Money and you will see *Customer's mobile money number*
+   instead of *Transaction number*. Test with Lenco's sandbox numbers.
+5. For **live** money, after the sandbox tests and both owners' written approval:
+   `LENCO_MODE=live`, the live token, `LENCO_LIVE_APPROVED=approved-by-both-owners`,
+   and leave `LENCO_BASE_URL` empty (the live address is built in).
+
+### Every mistake the till guards against (all tested in `tests/test_lenco.py`)
+
+| What goes wrong | What happens |
+|---|---|
+| The cashier presses Send twice, or the connection drops and they press it again | Same request key, so Lenco is asked once |
+| A second request for the same order while one is waiting | Refused |
+| Cash or card taken while the phone is still being asked | Refused until it finishes or the cashier stops waiting |
+| The order is cancelled while waiting | Refused |
+| Wrong network for the number (an MTN number as Airtel) | Refused, and the till picks the right network itself |
+| A landline, a short number, letters | Refused before anything is sent |
+| More than the order owes, or the order is already paid | Refused |
+| The customer declines, or has too little money | *Not paid*, nothing recorded, can send again |
+| The customer does not answer | *Stop waiting* after 90 seconds, once Lenco confirms it is still waiting |
+| The customer approves late, after Stop waiting | Still checked: paid onto the order if it still owes, otherwise a manager is told to refund |
+| Lenco cannot be reached | The request is kept; pressing Send again resends it under the same reference |
+| Lenco reports a different amount or currency | Not applied; a manager is told |
+| A forged or unsigned notice to the webhook | Refused; even a genuine one only makes the server ask Lenco itself |
+| Two tills, or two checks, at the same moment | The order is locked; one payment is written |
+| Anyone sends a PIN to the server | Refused: the request accepts no field for it |

@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.31.0'
+export const APP_VERSION = '1.32.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -58,7 +58,9 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (token) headers.Authorization = `Bearer ${token}`
   // A retried write must never charge twice; the server keys on this.
-  if (options.method && options.method !== 'GET') {
+  // A caller that may send the same thing again (a payment retried after a
+  // dropped connection) passes its own key, kept until it succeeds.
+  if (options.method && options.method !== 'GET' && !headers['Idempotency-Key']) {
     headers['Idempotency-Key'] = crypto.randomUUID()
   }
 
@@ -259,6 +261,8 @@ export interface MenuIngredient {
   note: string
   is_active: boolean
   used_in: number
+  pack_name: string
+  pack_size_milli: number
 }
 
 export interface PriceChange {
@@ -413,6 +417,8 @@ export interface StockLevel {
   value_ngwee: number
   is_low: boolean
   used_in: number
+  pack_name: string
+  pack_size_milli: number
 }
 
 export interface StockMove {
@@ -837,6 +843,16 @@ export const api = {
 
   priceChanges: () => request<PriceChange[]>('/menu/price-changes'),
 
+  // ---- the shopping list ----
+  shopping: () => request<ShoppingList>('/stock/shopping'),
+  addShopping: (body: { ingredient_id?: string; name?: string; quantity_milli: number; unit_text?: string; note?: string }) =>
+    request<ShoppingList>('/stock/shopping', { method: 'POST', body: JSON.stringify(body) }),
+  addSuggested: () => request<ShoppingList>('/stock/shopping/suggested', { method: 'POST' }),
+  changeShopping: (id: string, body: { quantity_milli?: number; note?: string }) =>
+    request<ShoppingList>(`/stock/shopping/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  finishShopping: (id: string, what: 'bought' | 'remove') =>
+    request<ShoppingList>(`/stock/shopping/${id}/${what}`, { method: 'POST' }),
+
   // ---- the till ----
   currentShift: () => request<Shift | null>('/sales/shifts/current'),
   openShift: (float_ngwee: number) =>
@@ -856,8 +872,30 @@ export const api = {
     q.set('today', String(opts.today ?? true))
     return request<Order[]>(`/sales/orders?${q.toString()}`)
   },
-  takePayment: (orderId: string, body: Record<string, unknown>) =>
-    request<Order>(`/sales/orders/${orderId}/payments`, { method: 'POST', body: JSON.stringify(body) }),
+  takePayment: (orderId: string, body: Record<string, unknown>, key?: string) =>
+    request<Order>(`/sales/orders/${orderId}/payments`, {
+      method: 'POST', body: JSON.stringify(body), headers: key ? { 'Idempotency-Key': key } : {},
+    }),
+  order: (orderId: string) => request<Order>(`/sales/orders/${orderId}`),
+
+  // ---- Lenco: the payment request sent to the customer's phone ----
+  lencoStatus: () => request<{ enabled: boolean; mode: string; operators: string[] }>('/lenco/status'),
+  lencoCollect: (body: { order_id: string; phone: string; operator: string; amount_ngwee: number }, key: string) =>
+    request<LencoCollection>('/lenco/collections', {
+      method: 'POST', body: JSON.stringify(body), headers: { 'Idempotency-Key': key },
+    }),
+  lencoCollection: (id: string) => request<LencoCollection>(`/lenco/collections/${id}`),
+  lencoStop: (id: string) => request<LencoCollection>(`/lenco/collections/${id}/stop`, { method: 'POST' }),
+  lencoCollections: (days = 7) => request<LencoCollection[]>(`/lenco/collections?days=${days}`),
+
+  // ---- card machines ----
+  cardTerminals: (all = false) => request<CardTerminal[]>(`/sales/card-terminals${all ? '?all=true' : ''}`),
+  addCardTerminal: (body: Omit<CardTerminal, 'id'>) =>
+    request<CardTerminal>('/sales/card-terminals', { method: 'POST', body: JSON.stringify(body) }),
+  changeCardTerminal: (id: string, body: Omit<CardTerminal, 'id'>) =>
+    request<CardTerminal>(`/sales/card-terminals/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  cardTotals: (day?: string) => request<{ day: string; machines: CardTotal[] }>(
+    `/sales/card-terminals/totals${day ? `?day=${day}` : ''}`),
   refundOrder: (orderId: string, body: Record<string, unknown>) =>
     request<Order>(`/sales/orders/${orderId}/refund`, { method: 'POST', body: JSON.stringify(body) }),
   cancelOrder: (orderId: string, reason: string) =>
@@ -1143,4 +1181,67 @@ export interface DeviceSession {
   this_device: boolean
   ended_at?: string
   reason?: string
+}
+
+export interface ShoppingRow {
+  id: string
+  ingredient_id: string | null
+  name: string
+  unit: string
+  unit_text: string
+  quantity_milli: number
+  note: string
+  on_hand_milli: number | null
+  cost_ngwee: number | null
+  estimate_ngwee: number | null
+  pack_name: string
+  pack_size_milli: number
+  added_by: string | null
+  added_at: string
+}
+export interface ShoppingSuggestion {
+  ingredient_id: string
+  name: string
+  unit: string
+  on_hand_milli: number
+  reorder_milli: number
+  suggest_milli: number
+  estimate_ngwee: number
+  pack_name: string
+  pack_size_milli: number
+}
+export interface ShoppingList {
+  items: ShoppingRow[]
+  suggestions: ShoppingSuggestion[]
+  estimate_ngwee: number
+}
+
+export interface LencoCollection {
+  id: string
+  order_id: string
+  order_number: string
+  reference: string
+  operator: string
+  phone_last4: string
+  amount_ngwee: number
+  status: string
+  reason: string
+  payment_id: string | null
+  mode: string
+  created_at: string
+  created_by: string | null
+}
+export interface CardTerminal {
+  id: string
+  name: string
+  bank: string
+  terminal_number: string
+  is_active: boolean
+}
+export interface CardTotal {
+  terminal_id: string | null
+  name: string
+  payments: number
+  taken_ngwee: number
+  refunded_ngwee: number
 }

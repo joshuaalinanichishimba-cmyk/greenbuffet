@@ -4,7 +4,7 @@ import AppShell from '../components/AppShell.vue'
 import {
   ApiError, api,
   type MenuCategory, type MenuOptionItem, type MenuProduct, type Order, type ProductOption,
-  type Receipt, type Shift,
+  type CardTerminal, type LencoCollection, type Receipt, type Shift,
 } from '../services/api'
 import { fileUrl } from '../services/files'
 import { kwacha, toNgwee } from '../services/money'
@@ -259,6 +259,144 @@ const methods = [
   { id: 'card', label: 'Card' },
   { id: 'account', label: 'On account' },
 ]
+
+// ---- card machines ----
+const terminals = ref<CardTerminal[]>([])
+const cardMachine = ref('')
+
+// ---- Lenco: the payment request to the customer's phone ----
+const lencoOn = ref(false)
+const momo = reactive({ phone: '', manual: false, sending: false, key: '', keyFor: '' })
+const collection = ref<LencoCollection | null>(null)
+const waitedSeconds = ref(0)
+let momoTimer: number | undefined
+let momoTick: number | undefined
+const PREFIX_NETWORK: Record<string, string> = { '97': 'airtel', '77': 'airtel', '96': 'mtn', '76': 'mtn', '95': 'zamtel', '75': 'zamtel' }
+const NETWORK_NAME: Record<string, string> = { airtel: 'Airtel Money', mtn: 'MTN MoMo', zamtel: 'Zamtel Kwacha' }
+const isMomo = computed(() => ['airtel', 'mtn', 'zamtel'].includes(payment.method))
+const usePrompt = computed(() => lencoOn.value && isMomo.value && !momo.manual)
+/** The number as digits, and the network its first digits belong to. */
+const momoDigits = computed(() => momo.phone.replace(/[\s\-()+]/g, ''))
+const momoNetwork = computed(() => {
+  const d = momoDigits.value
+  const local = d.startsWith('260') ? d.slice(3) : d.startsWith('0') ? d.slice(1) : ''
+  return /^\d{9}$/.test(local) ? PREFIX_NETWORK[local.slice(0, 2)] ?? null : null
+})
+const momoNumberOk = computed(() => /^(0\d{9}|260\d{9})$/.test(momoDigits.value))
+watch(momoNetwork, (n) => { if (n && isMomo.value) payment.method = n })
+const promptWaiting = computed(() => !!collection.value && ['requested', 'pending', 'pay-offline'].includes(collection.value.status))
+
+async function loadPaymentHelpers() {
+  try {
+    lencoOn.value = (await api.lencoStatus()).enabled
+  } catch {
+    lencoOn.value = false
+  }
+  try {
+    terminals.value = await api.cardTerminals()
+    if (terminals.value.length === 1) cardMachine.value = terminals.value[0].id
+  } catch {
+    terminals.value = []
+  }
+}
+
+function stopPolling() {
+  window.clearTimeout(momoTimer)
+  window.clearInterval(momoTick)
+}
+onUnmounted(stopPolling)
+
+async function sendPrompt() {
+  if (!placed.value) return
+  const amount = toNgwee(payment.amount || '')
+  if (amount === null || amount <= 0) { error.value = 'Enter the amount being paid.'; return }
+  if (amount > owing.value) { error.value = `That is more than the ${kwacha(owing.value)} owed.`; return }
+  if (!momoNumberOk.value) { error.value = 'Type the customer\'s number as 0971234567.'; return }
+  if (!momoNetwork.value) {
+    error.value = 'That is not a mobile money number. Airtel numbers start 097 or 077, MTN 096 or 076, Zamtel 095 or 075.'
+    return
+  }
+  const body = { order_id: placed.value.id, phone: momoDigits.value, operator: momoNetwork.value, amount_ngwee: amount }
+  // The same request sent again (no answer, a double tap) keeps its key, so
+  // the customer is asked once.
+  const fingerprint = JSON.stringify(body)
+  if (fingerprint !== momo.keyFor) {
+    momo.key = crypto.randomUUID()
+    momo.keyFor = fingerprint
+  }
+  momo.sending = true
+  error.value = ''
+  try {
+    collection.value = await api.lencoCollect(body, momo.key)
+    afterCheck()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not send the request.'
+  } finally {
+    momo.sending = false
+  }
+}
+
+function startWaiting() {
+  stopPolling()
+  const started = collection.value ? new Date(collection.value.created_at).getTime() : Date.now()
+  momoTick = window.setInterval(() => { waitedSeconds.value = Math.floor((Date.now() - started) / 1000) }, 1000)
+  const poll = async () => {
+    await checkPrompt(false)
+    if (promptWaiting.value) momoTimer = window.setTimeout(poll, waitedSeconds.value > 180 ? 10_000 : 3_000)
+  }
+  momoTimer = window.setTimeout(poll, 3_000)
+}
+
+async function checkPrompt(byHand = true) {
+  if (!collection.value) return
+  try {
+    collection.value = await api.lencoCollection(collection.value.id)
+    afterCheck(false)
+  } catch (e) {
+    if (byHand) error.value = e instanceof ApiError ? e.message : 'Could not check.'
+  }
+}
+
+async function afterCheck(restart = true) {
+  const c = collection.value
+  if (!c) return
+  if (['requested', 'pending', 'pay-offline'].includes(c.status)) {
+    if (restart) startWaiting()
+    return
+  }
+  stopPolling()
+  momo.keyFor = ''
+  if (c.status === 'successful' && placed.value) {
+    const updated = await api.order(placed.value.id)
+    placed.value = updated
+    collection.value = null
+    if (updated.status === 'paid') {
+      receipt.value = await api.receipt(updated.id)
+      keepReceiptHeader(receipt.value)
+      shift.value = await api.currentShift()
+    } else {
+      payment.amount = (updated.outstanding_ngwee / 100).toFixed(2)
+    }
+  }
+}
+
+async function stopPrompt() {
+  if (!collection.value) return
+  try {
+    collection.value = await api.lencoStop(collection.value.id)
+    if (collection.value.status === 'abandoned') {
+      stopPolling()
+      momo.keyFor = ''
+    } else afterCheck(false)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not stop waiting.'
+  }
+}
+
+function clearPrompt() {
+  stopPolling()
+  collection.value = null
+}
 
 async function load() {
   loading.value = true
@@ -528,6 +666,7 @@ onMounted(async () => {
   await load()
   await loadHeld()
   restoreDraft()
+  loadPaymentHelpers()
 })
 
 async function openTill() {
@@ -774,12 +913,36 @@ async function placeOrder(approvedBy?: { email: string; password: string }) {
   }
 }
 
+// The key a payment is sent with. Pressing Take payment again for the same
+// payment (after a dropped connection) sends the same key, so the server
+// records it once; any change to the payment makes a new key.
+let payKey = ''
+let payKeyFor = ''
+
 async function pay() {
   if (!placed.value) return
   const amount = toNgwee(payment.amount || '')
   if (amount === null || amount <= 0) {
     error.value = 'Enter the amount being paid.'
     return
+  }
+  if (amount > owing.value) {
+    error.value = `That is more than the ${kwacha(owing.value)} owed. Take ${kwacha(owing.value)} and give change from the drawer.`
+    return
+  }
+  if (payment.method === 'card') {
+    if (terminals.value.length > 1 && !cardMachine.value) {
+      error.value = 'Choose which card machine took the payment.'
+      return
+    }
+    if (!/^[A-Za-z0-9]{4,12}$/.test(payment.reference.trim())) {
+      error.value = 'Type the approval code printed on the card machine\'s slip, for example 004512.'
+      return
+    }
+    if (!payment.confirmed) {
+      error.value = 'Tick the box once the card machine has printed APPROVED. If it said DECLINED, nothing is taken: ask for another card or another way to pay.'
+      return
+    }
   }
   busy.value = true
   error.value = ''
@@ -790,7 +953,14 @@ async function pay() {
     }
     if (payment.reference.trim()) body.reference = payment.reference.trim()
     if (payment.confirmed) body.confirmed = true
-    const updated = await api.takePayment(placed.value.id, body)
+    if (payment.method === 'card' && cardMachine.value) body.terminal_id = cardMachine.value
+    const fingerprint = JSON.stringify([placed.value.id, body])
+    if (fingerprint !== payKeyFor) {
+      payKey = crypto.randomUUID()
+      payKeyFor = fingerprint
+    }
+    const updated = await api.takePayment(placed.value.id, body, payKey)
+    payKeyFor = ''
     placed.value = updated
     if (updated.status === 'paid') {
       receipt.value = await api.receipt(updated.id)
@@ -1122,22 +1292,93 @@ function startNextOrder() {
               Cash given
               <input v-model="payment.tendered" type="text" inputmode="decimal" placeholder="optional" />
             </label>
-            <label v-if="['airtel', 'mtn', 'zamtel', 'card'].includes(payment.method)" class="field wide">
-              Transaction number
-              <input v-model="payment.reference" type="text" placeholder="MP26112412345" />
-            </label>
-            <label v-if="['airtel', 'mtn', 'zamtel', 'card'].includes(payment.method)" class="switch seen">
-              <input v-model="payment.confirmed" type="checkbox" />
-              I have seen the message saying the money arrived
-            </label>
+            <!-- mobile money through Lenco: a prompt on the customer's phone -->
+            <template v-if="usePrompt">
+              <label class="field wide">
+                Customer's mobile money number
+                <input v-model="momo.phone" type="tel" inputmode="tel" autocomplete="off" placeholder="0971234567"
+                       :disabled="promptWaiting" maxlength="16" />
+                <small v-if="momoNetwork" class="ok-note">{{ NETWORK_NAME[momoNetwork] }} number</small>
+                <small v-else-if="momoNumberOk" class="bad-note">Not a mobile money number</small>
+              </label>
+            </template>
+            <template v-else-if="isMomo || payment.method === 'card'">
+              <label v-if="payment.method === 'card' && terminals.length > 1" class="field">
+                Card machine
+                <select v-model="cardMachine">
+                  <option value="" disabled>Choose</option>
+                  <option v-for="t in terminals" :key="t.id" :value="t.id">{{ t.name }}</option>
+                </select>
+              </label>
+              <label class="field wide">
+                {{ payment.method === 'card' ? 'Approval code from the slip' : 'Transaction number' }}
+                <input v-model="payment.reference" type="text" autocomplete="off"
+                       :placeholder="payment.method === 'card' ? '004512' : 'MP26112412345'"
+                       :maxlength="payment.method === 'card' ? 12 : 60" />
+              </label>
+              <label class="switch seen">
+                <input v-model="payment.confirmed" type="checkbox" />
+                {{ payment.method === 'card' ? 'The card machine printed APPROVED' : 'I have seen the message saying the money arrived' }}
+              </label>
+            </template>
             <div v-if="payment.method === 'cash' && changeDue" class="change">
               Change <b>{{ kwacha(changeDue) }}</b>
             </div>
-            <button class="btn-primary" :disabled="busy" @click="pay">Take payment</button>
+            <button v-if="usePrompt" class="btn-primary" :disabled="momo.sending || promptWaiting || !momoNetwork" @click="sendPrompt">
+              {{ momo.sending ? 'Sending…' : 'Send payment request' }}
+            </button>
+            <button v-else class="btn-primary" :disabled="busy" @click="pay">Take payment</button>
           </div>
-          <p class="muted">
-            Mobile money and card are taken on the operator's own device; the transaction number is
-            recorded here so the money can be matched later.
+
+          <!-- how card works, step by step -->
+          <ol v-if="payment.method === 'card'" class="steps muted">
+            <li>Key <b>{{ payment.amount ? 'K' + payment.amount : 'the amount' }}</b> into the card machine.</li>
+            <li>The customer taps, inserts or swipes their card and types their PIN on the machine, never on the till.</li>
+            <li>When the machine prints <b>APPROVED</b>, type the approval code from the slip and tick the box.</li>
+            <li>If it says <b>DECLINED</b>, nothing has been taken: ask for another card or another way to pay.</li>
+          </ol>
+
+          <!-- the Lenco request, once sent -->
+          <div v-if="usePrompt && collection" class="prompt" :class="collection.status">
+            <template v-if="promptWaiting">
+              <b>Waiting for the customer… {{ waitedSeconds }} s</b>
+              <p>A request for <b>{{ kwacha(collection.amount_ngwee) }}</b> was sent to the number ending
+                {{ collection.phone_last4 }}. Ask the customer to check their phone and enter their PIN
+                <b>on their own phone</b>. Never ask for their PIN.</p>
+              <p class="muted small">This screen updates by itself when the money arrives.</p>
+              <div class="row">
+                <button class="btn-outline btn-small" @click="checkPrompt()">Check now</button>
+                <button class="btn-quiet btn-small" :disabled="waitedSeconds < 90" @click="stopPrompt">
+                  {{ waitedSeconds < 90 ? `Stop waiting (in ${90 - waitedSeconds} s)` : 'Stop waiting' }}
+                </button>
+              </div>
+            </template>
+            <template v-else-if="collection.status === 'failed'">
+              <b>Not paid</b>
+              <p>{{ collection.reason || 'The customer did not approve it.' }} Nothing was taken.
+                Check the number with the customer and send again, or take another way to pay.</p>
+              <button class="btn-outline btn-small" @click="clearPrompt">Try again</button>
+            </template>
+            <template v-else-if="collection.status === 'abandoned'">
+              <b>Stopped waiting</b>
+              <p>If the customer approves it late, the system still checks it: it goes on this order, or a
+                manager is told so the money can be returned. Send again or take another way to pay.</p>
+              <button class="btn-outline btn-small" @click="clearPrompt">Done</button>
+            </template>
+            <template v-else-if="collection.status === 'needs_attention'">
+              <b>A manager needs to look at this</b>
+              <p>{{ collection.reason }} A manager has been told. Do not take the money again.</p>
+            </template>
+          </div>
+
+          <p v-if="isMomo && lencoOn" class="muted small">
+            <button class="link" @click="momo.manual = !momo.manual; clearPrompt()">
+              {{ momo.manual ? 'Send a request to the customer\'s phone instead' : 'The customer already sent the money? Type the transaction number instead' }}
+            </button>
+          </p>
+          <p v-else-if="isMomo" class="muted">
+            The customer sends the money to the business number on their own phone; type the transaction
+            number from the message so the money can be matched later.
           </p>
         </section>
 
@@ -1437,6 +1678,15 @@ function startNextOrder() {
 .pay-grid { display: flex; gap: 0.7rem; align-items: end; flex-wrap: wrap; }
 .pay-grid .wide { min-width: 14rem; }
 .change { padding-bottom: 0.4rem; font-size: 0.95rem; }
+.ok-note { color: var(--green-mid); font-weight: 700; }
+.bad-note { color: var(--danger); font-weight: 700; }
+.steps { margin: .8rem 0 0; padding-left: 1.2rem; display: grid; gap: .25rem; font-size: .9rem; }
+.prompt { margin-top: .9rem; padding: .9rem 1rem; border-radius: 14px; border: 1.5px solid var(--line); background: var(--panel); }
+.prompt.pending, .prompt.requested, .prompt.pay-offline { border-color: var(--green); }
+.prompt.failed, .prompt.needs_attention { border-color: var(--danger); }
+.prompt p { margin: .35rem 0; }
+.prompt .row { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .4rem; }
+.link { background: none; border: 0; padding: 0; color: var(--green-mid); text-decoration: underline; cursor: pointer; font: inherit; }
 .paying header { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; }
 
 .builder-backdrop {

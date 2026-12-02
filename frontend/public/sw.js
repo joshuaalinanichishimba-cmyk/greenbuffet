@@ -21,7 +21,7 @@
  * offline sales separately and sends them itself. Nothing personal or secret
  * is ever put in this cache.
  */
-const VERSION = 'gb-1.31.0'
+const VERSION = 'gb-1.32.0'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-192.png',
   '/icons/maskable-512.png', '/icons/apple-touch-icon.png']
 // Filled in by the build (vite.config.ts) with every built file.

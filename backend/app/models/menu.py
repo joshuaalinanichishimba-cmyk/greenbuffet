@@ -16,7 +16,17 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, new_id
 
-UNITS = ("g", "kg", "ml", "l", "each")
+# Weighed, poured, or counted. Everything is stored in thousandths of the
+# unit, so 180 g of something bought by the kilogram is 180, and three
+# bottles of something counted by the bottle is 3000.
+WEIGHED = ("g", "kg")
+POURED = ("ml", "l")
+COUNTED = ("each", "bottle", "can", "packet", "sachet", "tray", "box", "bag", "bunch", "loaf", "dozen", "roll")
+UNITS = WEIGHED + POURED + COUNTED
+
+
+def unit_family(unit: str) -> str:
+    return "weight" if unit in WEIGHED else "volume" if unit in POURED else "count"
 
 
 class Category(Base, TimestampMixin):
@@ -146,6 +156,10 @@ class Ingredient(Base, TimestampMixin):
     cost_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    # How it comes from the supplier, when that is not one unit at a time:
+    # a crate of 24 bottles, a tray of 30 eggs. Empty when bought loose.
+    pack_name: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    pack_size_milli: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     lines: Mapped[list[RecipeLine]] = relationship(back_populates="ingredient")
 

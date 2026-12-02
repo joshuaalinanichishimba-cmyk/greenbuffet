@@ -24,8 +24,14 @@ from app.models.base import Base, TimestampMixin, new_id
 # customer. applying: the payment is being written. successful: confirmed by Lenco and written as a payment.
 # failed: Lenco says it did not go through. needs_attention: money arrived
 # but could not be applied, or Lenco's answer did not match ours.
-COLLECTION_STATES = ("requested", "pending", "pay-offline", "applying", "successful", "failed", "needs_attention")
+# abandoned: the cashier stopped waiting after the customer did not answer.
+# It is not final: if the customer approves late, the money is still checked
+# and put on the order, or reported for a refund if the order was paid
+# another way meanwhile. It only stops blocking the till.
+COLLECTION_STATES = ("requested", "pending", "pay-offline", "applying", "successful", "failed", "needs_attention",
+                     "abandoned")
 FINAL_STATES = ("successful", "failed", "needs_attention")
+WAITING_STATES = ("requested", "pending", "pay-offline", "applying")
 
 
 class LencoCollection(Base, TimestampMixin):

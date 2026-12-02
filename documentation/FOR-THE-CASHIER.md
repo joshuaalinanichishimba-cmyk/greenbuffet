@@ -36,13 +36,27 @@ Pick how they are paying:
 
 - **Cash** — type what they handed you in *Cash given* and the change shows
   before you take the payment. Check it against the drawer.
-- **Airtel Money, MTN MoMo, Zamtel Kwacha, Card** — take it on the operator's
-  machine as usual, then type the **transaction number** it gives you. The
-  system will not accept the payment without it, because that number is how the
-  money is matched later. A number already used on another order is refused.
-  Tick **I have seen the message saying the money arrived** only when you have
-  actually seen it. Without the tick the payment is *pending* and a manager
-  checks it against the statement later.
+- **Airtel Money, MTN MoMo, Zamtel Kwacha** — once the business has switched
+  Lenco on, type the **customer's phone number** and press **Send payment
+  request**. The till picks the network from the number (097 and 077 Airtel,
+  096 and 076 MTN, 095 and 075 Zamtel). The customer's phone asks them to
+  approve the payment, and **they type their PIN on their own phone**. Never
+  ask for their PIN; the till has nowhere to type it. The screen shows
+  *Waiting for the customer* and changes to paid by itself when the money
+  arrives. If they decline, or the number was wrong, it says *Not paid*:
+  nothing was taken, so check the number and send again. If they do not
+  answer, **Stop waiting** appears after a minute and a half. While a request
+  is waiting the till will not take money another way, so nobody pays twice.
+  If a customer already sent money to the business number themselves, choose
+  *Type the transaction number instead* and type the number from their
+  message. Until Lenco is switched on, that is the only way.
+- **Card** — key the amount into the card machine. The customer taps, inserts
+  or swipes their card and types their PIN **on the machine**. When the machine
+  prints **APPROVED**, choose which machine (if there is more than one), type
+  the **approval code** from the slip, tick *The card machine printed
+  APPROVED*, and take the payment. If the machine says **DECLINED**, nothing
+  was taken: ask for another card or another way to pay. The same approval
+  code from the same machine is refused, so a slip cannot be typed in twice.
 - **On account** — only for customers the manager has agreed to. Needs a name.
 
 Someone can pay part in one way and the rest in another: take the first

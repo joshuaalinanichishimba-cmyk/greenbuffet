@@ -1,5 +1,13 @@
 # Post-audit development state
 
+**Update, 2 December 2026 (1.32.0): stock, menu, Lenco at the till, card machines**
+- **Shopping list** kept on the server (`shopping_items`), with suggestions, free-typed items, plus and minus, bought and remove. **Units**: counted units (bottle, can, packet, tray and others) and supplier packs on ingredients; a unit cannot change between weight, volume and count once stock exists.
+- **Lenco** at the till: number in, network picked, request sent, till polls; new `abandoned` state (stop waiting after 90 seconds), other payments and cancelling are refused while a request waits. Only the keys remain: see the last section of LENCO-INTEGRATION-PLAN.md.
+- **Card machines** (`card_terminals`, `payments.terminal_id`): machine chosen per payment, approval code checked, the same code on the same machine refused for 30 days, daily totals per machine.
+- **Payments**: the order row is locked while a payment is taken, and the till keeps one key per payment, so a retried payment is never taken twice.
+- **Alembic**: a second, add-only revision `3d7a1c5e9b20`; `stamp_existing_schema` now stamps the newest revision.
+- Tests: full suite 290, security probe 26 of 26, browser 18, 8 and 25 checks, 39 screens at 7 sizes.
+
 **Update, 2 December 2026 (1.31.0): offline operations finished, staging live**
 - **Staging is running** on the free plans: the API and its database on Render (blueprint `render-staging.yaml`, branch `analytics`), the screens on Vercel (`greenbuffet-staging`). Test data only, email and Lenco off. This is not production.
 - **Added:** fingerprint or face unlock offline, encrypted waiting sales, background sending, opening a till offline (owner switch, off by default), direct receipt printing, a stock guide, outages in Business analytics, the IT view of each till with re-authorisation. See section 17 of OFFLINE-OPERATIONS-GUIDE.md.

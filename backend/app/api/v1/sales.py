@@ -4,6 +4,7 @@ Every amount here is worked out from the menu on the server. The browser says
 what was ordered; the server decides what it costs, whether the choices were
 allowed, and whether the money adds up.
 """
+import re
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -639,11 +640,27 @@ def take_payment(
         if taken:
             return _order_out(db.get(Order, taken.order_id))
 
-    found = db.get(Order, order_id)
+    # Locked, so two tills (or a double tap that slipped past the key) taking
+    # money for the same order at once are served one after the other, and
+    # the second sees what the first took.
+    found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not found:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
     if found.status == "cancelled":
         raise HTTPException(status.HTTP_409_CONFLICT, "That order was cancelled.")
+    # While the customer's phone is being asked to pay, no other money is
+    # taken on the order: if they approved it after paying another way, they
+    # would have paid twice. Lenco's own payment passes (its key says so).
+    if not (idempotency_key or "").startswith("lenco:"):
+        from app.models.lenco import WAITING_STATES, LencoCollection
+        waiting = db.scalar(select(LencoCollection).where(
+            LencoCollection.order_id == found.id, LencoCollection.status.in_(WAITING_STATES)))
+        if waiting:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "A mobile money request is waiting on the customer's phone for this order. Wait for it, or "
+                "choose Stop waiting once it has had time, before taking money another way.",
+            )
     if body.method not in PAYMENT_METHODS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown payment method.")
     if found.outstanding_ngwee <= 0:
@@ -666,20 +683,44 @@ def take_payment(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
             "Enter the transaction number from the payment, so it can be matched later.",
         )
-    if body.method in ELECTRONIC:
+    terminal = None
+    if body.method == "card":
+        terminal = _card_terminal(db, body.terminal_id)
+        if not re.fullmatch(r"[A-Za-z0-9]{4,12}", body.reference.strip()):
+            raise HTTPException(
+                status.HTTP_422_UNPROCESSABLE_ENTITY,
+                "Type the approval code from the card machine's slip: 4 to 12 letters or numbers, "
+                "for example 004512.",
+            )
+    if body.method == "card":
+        # Approval codes are short and are reused by banks over time, so the
+        # same code is refused on the same machine within 30 days, which is
+        # where a slip typed in twice would show up.
+        since = datetime.now(timezone.utc) - timedelta(days=30)
+        used = db.scalar(select(Payment).where(
+            Payment.method == "card", Payment.reference == body.reference.strip(),
+            Payment.terminal_id == (terminal.id if terminal else None),
+            Payment.is_refund.is_(False), Payment.status != "failed", Payment.created_at >= since,
+        ))
+    elif body.method in ELECTRONIC:
         # One transaction pays once. A reference already used (and not marked
         # failed) is refused, whichever order it was on.
-        used = db.scalar(select(Payment).where(Payment.status != "failed", 
+        used = db.scalar(select(Payment).where(
             Payment.method == body.method, Payment.reference == body.reference.strip(),
             Payment.is_refund.is_(False), Payment.status != "failed",
         ))
-        if used:
-            other = db.get(Order, used.order_id)
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                f"Transaction {body.reference.strip()} has already been used on order "
-                f"{other.number if other else '?'}. Check the number on the customer's message.",
-            )
+    else:
+        used = None
+    if used:
+        other = db.get(Order, used.order_id)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            (f"Approval code {body.reference.strip()} from this card machine is already on order "
+             f"{other.number if other else '?'}. Check the slip: a payment is never typed in twice."
+             if body.method == "card" else
+             f"Transaction {body.reference.strip()} has already been used on order "
+             f"{other.number if other else '?'}. Check the number on the customer's message."),
+        )
     if body.method == "account" and not found.customer_name.strip():
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -697,6 +738,7 @@ def take_payment(
         order_id=found.id, shift_id=shift.id if shift else found.shift_id, method=body.method,
         amount_ngwee=body.amount_ngwee, tendered_ngwee=body.tendered_ngwee,
         change_ngwee=change, reference=body.reference.strip(), note=body.note.strip(),
+        terminal_id=terminal.id if terminal else None,
         created_by=user.name,
         status="confirmed" if body.method not in ELECTRONIC or body.confirmed else "pending",
         confirmed_by=user.name if body.method not in ELECTRONIC or body.confirmed else None,
@@ -882,6 +924,24 @@ def _register_dual() -> None:
 _register_dual()
 
 
+def _card_terminal(db: Session, terminal_id: str | None):
+    """The card machine a card payment was taken on. When the business has
+    listed its machines, one must be chosen; with none listed, card payments
+    work as before, with the approval code alone."""
+    from app.models.sales import CardTerminal
+    machines = db.scalars(select(CardTerminal).where(CardTerminal.is_active.is_(True))).all()
+    if not machines:
+        return None
+    if not terminal_id:
+        if len(machines) == 1:
+            return machines[0]
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose which card machine took the payment.")
+    chosen = next((m for m in machines if m.id == terminal_id), None)
+    if not chosen:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That card machine is not in use any more.")
+    return chosen
+
+
 @router.post("/orders/{order_id}/cancel", response_model=OrderOut)
 def cancel_order(
     order_id: str, body: CancelIn, db: Session = Depends(get_db),
@@ -892,6 +952,14 @@ def cancel_order(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found.")
     if found.status == "cancelled":
         raise HTTPException(status.HTTP_409_CONFLICT, "That order is already cancelled.")
+    from app.models.lenco import WAITING_STATES, LencoCollection
+    if db.scalar(select(LencoCollection).where(LencoCollection.order_id == found.id,
+                                               LencoCollection.status.in_(WAITING_STATES))):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "A mobile money request is waiting on the customer's phone. Wait for it to finish, or stop waiting, "
+            "before cancelling, so nobody pays for a cancelled order.",
+        )
     if found.paid_at is not None:
         # Handed over, then a payment failed: the food is gone and the money
         # is owed. Cancelling would hide the debt.
@@ -1061,3 +1129,98 @@ def confirm_payment(
            order.number if order else p.id)
     db.commit()
     return {"id": p.id, "status": p.status, "outstanding_ngwee": order.outstanding_ngwee if order else 0}
+
+
+
+# ---------------------------------------------------------------------------
+# card machines
+# ---------------------------------------------------------------------------
+
+class TerminalIn(BaseModel):
+    name: str = Field(min_length=2, max_length=40)
+    bank: str = Field(default="", max_length=60)
+    terminal_number: str = Field(default="", max_length=40)
+    is_active: bool = True
+
+
+class TerminalOut(BaseModel):
+    id: str
+    name: str
+    bank: str
+    terminal_number: str
+    is_active: bool
+
+
+can_manage_terminals = requires("settings.edit", "payments.confirm")
+
+
+def _terminal_out(t) -> TerminalOut:
+    return TerminalOut(id=t.id, name=t.name, bank=t.bank, terminal_number=t.terminal_number, is_active=t.is_active)
+
+
+@router.get("/card-terminals", response_model=list[TerminalOut])
+def card_terminals(all: bool = False, db: Session = Depends(get_db), _: User = Depends(requires("pos.use", "payments.confirm", "settings.edit"))):
+    from app.models.sales import CardTerminal
+    stmt = select(CardTerminal).order_by(CardTerminal.name)
+    if not all:
+        stmt = stmt.where(CardTerminal.is_active.is_(True))
+    return [_terminal_out(t) for t in db.scalars(stmt).all()]
+
+
+@router.post("/card-terminals", response_model=TerminalOut, status_code=status.HTTP_201_CREATED)
+def add_card_terminal(body: TerminalIn, db: Session = Depends(get_db), user: User = Depends(can_manage_terminals)):
+    from app.models.sales import CardTerminal
+    name = body.name.strip()
+    if db.scalar(select(CardTerminal).where(func.lower(CardTerminal.name) == name.lower())):
+        raise HTTPException(status.HTTP_409_CONFLICT, "A card machine already has that name.")
+    t = CardTerminal(name=name, bank=body.bank.strip(), terminal_number=body.terminal_number.strip(),
+                     is_active=body.is_active, created_by=user.name)
+    db.add(t)
+    record(db, user.name, "money", "Card machine added", f"{name} ({body.bank.strip() or 'bank not given'})")
+    db.commit()
+    return _terminal_out(t)
+
+
+@router.patch("/card-terminals/{terminal_id}", response_model=TerminalOut)
+def change_card_terminal(terminal_id: str, body: TerminalIn, db: Session = Depends(get_db),
+                         user: User = Depends(can_manage_terminals)):
+    from app.models.sales import CardTerminal
+    t = db.get(CardTerminal, terminal_id)
+    if not t:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Card machine not found.")
+    name = body.name.strip()
+    clash = db.scalar(select(CardTerminal).where(func.lower(CardTerminal.name) == name.lower(), CardTerminal.id != t.id))
+    if clash:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A card machine already has that name.")
+    t.name, t.bank, t.terminal_number, t.is_active = name, body.bank.strip(), body.terminal_number.strip(), body.is_active
+    record(db, user.name, "money", "Card machine changed", name)
+    db.commit()
+    return _terminal_out(t)
+
+
+@router.get("/card-terminals/totals")
+def card_totals(day: date | None = None, db: Session = Depends(get_db),
+                _: User = Depends(requires("payments.confirm", "reports.view", "books.view"))):
+    """Card takings for one Lusaka day, machine by machine, to set against
+    each machine's own end-of-day settlement slip."""
+    from app.models.sales import CardTerminal
+    day = day or datetime.now(LUSAKA).date()
+    start = datetime.combine(day, time.min, tzinfo=LUSAKA)
+    end = start + timedelta(days=1)
+    rows = db.execute(
+        select(Payment.terminal_id, Payment.is_refund, func.count(Payment.id), func.coalesce(func.sum(Payment.amount_ngwee), 0))
+        .where(Payment.method == "card", Payment.status != "failed",
+               Payment.created_at >= start, Payment.created_at < end)
+        .group_by(Payment.terminal_id, Payment.is_refund)
+    ).all()
+    names = {t.id: t.name for t in db.scalars(select(CardTerminal)).all()}
+    out: dict[str | None, dict] = {}
+    for terminal_id, is_refund, n, total in rows:
+        row = out.setdefault(terminal_id, {"terminal_id": terminal_id, "name": names.get(terminal_id, "No machine chosen"),
+                                           "payments": 0, "taken_ngwee": 0, "refunded_ngwee": 0})
+        if is_refund:
+            row["refunded_ngwee"] += int(total)
+        else:
+            row["payments"] += int(n)
+            row["taken_ngwee"] += int(total)
+    return {"day": day.isoformat(), "machines": sorted(out.values(), key=lambda r: r["name"])}

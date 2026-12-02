@@ -18,10 +18,14 @@ from pathlib import Path
 from app.seed import seed
 
 BASELINE = "24caec6d2633"
+# The newest revision. The application builds every table and column the
+# models define on its own (add only), so a database it has been running on
+# matches the newest revision, not just the baseline.
+HEAD = "3d7a1c5e9b20"
 
 
 def stamp_existing_schema(connection) -> None:
-    """Records in an existing database that it matches the Alembic baseline,
+    """Records in an existing database that it matches the newest Alembic revision,
     without creating, changing or removing anything else. Retired tables
     and old columns are left exactly as they are. Used once per database when
     Alembic takes over schema changes; harmless to run again."""
@@ -32,7 +36,7 @@ def stamp_existing_schema(connection) -> None:
     config = Config(str(backend / "alembic.ini"))
     config.set_main_option("script_location", str(backend / "alembic"))
     config.attributes["connection"] = connection
-    command.stamp(config, BASELINE)
+    command.stamp(config, HEAD)
     connection.commit()
 
 

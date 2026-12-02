@@ -33,7 +33,7 @@ from app.core.config import settings
 from app.core.database import get_db
 from app.core.permissions import requires
 from app.models.access import User
-from app.models.lenco import FINAL_STATES, LencoCollection
+from app.models.lenco import FINAL_STATES, WAITING_STATES, LencoCollection
 from app.models.sales import Order
 from app.services import lenco
 from app.services.audit import record
@@ -95,6 +95,15 @@ def collect(body: CollectIn, db: Session = Depends(get_db), user: User = Depends
     if body.operator not in lenco.OPERATORS:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose Airtel, MTN or Zamtel.")
     phone = lenco.clean_phone(body.phone)
+    network = lenco.network_of(phone)
+    if network is None:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "That is not a Zambian mobile money number. Airtel numbers start 097 or 077, "
+                            "MTN 096 or 076, Zamtel 095 or 075.")
+    if network != body.operator:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"That number is on {lenco.NETWORK_NAMES[network]}, not "
+                            f"{lenco.NETWORK_NAMES[body.operator]}. Choose {lenco.NETWORK_NAMES[network]}.")
     if not idempotency_key or len(idempotency_key) < 8:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The till must send an Idempotency-Key.")
     # The reference is made from the key, so the same request sent twice
@@ -103,8 +112,27 @@ def collect(body: CollectIn, db: Session = Depends(get_db), user: User = Depends
     reference = "GB-" + "".join(ch for ch in idempotency_key if ch.isalnum() or ch in "-_")[:40]
     earlier = db.scalar(select(LencoCollection).where(LencoCollection.reference == reference))
     if earlier:
-        if earlier.order_id != body.order_id or earlier.amount_ngwee != body.amount_ngwee:
+        if earlier.order_id != body.order_id or earlier.amount_ngwee != body.amount_ngwee \
+                or earlier.phone_last4 != phone[-4:]:
             raise HTTPException(status.HTTP_409_CONFLICT, "That request key was already used for something else.")
+        if earlier.status == "requested":
+            # The first try never got an answer from Lenco. Ask whether it
+            # arrived; if Lenco has never heard of it, send it now, under the
+            # same reference, so it can still only ever be paid once.
+            try:
+                data = lenco.fetch_status(reference)
+            except lenco.LencoError:
+                try:
+                    data = lenco.initiate(reference, earlier.amount_ngwee, phone, earlier.operator)
+                except lenco.LencoError as problem:
+                    earlier.reason = str(problem)[:300]
+                    db.commit()
+                    raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                        f"{problem} The request is kept; try again in a moment.")
+            if data.get("status") in ("pending", "pay-offline", "failed"):
+                earlier = lenco.apply(db, earlier.id, data)
+            else:
+                earlier = _check(db, earlier)
         return _out(db, earlier)
     order = db.scalar(select(Order).where(Order.id == body.order_id).with_for_update())
     if not order or order.status == "cancelled":
@@ -112,7 +140,7 @@ def collect(body: CollectIn, db: Session = Depends(get_db), user: User = Depends
     if body.amount_ngwee > order.outstanding_ngwee:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That is more than the order owes.")
     waiting = db.scalar(select(LencoCollection).where(
-        LencoCollection.order_id == order.id, LencoCollection.status.in_(("requested", "pending", "pay-offline", "applying"))))
+        LencoCollection.order_id == order.id, LencoCollection.status.in_(WAITING_STATES)))
     if waiting:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "A mobile money request for this order is still waiting. Check it before sending another.")
@@ -160,6 +188,42 @@ def collection(collection_id: str, db: Session = Depends(get_db), _: User = Depe
     if not col:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     return _out(db, _check(db, col))
+
+
+# How long the customer gets before the cashier may stop waiting. Lenco and
+# the networks time a prompt out after about a minute; this leaves room.
+GIVE_UP_AFTER = timedelta(seconds=90)
+
+
+@router.post("/collections/{collection_id}/stop", response_model=CollectionOut)
+def stop_waiting(collection_id: str, db: Session = Depends(get_db), user: User = Depends(can_sell)):
+    """The customer did not answer. Lenco is asked once more first; if it is
+    still waiting, the till is freed to try again or take another method.
+    The request is not forgotten: a late approval is still checked and either
+    put on the order or reported for a refund."""
+    col = db.get(LencoCollection, collection_id)
+    if not col:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    col = _check(db, col)
+    if col.status not in ("requested", "pending", "pay-offline"):
+        return _out(db, col)
+    waited = datetime.now(timezone.utc) - col.created_at
+    if waited < GIVE_UP_AFTER:
+        left = int((GIVE_UP_AFTER - waited).total_seconds()) + 1
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"Give the customer a little longer to answer on their phone ({left} seconds).")
+    col.status, col.reason = "abandoned", f"Stopped waiting by {user.name}: the customer did not answer."
+    record(db, user.name, "money", "Stopped waiting for mobile money", col.reference, col.reference)
+    db.commit()
+    return _out(db, col)
+
+
+@router.get("/network")
+def network(phone: str, _: User = Depends(can_sell)):
+    """Which network a number is on, so the till can choose it for the cashier."""
+    cleaned = lenco.clean_phone(phone)
+    found = lenco.network_of(cleaned)
+    return {"network": found, "name": lenco.NETWORK_NAMES.get(found or "", "")}
 
 
 @router.get("/collections", response_model=list[CollectionOut])

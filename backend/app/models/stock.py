@@ -129,3 +129,31 @@ class SupplierPayment(Base, TimestampMixin):
     amount_ngwee: Mapped[int] = mapped_column(Integer, nullable=False)
     reference: Mapped[str] = mapped_column(String(60), default="", nullable=False)
     note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+
+
+SHOPPING_STATES = ("open", "bought", "removed")
+
+
+class ShoppingItem(Base, TimestampMixin):
+    """One line on the shopping list.
+
+    The list suggests what has run low, but people decide what goes on it:
+    they add what they need, change amounts, tick things off when bought, or
+    take them off. A line can be a stock item or anything else typed in, such
+    as washing-up liquid. Removed lines are kept, marked removed, so the list
+    has a history like the rest of the store room.
+    """
+
+    __tablename__ = "shopping_items"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    ingredient_id: Mapped[str | None] = mapped_column(ForeignKey("ingredients.id"), nullable=True, index=True)
+    name: Mapped[str] = mapped_column(String(80), nullable=False)
+    # Thousandths of the ingredient's unit, like every stock amount. For a
+    # typed-in item, the amount is in the words of `unit_text`.
+    quantity_milli: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    unit_text: Mapped[str] = mapped_column(String(20), default="", nullable=False)
+    note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
+    state: Mapped[str] = mapped_column(String(10), default="open", nullable=False, index=True)
+    done_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    done_by: Mapped[str | None] = mapped_column(String(80), nullable=True)

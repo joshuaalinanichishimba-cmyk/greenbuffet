@@ -164,6 +164,8 @@ class IngredientIn(BaseModel):
     cost_ngwee: int = Field(default=0, ge=0, le=100_000_000)
     note: str = Field(default="", max_length=200)
     is_active: bool = True
+    pack_name: str = Field(default="", max_length=20)
+    pack_size_milli: int = Field(default=0, ge=0, le=1_000_000_000)
 
     def validated_unit(self) -> str:
         if self.unit not in UNITS:
@@ -177,6 +179,8 @@ class IngredientPatch(BaseModel):
     cost_ngwee: int | None = Field(default=None, ge=0, le=100_000_000)
     note: str | None = Field(default=None, max_length=200)
     is_active: bool | None = None
+    pack_name: str | None = Field(default=None, max_length=20)
+    pack_size_milli: int | None = Field(default=None, ge=0, le=1_000_000_000)
 
 
 class IngredientOut(BaseModel):
@@ -187,6 +191,8 @@ class IngredientOut(BaseModel):
     note: str
     is_active: bool
     used_in: int
+    pack_name: str = ""
+    pack_size_milli: int = 0
 
 
 class PriceChangeOut(BaseModel):

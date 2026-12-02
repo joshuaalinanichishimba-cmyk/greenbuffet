@@ -9,6 +9,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import MatchPayments from '../components/MatchPayments.vue'
+import CardMachines from '../components/CardMachines.vue'
 import AppShell from '../components/AppShell.vue'
 import PageHead from '../components/PageHead.vue'
 import Icon from '../components/Icon.vue'
@@ -150,6 +151,7 @@ onMounted(load)
         </table>
       </div>
     </template>
+    <CardMachines />
   </AppShell>
 </template>
 

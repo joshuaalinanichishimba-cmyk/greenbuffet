@@ -11,7 +11,7 @@ from app.core.database import get_db
 from app.core.permissions import current_user, requires
 from app.models.access import User
 from app.models.menu import (
-    UNITS, Category, Ingredient, OptionGroup, OptionItem, PriceChange, Product,
+    UNITS, Category, Ingredient, unit_family, OptionGroup, OptionItem, PriceChange, Product,
     ProductOptionGroup, RecipeLine,
 )
 from app.schemas.menu import (
@@ -471,9 +471,31 @@ def ingredients(
         IngredientOut(
             id=i.id, name=i.name, unit=i.unit, cost_ngwee=i.cost_ngwee,
             note=i.note, is_active=i.is_active, used_in=used.get(i.id, 0),
+            pack_name=i.pack_name, pack_size_milli=i.pack_size_milli,
         )
         for i in db.scalars(stmt).all()
     ]
+
+
+def _pack(name: str, size_milli: int) -> dict:
+    """A pack needs both a name and a size of more than one unit, or neither."""
+    name = (name or "").strip()
+    if not name and not size_milli:
+        return {"pack_name": "", "pack_size_milli": 0}
+    if not name or size_milli <= 1000:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "A pack needs a name (crate, tray, carton) and how many units are in it (more than one).",
+        )
+    return {"pack_name": name, "pack_size_milli": size_milli}
+
+
+def _has_history(db: Session, ingredient_id: str) -> bool:
+    from app.models.stock import PurchaseLine, StockMove
+    return any(
+        db.scalar(select(func.count()).select_from(model).where(model.ingredient_id == ingredient_id))
+        for model in (StockMove, PurchaseLine, RecipeLine)
+    )
 
 
 @router.post("/ingredients", response_model=IngredientOut, status_code=status.HTTP_201_CREATED)
@@ -486,6 +508,7 @@ def create_ingredient(body: IngredientIn, db: Session = Depends(get_db), user: U
     ingredient = Ingredient(
         name=name, unit=body.unit, cost_ngwee=body.cost_ngwee,
         note=body.note.strip(), is_active=body.is_active, created_by=user.name,
+        **_pack(body.pack_name, body.pack_size_milli),
     )
     db.add(ingredient)
     record(db, user.name, "menu", "Ingredient added", f"{name} per {body.unit}")
@@ -495,6 +518,7 @@ def create_ingredient(body: IngredientIn, db: Session = Depends(get_db), user: U
         id=ingredient.id, name=ingredient.name, unit=ingredient.unit,
         cost_ngwee=ingredient.cost_ngwee, note=ingredient.note,
         is_active=ingredient.is_active, used_in=0,
+        pack_name=ingredient.pack_name, pack_size_milli=ingredient.pack_size_milli,
     )
 
 
@@ -506,9 +530,20 @@ def patch_ingredient(
     ingredient = db.get(Ingredient, ingredient_id)
     if not ingredient:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Ingredient not found.")
-    if body.unit is not None:
+    if body.unit is not None and body.unit != ingredient.unit:
         if body.unit not in UNITS:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unit must be one of: {', '.join(UNITS)}")
+        # Stock, recipes and deliveries are stored in thousandths of the
+        # unit, so changing kilograms to bottles would turn 5 kg of stock
+        # into 5 bottles. Within the same kind (bottle to can) the numbers
+        # still mean the same count, and with no history nothing is affected.
+        if unit_family(body.unit) != unit_family(ingredient.unit) and _has_history(db, ingredient.id):
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"{ingredient.name} already has stock, recipes or deliveries recorded by the {ingredient.unit}. "
+                "Changing between weight, volume and counted items would change what those figures mean. "
+                "Add it again as a new item with the right unit, and retire this one.",
+            )
         ingredient.unit = body.unit
     if body.name:
         name = body.name.strip()
@@ -524,6 +559,13 @@ def patch_ingredient(
         ingredient.note = body.note.strip()
     if body.is_active is not None:
         ingredient.is_active = body.is_active
+    if body.pack_name is not None or body.pack_size_milli is not None:
+        packed = _pack(
+            ingredient.pack_name if body.pack_name is None else body.pack_name,
+            ingredient.pack_size_milli if body.pack_size_milli is None else body.pack_size_milli,
+        )
+        ingredient.pack_name = packed["pack_name"]
+        ingredient.pack_size_milli = packed["pack_size_milli"]
     record(db, user.name, "menu", "Ingredient changed", ingredient.name, ingredient.id)
     db.commit()
     db.refresh(ingredient)
@@ -532,6 +574,7 @@ def patch_ingredient(
         id=ingredient.id, name=ingredient.name, unit=ingredient.unit,
         cost_ngwee=ingredient.cost_ngwee, note=ingredient.note,
         is_active=ingredient.is_active, used_in=used,
+        pack_name=ingredient.pack_name, pack_size_milli=ingredient.pack_size_milli,
     )
 
 

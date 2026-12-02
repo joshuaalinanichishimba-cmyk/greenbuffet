@@ -9,14 +9,14 @@
   a history that adds up.
 -->
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import PageHead from '../components/PageHead.vue'
 import SubNav from '../components/SubNav.vue'
-import { ApiError, api, type StockLevel, type StockMove } from '../services/api'
+import { ApiError, api, type ShoppingList, type ShoppingRow, type StockLevel, type StockMove } from '../services/api'
 import { kwacha, kwachaShort } from '../services/money'
-import { entryUnit, fromMilli, stockAmount, toMilli } from '../services/quantities'
+import { COUNTED, entryUnit, fromMilli, packAmount, stockAmount, toMilli, unitName } from '../services/quantities'
 import { session } from '../stores/session'
 
 const route = useRoute()
@@ -25,6 +25,9 @@ const tab = ref<'levels' | 'shopping' | 'moves'>(route.query.tab === 'shopping' 
 const levels = ref<StockLevel[]>([])
 const moves = ref<StockMove[]>([])
 const lowOnly = ref(false)
+const search = ref('')
+type Show = 'all' | 'low' | 'out' | 'fine'
+const showing = ref<Show>('all')
 const loading = ref(true)
 const error = ref('')
 const note = ref('')
@@ -37,7 +40,27 @@ const mayAdjust = computed(() => session.can('inventory.adjust'))
 const value = computed(() => levels.value.reduce((t, r) => t + Math.max(0, r.value_ngwee), 0))
 const low = computed(() => levels.value.filter((r) => r.is_low))
 const negative = computed(() => levels.value.filter((r) => r.quantity_milli < 0))
-const shown = computed(() => (lowOnly.value ? low.value : levels.value))
+/** One plain word for where each item stands. */
+function standing(r: StockLevel): { word: string; tone: string; hint: string } {
+  if (r.quantity_milli < 0) return { word: 'Check count', tone: 'danger', hint: 'More was used than was counted in' }
+  if (r.quantity_milli === 0) return { word: 'Out', tone: 'danger', hint: 'None left' }
+  if (r.reorder_milli > 0 && r.quantity_milli <= r.reorder_milli) return { word: 'Running low', tone: 'warn', hint: 'Time to buy more' }
+  if (!r.reorder_milli) return { word: 'No warning set', tone: 'neutral', hint: 'Set "Warn me at" to be told when it runs low' }
+  return { word: 'Fine', tone: 'ok', hint: '' }
+}
+const outItems = computed(() => levels.value.filter((r) => r.quantity_milli <= 0))
+const lowItems = computed(() => levels.value.filter((r) => r.quantity_milli > 0 && r.reorder_milli > 0 && r.quantity_milli <= r.reorder_milli))
+const shown = computed(() => {
+  const q = search.value.trim().toLowerCase()
+  return levels.value.filter((r) => {
+    if (q && !r.name.toLowerCase().includes(q)) return false
+    const w = standing(r).word
+    if (showing.value === 'low') return w === 'Running low'
+    if (showing.value === 'out') return w === 'Out' || w === 'Check count'
+    if (showing.value === 'fine') return w === 'Fine' || w === 'No warning set'
+    return true
+  })
+})
 
 /** How full the bar is: on hand against twice the reorder point. */
 function fill(row: StockLevel) {
@@ -49,15 +72,88 @@ function marker(row: StockLevel) {
   return `${(row.reorder_milli / top) * 100}%`
 }
 
-// The shopping list: bring each low item back up to twice its reorder point,
-// which is the same rule a manager would use with a pencil.
-const shopping = computed(() =>
-  low.value.map((r) => {
-    const need = Math.max(r.reorder_milli * 2 - Math.max(r.quantity_milli, 0), 0)
-    return { ...r, need_milli: need, cost: Math.round((need / 1000) * r.cost_ngwee) }
-  }),
-)
-const shoppingTotal = computed(() => shopping.value.reduce((t, r) => t + r.cost, 0))
+// ---- the shopping list, kept on the server so everyone sees the same one ----
+const list = ref<ShoppingList>({ items: [], suggestions: [], estimate_ngwee: 0 })
+const mayShop = computed(() => session.can('inventory.adjust') || session.can('purchases.manage'))
+const shopBusy = ref(false)
+const adding = reactive({ open: false, pick: '', name: '', amount: '', unitText: '', note: '' })
+const pickedLevel = computed(() => levels.value.find((r) => r.ingredient_id === adding.pick) ?? null)
+
+async function loadShopping() {
+  list.value = await api.shopping()
+}
+async function shop(run: () => Promise<ShoppingList>, done = '') {
+  shopBusy.value = true
+  error.value = ''
+  try {
+    list.value = await run()
+    if (done) note.value = done
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not change the list.'
+  } finally {
+    shopBusy.value = false
+  }
+}
+/** The amount a person types for a stock item: whole units, or kg and litres as they are. */
+function typedToMilli(unit: string, typed: string | number): number | null {
+  const text = String(typed ?? '').trim()
+  const v = Number(text)
+  if (!text || !Number.isFinite(v) || v <= 0) return null
+  return Math.round(v * 1000)
+}
+function startAdding(ingredientId = '') {
+  Object.assign(adding, { open: true, pick: ingredientId, name: '', amount: '', unitText: '', note: '' })
+}
+async function saveAdding() {
+  const lvl = pickedLevel.value
+  if (adding.pick && lvl) {
+    let milli = typedToMilli(lvl.unit, adding.amount)
+    if (milli === null) { error.value = 'Say how much to buy.'; return }
+    if (addInPacks.value && lvl.pack_size_milli > 1000) milli = Math.round((milli / 1000) * lvl.pack_size_milli)
+    await shop(() => api.addShopping({ ingredient_id: lvl.ingredient_id, quantity_milli: milli!, note: adding.note }), `${lvl.name} added to the list.`)
+  } else {
+    if (adding.name.trim().length < 2) { error.value = 'Say what to buy.'; return }
+    const milli = typedToMilli('each', String(adding.amount) || '1')
+    if (milli === null) { error.value = 'Say how many.'; return }
+    await shop(() => api.addShopping({ name: adding.name.trim(), quantity_milli: milli, unit_text: adding.unitText, note: adding.note }), `${adding.name.trim()} added to the list.`)
+  }
+  if (!error.value) adding.open = false
+}
+const addInPacks = ref(false)
+async function changeAmount(row: ShoppingRow, step: number) {
+  const unitStep = row.pack_size_milli > 1000 ? row.pack_size_milli : (row.unit === 'kg' || row.unit === 'l') ? 1000 : 1000
+  const next = row.quantity_milli + step * unitStep
+  if (next <= 0) return removeLine(row)
+  await shop(() => api.changeShopping(row.id, { quantity_milli: next }))
+}
+async function typeAmount(row: ShoppingRow) {
+  const unit = row.ingredient_id ? (row.unit === 'kg' || row.unit === 'l' ? row.unit : unitName(row.unit, 2)) : (row.unit_text || 'how many')
+  const typed = window.prompt(`How much ${row.name} to buy (${unit})?`, String(row.quantity_milli / 1000))
+  if (typed === null) return
+  const milli = typedToMilli(row.unit, typed)
+  if (milli === null) { error.value = 'That is not an amount.'; return }
+  await shop(() => api.changeShopping(row.id, { quantity_milli: milli }))
+}
+const removeLine = (row: ShoppingRow) => shop(() => api.finishShopping(row.id, 'remove'), `${row.name} taken off the list.`)
+const boughtLine = (row: ShoppingRow) => shop(() => api.finishShopping(row.id, 'bought'), `${row.name} ticked off. Add it to stock when it arrives (Buying in, or Adjust then Add).`)
+function lineAmount(row: ShoppingRow) {
+  if (!row.ingredient_id) {
+    const n = row.quantity_milli / 1000
+    return `${n.toLocaleString('en-ZM', { maximumFractionDigits: 2 })}${row.unit_text ? ' ' + row.unit_text : ''}`
+  }
+  return packAmount(row.unit, row.quantity_milli, row.pack_name, row.pack_size_milli)
+}
+/** The list as plain text, to send to whoever goes to the market. */
+async function shareList() {
+  const lines = list.value.items.map((r) => `- ${r.name}: ${lineAmount(r)}${r.note ? ' (' + r.note + ')' : ''}`)
+  const text = `The Green Buffet shopping list\n${lines.join('\n')}\nAbout ${kwacha(list.value.estimate_ngwee)}`
+  try {
+    if (navigator.share) await navigator.share({ title: 'Shopping list', text })
+    else { await navigator.clipboard.writeText(text); note.value = 'The list is copied. Paste it into WhatsApp or a message.' }
+  } catch {
+    /* the person closed the share sheet */
+  }
+}
 
 async function load() {
   loading.value = true
@@ -65,6 +161,7 @@ async function load() {
   try {
     levels.value = await api.stockLevels()
     if (tab.value === 'moves') moves.value = await api.stockMoves()
+    await loadShopping()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not load stock.'
   } finally {
@@ -92,10 +189,10 @@ const why = ref('')
 const busy = ref(false)
 
 const kinds: { v: Kind; label: string; ask: string }[] = [
-  { v: 'count', label: 'Count', ask: 'What is actually on the shelf?' },
-  { v: 'waste', label: 'Waste', ask: 'How much was thrown away?' },
-  { v: 'add', label: 'Add', ask: 'How much is being added, outside a delivery?' },
-  { v: 'reorder', label: 'Reorder at', ask: 'Warn me when stock falls to' },
+  { v: 'count', label: 'Count the shelf', ask: 'How much is actually on the shelf?' },
+  { v: 'add', label: 'Add', ask: 'How much came in (not through Buying in)?' },
+  { v: 'waste', label: 'Thrown away', ask: 'How much was thrown away?' },
+  { v: 'reorder', label: 'Warn me at', ask: 'Warn me when stock falls to' },
 ]
 const asking = computed(() => kinds.find((k) => k.v === kind.value)!)
 
@@ -118,7 +215,7 @@ async function save() {
   const row = editing.value
   if (!row) return
   const milli = toMilli(row.unit, typed.value)
-  if (milli === null && !(kind.value === 'count' && typed.value.trim() === '0')) {
+  if (milli === null && !(kind.value === 'count' && String(typed.value).trim() === '0')) {
     error.value = 'That is not an amount.'
     return
   }
@@ -150,7 +247,7 @@ function when(iso: string) {
 
 function unitWord(unit: string) {
   const u = entryUnit(unit)
-  return u === 'how many' ? 'items' : u
+  return u === 'how many' ? unitName(unit, 2) : u
 }
 
 onMounted(load)
@@ -164,7 +261,7 @@ onMounted(load)
       <div class="tabs" style="margin: 0">
         <button :class="{ on: tab === 'levels' }" @click="pick('levels')">Stock levels</button>
         <button :class="{ on: tab === 'shopping' }" @click="pick('shopping')">
-          Shopping list <span v-if="low.length" class="badge">{{ low.length }}</span>
+          Shopping list <span v-if="list.items.length" class="badge">{{ list.items.length }}</span>
         </button>
         <button :class="{ on: tab === 'moves' }" @click="pick('moves')">Movements</button>
       </div>
@@ -184,78 +281,157 @@ onMounted(load)
 
     <!-- stock levels -->
     <template v-else-if="tab === 'levels'">
+      <div class="summary">
+        <button class="sum" :class="{ on: showing === 'all' }" @click="showing = 'all'">
+          <b>{{ levels.length }}</b><span>Items</span>
+        </button>
+        <button class="sum warn" :class="{ on: showing === 'low' }" @click="showing = 'low'">
+          <b>{{ lowItems.length }}</b><span>Running low</span>
+        </button>
+        <button class="sum danger" :class="{ on: showing === 'out' }" @click="showing = 'out'">
+          <b>{{ outItems.length }}</b><span>Out or to check</span>
+        </button>
+        <button class="sum ok" :class="{ on: showing === 'fine' }" @click="showing = 'fine'">
+          <b>{{ levels.length - lowItems.length - outItems.length }}</b><span>Fine</span>
+        </button>
+      </div>
       <div class="filter">
-        <label class="switch">
-          <input v-model="lowOnly" type="checkbox" />
-          Show low stock only
-        </label>
-        <span v-if="low.length" class="pill danger">{{ low.length }} below reorder level</span>
+        <input v-model="search" type="search" class="find" placeholder="Find an item: eggs, chicken, Coke" aria-label="Find an item" />
+        <button v-if="lowItems.length + outItems.length && mayShop" class="btn-outline btn-small" @click="pick('shopping')">
+          Plan the shopping
+        </button>
       </div>
-      <div v-if="!shown.length" class="empty">Nothing to show.</div>
-      <div v-else class="table-wrap">
-        <table>
-          <thead>
-            <tr>
-              <th>Item</th>
-              <th class="num">On hand</th>
-              <th class="hide-small level-col">Level</th>
-              <th class="num hide-small">Reorder at</th>
-              <th class="num hide-small">Unit cost</th>
-              <th v-if="mayAdjust"></th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="row in shown" :key="row.ingredient_id">
-              <td>
-                <b :class="{ lowname: row.is_low }">{{ row.name }}</b>
-                <p class="muted small">{{ row.used_in }} recipe{{ row.used_in === 1 ? '' : 's' }}</p>
-              </td>
-              <td class="num"><b :class="{ lowname: row.quantity_milli < 0 }">{{ stockAmount(row.unit, row.quantity_milli) }}</b></td>
-              <td class="hide-small level-col">
-                <div class="level">
-                  <span :class="{ red: row.is_low }" :style="{ width: fill(row) }" />
-                  <i v-if="row.reorder_milli" :style="{ left: marker(row) }" />
-                </div>
-              </td>
-              <td class="num hide-small">{{ row.reorder_milli ? stockAmount(row.unit, row.reorder_milli) : '—' }}</td>
-              <td class="num hide-small">{{ kwacha(row.cost_ngwee) }}</td>
-              <td v-if="mayAdjust" class="act">
-                <button class="btn-outline btn-small" @click="adjust(row)">Adjust</button>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <p class="muted small how">
+        Tap <b>Update</b> to count the shelf, add stock that came in, record something thrown away, or set when to be warned.
+        Weighed items are typed in grams, poured ones in millilitres, and counted ones (eggs, bottles) as a number.
+      </p>
+      <div v-if="!shown.length" class="empty">Nothing matches.</div>
+      <ul v-else class="cards">
+        <li v-for="row in shown" :key="row.ingredient_id" class="stock-card" :class="standing(row).tone">
+          <div class="top">
+            <div>
+              <b class="name">{{ row.name }}</b>
+              <span class="pill" :class="standing(row).tone">{{ standing(row).word }}</span>
+            </div>
+            <button v-if="mayAdjust" class="btn-outline btn-small" @click="adjust(row)">Update</button>
+          </div>
+          <div class="amounts">
+            <span class="have"><b>{{ packAmount(row.unit, row.quantity_milli, row.pack_name, row.pack_size_milli) }}</b> on hand</span>
+            <span v-if="row.reorder_milli" class="muted">Warn at {{ stockAmount(row.unit, row.reorder_milli) }}</span>
+          </div>
+          <div v-if="row.reorder_milli" class="level" :title="standing(row).hint">
+            <span :class="standing(row).tone" :style="{ width: fill(row) }" />
+            <i :style="{ left: marker(row) }" />
+          </div>
+          <p class="muted small">
+            {{ kwacha(row.cost_ngwee) }} per {{ COUNTED.includes(row.unit) ? unitName(row.unit, 1) : row.unit }}
+            · used in {{ row.used_in }} recipe{{ row.used_in === 1 ? '' : 's' }}
+            <template v-if="standing(row).hint"> · {{ standing(row).hint }}</template>
+          </p>
+        </li>
+      </ul>
     </template>
 
     <!-- the shopping list -->
     <template v-else-if="tab === 'shopping'">
-      <div v-if="!shopping.length" class="empty">Nothing is below its reorder level. Nothing to buy.</div>
-      <template v-else>
-        <p class="muted">Enough of each to bring it back to twice its reorder level, at today's cost.</p>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>Item</th><th class="num">On hand</th><th class="num">Buy</th><th class="num">About</th></tr>
-            </thead>
-            <tbody>
-              <tr v-for="r in shopping" :key="r.ingredient_id">
-                <td><b>{{ r.name }}</b></td>
-                <td class="num lowname">{{ stockAmount(r.unit, r.quantity_milli) }}</td>
-                <td class="num"><b>{{ stockAmount(r.unit, r.need_milli) }}</b></td>
-                <td class="num">{{ kwacha(r.cost) }}</td>
-              </tr>
-              <tr class="total">
-                <td colspan="3">Estimated total</td>
-                <td class="num">{{ kwacha(shoppingTotal) }}</td>
-              </tr>
-            </tbody>
-          </table>
+      <section v-if="list.suggestions.length" class="panel suggest">
+        <div class="head">
+          <b>Running low, not on the list yet</b>
+          <button v-if="mayShop" class="btn-outline btn-small" :disabled="shopBusy" @click="shop(api.addSuggested, 'Everything running low is on the list.')">
+            Add all {{ list.suggestions.length }}
+          </button>
         </div>
-        <RouterLink v-if="session.can('purchases.manage')" to="/purchases" class="btn-primary" style="margin-top: 1rem">
-          Make a purchase order
-        </RouterLink>
-      </template>
+        <ul class="plain">
+          <li v-for="g in list.suggestions" :key="g.ingredient_id">
+            <span><b>{{ g.name }}</b> <span class="muted">· {{ stockAmount(g.unit, g.on_hand_milli) }} left · suggest {{ packAmount(g.unit, g.suggest_milli, g.pack_name, g.pack_size_milli) }}</span></span>
+            <button v-if="mayShop" class="btn-quiet btn-small" :disabled="shopBusy"
+                    @click="shop(() => api.addShopping({ ingredient_id: g.ingredient_id, quantity_milli: g.suggest_milli }), `${g.name} added.`)">Add</button>
+          </li>
+        </ul>
+      </section>
+
+      <div class="list-head">
+        <h2>To buy</h2>
+        <div class="row">
+          <button v-if="mayShop" class="btn-primary btn-small" @click="startAdding()">Add an item</button>
+          <button v-if="list.items.length" class="btn-outline btn-small" @click="shareList">Share the list</button>
+        </div>
+      </div>
+      <div v-if="!list.items.length" class="empty">The list is empty. Add what you need, or add the items running low.</div>
+      <ul v-else class="cards">
+        <li v-for="r in list.items" :key="r.id" class="stock-card">
+          <div class="top">
+            <div>
+              <b class="name">{{ r.name }}</b>
+              <span v-if="!r.ingredient_id" class="pill neutral">Not a stock item</span>
+            </div>
+            <span v-if="r.estimate_ngwee !== null" class="muted">about <b>{{ kwacha(r.estimate_ngwee) }}</b></span>
+          </div>
+          <div class="amounts">
+            <div class="stepper">
+              <button v-if="mayShop" class="btn-quiet btn-small step" :disabled="shopBusy" :aria-label="`Less ${r.name}`" @click="changeAmount(r, -1)">−</button>
+              <button class="qty" :disabled="!mayShop || shopBusy" @click="typeAmount(r)">{{ lineAmount(r) }}</button>
+              <button v-if="mayShop" class="btn-quiet btn-small step" :disabled="shopBusy" :aria-label="`More ${r.name}`" @click="changeAmount(r, 1)">+</button>
+            </div>
+            <span v-if="r.on_hand_milli !== null" class="muted">{{ stockAmount(r.unit, r.on_hand_milli) }} on hand</span>
+          </div>
+          <p v-if="r.note" class="muted small">{{ r.note }}</p>
+          <div v-if="mayShop" class="row end">
+            <button class="btn-quiet btn-small" :disabled="shopBusy" @click="removeLine(r)">Remove</button>
+            <button class="btn-outline btn-small" :disabled="shopBusy" @click="boughtLine(r)">Bought</button>
+          </div>
+        </li>
+      </ul>
+      <p v-if="list.items.length" class="total-line">Estimated total <b>{{ kwacha(list.estimate_ngwee) }}</b></p>
+      <RouterLink v-if="list.items.length && session.can('purchases.manage')" to="/purchases" class="btn-outline" style="margin-top: .6rem">
+        Make a purchase order from a supplier
+      </RouterLink>
+
+      <!-- adding to the list -->
+      <div v-if="adding.open" class="sheet-back" @click.self="adding.open = false">
+        <section class="sheet">
+          <div class="sheet-head">
+            <h2>Add to the shopping list</h2>
+            <button class="btn-quiet btn-small" @click="adding.open = false">Close</button>
+          </div>
+          <label class="field">
+            What
+            <select v-model="adding.pick">
+              <option value="">Something else (type it below)</option>
+              <option v-for="r in levels" :key="r.ingredient_id" :value="r.ingredient_id">{{ r.name }}</option>
+            </select>
+          </label>
+          <label v-if="!adding.pick" class="field" style="margin-top: .7rem">
+            Name
+            <input v-model="adding.name" type="text" maxlength="80" placeholder="Washing-up liquid" />
+          </label>
+          <div class="row" style="margin-top: .7rem">
+            <label class="field grow">
+              How much
+              <span v-if="pickedLevel" class="muted small">
+                ({{ addInPacks && pickedLevel.pack_name ? pickedLevel.pack_name + 's' : pickedLevel.unit === 'kg' || pickedLevel.unit === 'l' ? pickedLevel.unit : unitName(pickedLevel.unit, 2) }})
+              </span>
+              <input v-model="adding.amount" type="number" min="0" step="any" placeholder="2" />
+            </label>
+            <label v-if="!adding.pick" class="field grow">
+              Counted in
+              <input v-model="adding.unitText" type="text" maxlength="20" placeholder="bottles, packets" />
+            </label>
+          </div>
+          <label v-if="pickedLevel && pickedLevel.pack_name && pickedLevel.pack_size_milli > 1000" class="switch" style="margin-top: .6rem">
+            <input v-model="addInPacks" type="checkbox" />
+            Count in {{ pickedLevel.pack_name }}s of {{ pickedLevel.pack_size_milli / 1000 }}
+          </label>
+          <label class="field" style="margin-top: .7rem">
+            Note (optional)
+            <input v-model="adding.note" type="text" maxlength="200" placeholder="Large ones, from Shoprite" />
+          </label>
+          <div class="row end" style="margin-top: 1rem">
+            <button class="btn-quiet" @click="adding.open = false">Cancel</button>
+            <button class="btn-primary" :disabled="shopBusy" @click="saveAdding">Add to the list</button>
+          </div>
+        </section>
+      </div>
     </template>
 
     <!-- movements -->
@@ -330,4 +506,39 @@ onMounted(load)
 .in { color: var(--green-deep); }
 .out { color: var(--kraft-ink); }
 tr.total td { font-family: var(--display); font-weight: 900; border-top: 2px solid var(--ink); }
+.summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: .6rem; margin-bottom: .8rem; }
+.sum { display: grid; gap: .1rem; text-align: left; padding: .7rem .9rem; border-radius: 14px; border: 1.5px solid var(--line);
+  background: var(--panel); color: var(--ink); cursor: pointer; min-height: 64px; }
+.sum b { font-size: 1.4rem; font-family: var(--display); }
+.sum span { font-size: .85rem; color: var(--muted); }
+.sum.on { border-color: var(--green); box-shadow: 0 0 0 2px var(--green) inset; }
+.sum.warn b { color: var(--warn); }
+.sum.danger b { color: var(--danger); }
+.sum.ok b { color: var(--green-mid); }
+.find { flex: 1 1 16rem; min-height: 44px; }
+.how { margin: 0 0 .8rem; }
+.cards { list-style: none; margin: 0; padding: 0; display: grid; gap: .6rem; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.stock-card { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: .8rem .9rem; display: grid; gap: .45rem; }
+.stock-card.danger { border-left: 4px solid var(--danger); }
+.stock-card.warn { border-left: 4px solid var(--warn); }
+.stock-card .top { display: flex; justify-content: space-between; align-items: flex-start; gap: .6rem; }
+.stock-card .name { display: block; font-size: 1rem; margin-bottom: .2rem; }
+.stock-card .amounts { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; }
+.have b { font-size: 1.05rem; }
+.level span.warn { background: var(--warn); }
+.level span.danger { background: var(--danger); }
+.pill.warn { background: var(--warn-soft); color: var(--warn); }
+.pill.danger { background: var(--danger-soft, var(--warn-soft)); color: var(--danger); }
+.pill.ok { background: var(--leaf-soft); color: var(--green-deep); }
+.suggest { margin-bottom: 1rem; }
+.suggest .head, .list-head { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; margin-bottom: .6rem; }
+.list-head h2 { margin: 0; }
+.plain { list-style: none; margin: 0; padding: 0; display: grid; gap: .4rem; }
+.plain li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; padding: .35rem 0; border-bottom: 1px solid var(--line); }
+.stepper { display: flex; align-items: center; gap: .3rem; }
+.stepper .step { width: 40px; min-height: 40px; justify-content: center; font-size: 1.2rem; }
+.qty { min-height: 40px; padding: .3rem .8rem; border-radius: 10px; border: 1.5px solid var(--line); background: var(--paper); color: var(--ink); font-weight: 700; cursor: pointer; }
+.total-line { margin: .8rem 0 0; font-size: 1.05rem; text-align: right; }
+.total-line b { font-family: var(--display); font-size: 1.3rem; }
+.grow { flex: 1 1 8rem; }
 </style>

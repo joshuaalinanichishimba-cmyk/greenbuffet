@@ -132,7 +132,7 @@ async def unhandled(request: Request, exc: Exception) -> JSONResponse:
 DEMO_BLOCKED = (
     ("POST", "/api/v1/auth/change-password"), ("POST", "/api/v1/auth/two-step/"),
     ("POST", "/api/v1/admin/users"), ("PATCH", "/api/v1/admin/users/"), ("PUT", "/api/v1/admin/roles/"),
-    ("POST", "/api/v1/team/"), ("DELETE", "/api/v1/"),
+    ("POST", "/api/v1/team/"), ("DELETE", "/api/v1/profile/"), ("DELETE", "/api/v1/settings/backups"),
     ("PUT", "/api/v1/settings"), ("POST", "/api/v1/settings/backups"), ("POST", "/api/v1/profile/me/photo"),
 )
 

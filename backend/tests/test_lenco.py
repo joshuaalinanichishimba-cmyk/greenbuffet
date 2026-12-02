@@ -215,15 +215,134 @@ def test_a_failed_collection_leaves_the_order_owing(fake, client, cashier, drink
     assert api("GET", f"/sales/orders/{o['id']}", cashier["token"]).json()["outstanding_ngwee"] == o["total_ngwee"]
 
 
+def _backdate(collection_id, seconds=200):
+    """Makes a waiting request look old, as if the customer had been given
+    time to answer."""
+    from datetime import datetime, timedelta, timezone
+    with SessionLocal() as db:
+        c = db.get(LencoCollection, collection_id)
+        c.created_at = datetime.now(timezone.utc) - timedelta(seconds=seconds)
+        db.commit()
+
+
+def test_no_other_money_while_the_phone_is_being_asked(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    r = start(client, cashier, o).json()
+    cash = {"method": "cash", "amount_ngwee": o["total_ngwee"], "tendered_ngwee": o["total_ngwee"]}
+    refused = api("POST", f"/sales/orders/{o['id']}/payments", cashier["token"], key=True, json=cash)
+    assert refused.status_code == 409 and "waiting on the customer's phone" in refused.json()["detail"]
+    # Nor can the order be cancelled from under it.
+    gone = api("POST", f"/sales/orders/{o['id']}/cancel", cashier["token"], json={"reason": "customer left"})
+    assert gone.status_code in (403, 409)
+    if gone.status_code == 409:
+        assert "waiting" in gone.json()["detail"]
+    assert payments_for(o["id"]) == 0
+
+
+def test_stopping_too_soon_is_refused_then_frees_the_till(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    r = start(client, cashier, o).json()
+    early = client.post(f"/api/v1/lenco/collections/{r['id']}/stop", headers=h(cashier["token"]))
+    assert early.status_code == 409 and "a little longer" in early.json()["detail"]
+    _backdate(r["id"])
+    stopped = client.post(f"/api/v1/lenco/collections/{r['id']}/stop", headers=h(cashier["token"]))
+    assert stopped.status_code == 200 and stopped.json()["status"] == "abandoned"
+    # Lenco still says pending on the next check: it stays stopped and does
+    # not block the till again.
+    assert client.get(f"/api/v1/lenco/collections/{r['id']}", headers=h(cashier["token"])).json()["status"] == "abandoned"
+    # A new request can now be sent, for example to the right number.
+    again = start(client, cashier, o)
+    assert again.status_code == 201 and again.json()["id"] != r["id"]
+
+
 def test_money_that_arrives_after_the_order_was_paid_another_way_is_reported(fake, client, cashier, drink):  # noqa: F811
     o = order(cashier["token"], drink).json()
     r = start(client, cashier, o).json()
+    _backdate(r["id"])
+    assert client.post(f"/api/v1/lenco/collections/{r['id']}/stop", headers=h(cashier["token"])).json()["status"] == "abandoned"
     paid = api("POST", f"/sales/orders/{o['id']}/payments", cashier["token"], key=True,
                json={"method": "cash", "amount_ngwee": o["total_ngwee"], "tendered_ngwee": o["total_ngwee"]})
-    assert paid.status_code == 200
+    assert paid.status_code == 200, paid.text
+    # The customer approves on their phone after all: never a second payment
+    # on the order, and a person is told so the money can go back.
     fake.settle(r["reference"])
     checked = client.get(f"/api/v1/lenco/collections/{r['id']}", headers=h(cashier["token"])).json()
     assert checked["status"] == "needs_attention" and "could not be put on the order" in checked["reason"]
+    assert payments_for(o["id"]) == 1
+
+
+def test_a_late_approval_after_stopping_still_pays_an_owing_order(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    r = start(client, cashier, o).json()
+    _backdate(r["id"])
+    client.post(f"/api/v1/lenco/collections/{r['id']}/stop", headers=h(cashier["token"]))
+    fake.settle(r["reference"])
+    checked = client.get(f"/api/v1/lenco/collections/{r['id']}", headers=h(cashier["token"])).json()
+    assert checked["status"] == "successful" and payments_for(o["id"]) == 1
+
+
+def test_the_number_decides_the_network(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    wrong = start(client, cashier, o, phone="0961234567", operator="airtel")
+    assert wrong.status_code == 422 and "MTN" in wrong.json()["detail"]
+    landline = start(client, cashier, o, phone="0211234567", operator="airtel")
+    assert landline.status_code == 422 and "not a Zambian mobile money number" in landline.json()["detail"]
+    short = start(client, cashier, o, phone="097123", operator="airtel")
+    assert short.status_code == 422
+    assert fake.initiated == 0
+    for number, network in (("0971234567", "airtel"), ("0771234567", "airtel"), ("260961234567", "mtn"),
+                            ("076 123 4567", "mtn"), ("0951234567", "zamtel"), ("+260751234567", "zamtel")):
+        got = client.get("/api/v1/lenco/network", params={"phone": number}, headers=h(cashier["token"])).json()
+        assert got["network"] == network, number
+    ok = start(client, cashier, o, phone="0961234567", operator="mtn")
+    assert ok.status_code == 201 and fake.initiated == 1
+
+
+def test_more_than_owed_and_an_already_paid_order_are_refused(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    assert start(client, cashier, o, amount_ngwee=o["total_ngwee"] + 1).status_code == 422
+    assert start(client, cashier, o, amount_ngwee=0).status_code == 422
+    r = start(client, cashier, o).json()
+    fake.settle(r["reference"])
+    assert client.get(f"/api/v1/lenco/collections/{r['id']}", headers=h(cashier["token"])).json()["status"] == "successful"
+    again = start(client, cashier, o)
+    assert again.status_code == 422 and fake.initiated == 1
+    assert payments_for(o["id"]) == 1
+
+
+def test_a_declined_prompt_lets_the_cashier_try_again(fake, client, cashier, drink):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    r = start(client, cashier, o).json()
+    fake.settle(r["reference"], status="failed")
+    assert client.get(f"/api/v1/lenco/collections/{r['id']}", headers=h(cashier["token"])).json()["status"] == "failed"
+    second = start(client, cashier, o).json()
+    fake.settle(second["reference"])
+    assert client.get(f"/api/v1/lenco/collections/{second['id']}", headers=h(cashier["token"])).json()["status"] == "successful"
+    assert payments_for(o["id"]) == 1
+
+
+def test_lenco_out_of_reach_keeps_the_request_and_a_check_finishes_it(fake, client, cashier, drink, monkeypatch):  # noqa: F811
+    o = order(cashier["token"], drink).json()
+    real = fake.handler
+
+    def down(request):
+        raise httpx.ConnectError("no route", request=request)
+    monkeypatch.setattr(lenco, "TRANSPORT", httpx.MockTransport(down))
+    key = uuid.uuid4().hex
+    r = start(client, cashier, o, key=key)
+    assert r.status_code == 502 and "request is kept" in r.json()["detail"]
+    assert payments_for(o["id"]) == 0
+    # Lenco is back. Lenco never got it, so the till sends the same request
+    # again with the same key, which finds the kept one instead of a second.
+    monkeypatch.setattr(lenco, "TRANSPORT", httpx.MockTransport(real))
+    with SessionLocal() as db:
+        kept = db.scalar(select(LencoCollection).where(LencoCollection.order_id == o["id"]))
+        assert kept.status == "requested"
+    same = start(client, cashier, o, key=key)
+    assert same.status_code == 201 and same.json()["id"] == kept.id
+    assert same.json()["status"] == "pending" and fake.initiated == 1
+    fake.settle(same.json()["reference"])
+    assert client.get(f"/api/v1/lenco/collections/{kept.id}", headers=h(cashier["token"])).json()["status"] == "successful"
     assert payments_for(o["id"]) == 1
 
 

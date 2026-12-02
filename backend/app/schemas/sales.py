@@ -118,6 +118,8 @@ class PaymentIn(BaseModel):
     # Mobile money and card: the cashier has seen the operator's message
     # saying the money arrived. Without it the payment waits as pending.
     confirmed: bool = False
+    # Card: which machine took it.
+    terminal_id: str | None = Field(default=None, max_length=32)
 
 
 class RefundIn(BaseModel):

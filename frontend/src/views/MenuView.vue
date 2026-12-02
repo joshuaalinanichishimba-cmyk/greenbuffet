@@ -93,6 +93,24 @@ async function toggleAvailable(product: MenuProduct) {
   }
 }
 
+/** Take a dish off the menu, or put it back. Its sales history stays. */
+async function toggleOnMenu(product: MenuProduct) {
+  if (product.is_active && !window.confirm(
+    `Take ${product.name} off the menu? It disappears from the till and the online shop. `
+    + 'Past orders keep it, and you can put it back with "Show retired".')) return
+  busyId.value = product.id
+  error.value = ''
+  try {
+    const saved = await api.patchProduct(product.id, { is_active: !product.is_active })
+    products.value = products.value.map((p) => (p.id === saved.id ? saved : p))
+    if (!saved.is_active && !showRetired.value) products.value = products.value.filter((p) => p.id !== saved.id)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not change that.'
+  } finally {
+    busyId.value = ''
+  }
+}
+
 async function addSection() {
   if (newSection.value.name.trim().length < 2) return
   newSection.value.saving = true
@@ -236,6 +254,9 @@ async function addSection() {
                 @click="toggleAvailable(p)"
               >
                 {{ p.is_available ? 'Mark sold out' : 'Back on sale' }}
+              </button>
+              <button class="btn-quiet btn-small" :disabled="busyId === p.id" @click="toggleOnMenu(p)">
+                {{ p.is_active ? 'Remove' : 'Put back' }}
               </button>
             </td>
           </tr>

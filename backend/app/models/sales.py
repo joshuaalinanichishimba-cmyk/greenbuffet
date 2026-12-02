@@ -213,6 +213,8 @@ class Payment(Base, TimestampMixin):
     change_ngwee: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Mobile money or card: the operator's transaction number.
     reference: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    # Card payments: which card machine took it, for matching its settlement.
+    terminal_id: Mapped[str | None] = mapped_column(ForeignKey("card_terminals.id"), nullable=True, index=True)
     is_refund: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     note: Mapped[str] = mapped_column(String(200), default="", nullable=False)
 
@@ -274,3 +276,23 @@ class CashMovement(Base, TimestampMixin):
     status: Mapped[str] = mapped_column(String(10), default="pending", nullable=False, index=True)
     decided_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     decided_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class CardTerminal(Base, TimestampMixin):
+    """A card machine on the counter, from the bank or a card company.
+
+    The machines are not connected to this system: the cashier keys the
+    amount into the machine, the customer taps, inserts or swipes their card
+    and puts their own PIN into the machine, and the machine prints a slip
+    with an approval code. The cashier types that code here. The card number
+    and PIN never come near this system.
+    """
+
+    __tablename__ = "card_terminals"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(40), unique=True, nullable=False)
+    bank: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    # The terminal (TID) or merchant number printed on the slip, for the bank.
+    terminal_number: Mapped[str] = mapped_column(String(40), default="", nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)

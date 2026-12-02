@@ -4,6 +4,7 @@ import AppShell from '../components/AppShell.vue'
 import MenuTabs from '../components/MenuTabs.vue'
 import { ApiError, api, type MenuIngredient } from '../services/api'
 import { kwacha, toNgwee } from '../services/money'
+import { COUNTED, UNIT_CHOICES, unitName } from '../services/quantities'
 import { session } from '../stores/session'
 
 const ingredients = ref<MenuIngredient[]>([])
@@ -13,15 +14,14 @@ const showRetired = ref(false)
 
 const mayEdit = computed(() => session.can('menu.edit'))
 
-const form = reactive({ name: '', unit: 'kg', cost: '', note: '', saving: false })
+const form = reactive({ name: '', unit: 'kg', cost: '', note: '', packName: '', packSize: '', saving: false })
 
-const units = [
-  { value: 'kg', label: 'by the kilogram' },
-  { value: 'g', label: 'by the gram' },
-  { value: 'l', label: 'by the litre' },
-  { value: 'ml', label: 'by the millilitre' },
-  { value: 'each', label: 'counted singly' },
-]
+const units = UNIT_CHOICES
+const groups = ['Weighed', 'Poured', 'Counted']
+/** "per kg", "per bottle", "per piece". */
+const per = (unit: string) => `per ${COUNTED.includes(unit) ? unitName(unit, 1) : unit}`
+const packText = (i: MenuIngredient) =>
+  i.pack_name && i.pack_size_milli > 1000 ? `Comes in a ${i.pack_name} of ${i.pack_size_milli / 1000} ${unitName(i.unit, 2)}` : ''
 
 async function load() {
   loading.value = true
@@ -46,13 +46,19 @@ async function add() {
     error.value = 'Enter the cost as a number, for example 85 or 85.50.'
     return
   }
+  const packSize = form.packName.trim() ? Number(form.packSize) : 0
+  if (form.packName.trim() && !(Number.isFinite(packSize) && packSize > 1)) {
+    error.value = 'Say how many are in one pack, for example 24 bottles in a crate.'
+    return
+  }
   form.saving = true
   error.value = ''
   try {
     await api.createIngredient({
       name: form.name.trim(), unit: form.unit, cost_ngwee: cost, note: form.note.trim(),
+      pack_name: form.packName.trim(), pack_size_milli: Math.round(packSize * 1000),
     })
-    Object.assign(form, { name: '', unit: form.unit, cost: '', note: '', saving: false })
+    Object.assign(form, { name: '', unit: form.unit, cost: '', note: '', packName: '', packSize: '', saving: false })
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not add the ingredient.'
@@ -62,7 +68,7 @@ async function add() {
 
 async function recost(ingredient: MenuIngredient) {
   const typed = window.prompt(
-    `What does one ${ingredient.unit === 'each' ? 'of these' : ingredient.unit} cost now?`,
+    `What does it cost now, ${per(ingredient.unit)}?`,
     (ingredient.cost_ngwee / 100).toFixed(2),
   )
   if (typed === null) return
@@ -72,6 +78,24 @@ async function recost(ingredient: MenuIngredient) {
     return
   }
   await patch(ingredient, { cost_ngwee: cost })
+}
+
+async function repack(ingredient: MenuIngredient) {
+  const name = window.prompt(
+    'How does it come from the supplier? Type crate, tray, carton or case. Leave empty if it is bought loose.',
+    ingredient.pack_name,
+  )
+  if (name === null) return
+  if (!name.trim()) return patch(ingredient, { pack_name: '', pack_size_milli: 0 })
+  const size = window.prompt(`How many ${unitName(ingredient.unit, 2)} are in one ${name.trim()}?`,
+    ingredient.pack_size_milli ? String(ingredient.pack_size_milli / 1000) : '')
+  if (size === null) return
+  const n = Number(size)
+  if (!Number.isFinite(n) || n <= 1) {
+    error.value = 'A pack holds more than one.'
+    return
+  }
+  await patch(ingredient, { pack_name: name.trim(), pack_size_milli: Math.round(n * 1000) })
 }
 
 async function patch(ingredient: MenuIngredient, changes: Record<string, unknown>) {
@@ -105,14 +129,24 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
           <input v-model="form.name" type="text" placeholder="Chicken breast" />
         </label>
         <label class="field">
-          Bought
+          Measured in
           <select v-model="form.unit">
-            <option v-for="u in units" :key="u.value" :value="u.value">{{ u.label }}</option>
+            <optgroup v-for="g in groups" :key="g" :label="g">
+              <option v-for="u in units.filter((x) => x.group === g)" :key="u.value" :value="u.value">{{ u.label }}</option>
+            </optgroup>
           </select>
         </label>
         <label class="field">
-          Cost per {{ form.unit === 'each' ? 'one' : form.unit }}
+          Cost {{ per(form.unit) }}
           <input v-model="form.cost" type="text" inputmode="decimal" placeholder="85.00" />
+        </label>
+        <label v-if="COUNTED.includes(form.unit)" class="field">
+          Comes in a (optional)
+          <input v-model="form.packName" type="text" maxlength="20" placeholder="crate, tray, carton" />
+        </label>
+        <label v-if="COUNTED.includes(form.unit) && form.packName.trim()" class="field">
+          {{ unitName(form.unit, 2) }} in one {{ form.packName.trim() }}
+          <input v-model="form.packSize" type="number" min="2" step="1" placeholder="24" />
         </label>
         <label class="field">
           Note
@@ -139,7 +173,7 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
         <thead>
           <tr>
             <th>Ingredient</th>
-            <th>Bought</th>
+            <th>Measured in</th>
             <th>Cost</th>
             <th>Used in</th>
             <th v-if="mayEdit"></th>
@@ -151,11 +185,15 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
               <b>{{ i.name }}</b>
               <small v-if="i.note" class="muted">{{ i.note }}</small>
             </td>
-            <td>{{ units.find((u) => u.value === i.unit)?.label ?? i.unit }}</td>
-            <td class="num">{{ kwacha(i.cost_ngwee) }} <small class="muted">per {{ i.unit === 'each' ? 'one' : i.unit }}</small></td>
+            <td>
+              {{ units.find((u) => u.value === i.unit)?.label.replace(/ \(.*\)$/, '') ?? i.unit }}
+              <small v-if="packText(i)" class="muted">{{ packText(i) }}</small>
+            </td>
+            <td class="num">{{ kwacha(i.cost_ngwee) }} <small class="muted">{{ per(i.unit) }}</small></td>
             <td class="num">{{ i.used_in }} recipe{{ i.used_in === 1 ? '' : 's' }}</td>
             <td v-if="mayEdit" class="actions">
               <button class="btn-quiet btn-small" @click="recost(i)">New cost</button>
+              <button v-if="COUNTED.includes(i.unit)" class="btn-quiet btn-small" @click="repack(i)">Pack size</button>
               <button class="btn-quiet btn-small" @click="patch(i, { is_active: !i.is_active })">
                 {{ i.is_active ? 'Retire' : 'Bring back' }}
               </button>
@@ -180,6 +218,6 @@ tr.retired { opacity: 0.6; }
 .actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
 
 @media (min-width: 820px) {
-  .add-grid { grid-template-columns: 1.4fr 1fr 0.9fr 1.4fr auto; }
+  .add-grid { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
 }
 </style>

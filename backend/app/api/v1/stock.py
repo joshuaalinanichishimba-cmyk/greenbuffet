@@ -17,7 +17,7 @@ from app.models.access import User
 from app.models.menu import Ingredient, OptionItem, Product, RecipeLine
 from app.models.sales import Order
 from app.models.stock import (
-    MOVE_KINDS, MOVE_LABELS, Purchase, PurchaseLine, StockLevel, StockMove, Supplier,
+    MOVE_KINDS, MOVE_LABELS, Purchase, PurchaseLine, ShoppingItem, StockLevel, StockMove, Supplier,
     SupplierPayment,
 )
 from app.services.audit import record
@@ -32,6 +32,8 @@ router = APIRouter(prefix="/stock", tags=["stock"])
 can_see = requires("inventory.view", "purchases.manage", "books.view", "reports.view")
 can_adjust = requires("inventory.adjust")
 can_buy = requires("purchases.manage")
+# Whoever keeps the store room or does the buying can change the list.
+can_shop = requires("inventory.adjust", "purchases.manage")
 
 
 # ---------------------------------------------------------------------------
@@ -48,6 +50,8 @@ class LevelOut(BaseModel):
     value_ngwee: int
     is_low: bool
     used_in: int
+    pack_name: str = ""
+    pack_size_milli: int = 0
 
 
 class AdjustIn(BaseModel):
@@ -282,6 +286,7 @@ def levels(
             value_ngwee=round(item.cost_ngwee * quantity / 1000),
             is_low=quantity <= reorder,
             used_in=used.get(item.id, 0),
+            pack_name=item.pack_name, pack_size_milli=item.pack_size_milli,
         ))
     if low_only:
         rows = [r for r in rows if r.is_low]
@@ -694,3 +699,188 @@ def owed(
         )
         for supplier_id, r in sorted(rows.items(), key=lambda kv: -kv[1]["owed"])
     ]
+
+
+
+# ---------------------------------------------------------------------------
+# the shopping list
+# ---------------------------------------------------------------------------
+
+class ShoppingRow(BaseModel):
+    id: str
+    ingredient_id: str | None
+    name: str
+    unit: str
+    unit_text: str
+    quantity_milli: int
+    note: str
+    on_hand_milli: int | None
+    cost_ngwee: int | None
+    estimate_ngwee: int | None
+    pack_name: str
+    pack_size_milli: int
+    added_by: str | None
+    added_at: str
+
+
+class Suggestion(BaseModel):
+    ingredient_id: str
+    name: str
+    unit: str
+    on_hand_milli: int
+    reorder_milli: int
+    suggest_milli: int
+    estimate_ngwee: int
+    pack_name: str
+    pack_size_milli: int
+
+
+class ShoppingOut(BaseModel):
+    items: list[ShoppingRow]
+    suggestions: list[Suggestion]
+    estimate_ngwee: int
+
+
+class ShoppingIn(BaseModel):
+    ingredient_id: str | None = None
+    name: str = Field(default="", max_length=80)
+    quantity_milli: int = Field(gt=0, le=1_000_000_000)
+    unit_text: str = Field(default="", max_length=20)
+    note: str = Field(default="", max_length=200)
+
+
+class ShoppingPatch(BaseModel):
+    quantity_milli: int | None = Field(default=None, gt=0, le=1_000_000_000)
+    note: str | None = Field(default=None, max_length=200)
+
+
+def _suggest_milli(on_hand: int, reorder: int, pack_size: int) -> int:
+    """Back up to twice the reorder point, rounded up to whole packs or units."""
+    need = max(reorder * 2 - max(on_hand, 0), 0)
+    if need <= 0:
+        return 0
+    step = pack_size if pack_size > 1000 else 1000
+    return -(-need // step) * step
+
+
+def _shopping(db: Session) -> ShoppingOut:
+    open_rows = db.scalars(
+        select(ShoppingItem).where(ShoppingItem.state == "open").order_by(ShoppingItem.created_at)
+    ).all()
+    levels_by_id = {l.ingredient_id: l for l in db.scalars(select(StockLevel)).all()}
+    items: list[ShoppingRow] = []
+    total = 0
+    listed: set[str] = set()
+    for row in open_rows:
+        ing = db.get(Ingredient, row.ingredient_id) if row.ingredient_id else None
+        level = levels_by_id.get(row.ingredient_id) if row.ingredient_id else None
+        estimate = round(ing.cost_ngwee * row.quantity_milli / 1000) if ing else None
+        total += estimate or 0
+        if row.ingredient_id:
+            listed.add(row.ingredient_id)
+        items.append(ShoppingRow(
+            id=row.id, ingredient_id=row.ingredient_id, name=ing.name if ing else row.name,
+            unit=ing.unit if ing else "", unit_text=row.unit_text, quantity_milli=row.quantity_milli,
+            note=row.note, on_hand_milli=(level.quantity_milli if level else 0) if ing else None,
+            cost_ngwee=ing.cost_ngwee if ing else None, estimate_ngwee=estimate,
+            pack_name=ing.pack_name if ing else "", pack_size_milli=ing.pack_size_milli if ing else 0,
+            added_by=row.created_by, added_at=row.created_at.isoformat(),
+        ))
+    suggestions: list[Suggestion] = []
+    for ing in db.scalars(select(Ingredient).where(Ingredient.is_active.is_(True)).order_by(Ingredient.name)).all():
+        if ing.id in listed:
+            continue
+        level = levels_by_id.get(ing.id)
+        if not level or level.reorder_milli <= 0 or level.quantity_milli > level.reorder_milli:
+            continue
+        want = _suggest_milli(level.quantity_milli, level.reorder_milli, ing.pack_size_milli)
+        if want <= 0:
+            continue
+        suggestions.append(Suggestion(
+            ingredient_id=ing.id, name=ing.name, unit=ing.unit, on_hand_milli=level.quantity_milli,
+            reorder_milli=level.reorder_milli, suggest_milli=want,
+            estimate_ngwee=round(ing.cost_ngwee * want / 1000),
+            pack_name=ing.pack_name, pack_size_milli=ing.pack_size_milli,
+        ))
+    return ShoppingOut(items=items, suggestions=suggestions, estimate_ngwee=total)
+
+
+@router.get("/shopping", response_model=ShoppingOut)
+def shopping(db: Session = Depends(get_db), _: User = Depends(can_see)):
+    return _shopping(db)
+
+
+@router.post("/shopping", response_model=ShoppingOut, status_code=status.HTTP_201_CREATED)
+def add_to_shopping(body: ShoppingIn, db: Session = Depends(get_db), user: User = Depends(can_shop)):
+    if body.ingredient_id:
+        ing = db.get(Ingredient, body.ingredient_id)
+        if not ing or not ing.is_active:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "That stock item was not found.")
+        existing = db.scalar(select(ShoppingItem).where(
+            ShoppingItem.ingredient_id == ing.id, ShoppingItem.state == "open"))
+        if existing:
+            # Adding the same thing twice adds to the amount, rather than
+            # leaving two lines that could both be bought.
+            existing.quantity_milli += body.quantity_milli
+        else:
+            db.add(ShoppingItem(ingredient_id=ing.id, name=ing.name, quantity_milli=body.quantity_milli,
+                                note=body.note.strip(), created_by=user.name))
+        what = ing.name
+    else:
+        name = body.name.strip()
+        if len(name) < 2:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Say what to buy.")
+        db.add(ShoppingItem(name=name, quantity_milli=body.quantity_milli, unit_text=body.unit_text.strip(),
+                            note=body.note.strip(), created_by=user.name))
+        what = name
+    record(db, user.name, "stock", "Added to the shopping list", what)
+    db.commit()
+    return _shopping(db)
+
+
+@router.post("/shopping/suggested", response_model=ShoppingOut)
+def add_suggested(db: Session = Depends(get_db), user: User = Depends(can_shop)):
+    """Put everything that has run low on the list in one go."""
+    added = 0
+    for s in _shopping(db).suggestions:
+        db.add(ShoppingItem(ingredient_id=s.ingredient_id, name=s.name, quantity_milli=s.suggest_milli,
+                            created_by=user.name))
+        added += 1
+    if added:
+        record(db, user.name, "stock", "Low items added to the shopping list", f"{added} items")
+    db.commit()
+    return _shopping(db)
+
+
+def _open_line(db: Session, item_id: str) -> ShoppingItem:
+    row = db.get(ShoppingItem, item_id)
+    if not row or row.state != "open":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That line is no longer on the list.")
+    return row
+
+
+@router.patch("/shopping/{item_id}", response_model=ShoppingOut)
+def change_shopping(item_id: str, body: ShoppingPatch, db: Session = Depends(get_db),
+                    user: User = Depends(can_shop)):
+    row = _open_line(db, item_id)
+    if body.quantity_milli is not None:
+        row.quantity_milli = body.quantity_milli
+    if body.note is not None:
+        row.note = body.note.strip()
+    db.commit()
+    return _shopping(db)
+
+
+@router.post("/shopping/{item_id}/{what}", response_model=ShoppingOut)
+def finish_shopping(item_id: str, what: str, db: Session = Depends(get_db), user: User = Depends(can_shop)):
+    """Tick a line off as bought, or take it off the list. Neither changes
+    stock: stock goes up when the delivery is checked in or added by hand."""
+    if what not in ("bought", "remove"):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    row = _open_line(db, item_id)
+    row.state = "bought" if what == "bought" else "removed"
+    row.done_at = datetime.now(timezone.utc)
+    row.done_by = user.name
+    record(db, user.name, "stock", "Bought" if what == "bought" else "Taken off the shopping list", row.name)
+    db.commit()
+    return _shopping(db)

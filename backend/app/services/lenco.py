@@ -98,6 +98,19 @@ def clean_phone(phone: str) -> str:
     return digits
 
 
+# Zambian mobile numbers by network: 097 and 077 are Airtel, 096 and 076
+# MTN, 095 and 075 Zamtel.
+PREFIXES = {"97": "airtel", "77": "airtel", "96": "mtn", "76": "mtn", "95": "zamtel", "75": "zamtel"}
+NETWORK_NAMES = {"airtel": "Airtel Money", "mtn": "MTN MoMo", "zamtel": "Zamtel Kwacha"}
+
+
+def network_of(phone: str) -> str | None:
+    """Which network a cleaned number belongs to, or None for a number that
+    is not a Zambian mobile number."""
+    local = phone[3:] if phone.startswith("260") else phone[1:]
+    return PREFIXES.get(local[:2])
+
+
 def initiate(reference: str, amount_ngwee: int, phone: str, operator: str) -> dict:
     # The amount goes as a JSON number, as Lenco's reference asks, built from
     # the exact decimal text of the ngwee.
@@ -171,7 +184,10 @@ def apply(db: Session, collection_id: str, data: dict) -> LencoCollection:
     state = str(data.get("status", ""))
 
     if state in ("pending", "pay-offline"):
-        col.status = state
+        # Still waiting on the customer. One the cashier stopped waiting for
+        # stays stopped, so it does not block the till again.
+        if col.status != "abandoned":
+            col.status = state
         db.commit()
         return col
     if state == "failed":
