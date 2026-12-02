@@ -4,6 +4,7 @@ Run from the backend/ folder:
     uvicorn app.main:app --reload
 """
 import logging
+import re
 import uuid
 from pathlib import Path
 
@@ -18,6 +19,27 @@ from app.core.config import settings
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("greenbuffet")
+
+
+class _HideSecretsInUrls(logging.Filter):
+    """The access log writes every address requested. A password reset link
+    sent before 1.28.2 carried its token in the address (?token=...), and a
+    token in a log file is a key lying on the counter. This blanks any token,
+    code or password value before the line is written. Links sent now keep
+    the token after a # and never reach the server at all."""
+
+    PATTERN = re.compile(r"((?:token|code|password|secret)=)[^&\s\"]+", re.IGNORECASE)
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.args:
+            record.args = tuple(self.PATTERN.sub(r"\1[hidden]", a) if isinstance(a, str) else a
+                                for a in record.args)
+        if isinstance(record.msg, str):
+            record.msg = self.PATTERN.sub(r"\1[hidden]", record.msg)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_HideSecretsInUrls())
 
 app = FastAPI(
     title="The Green Buffet management system",

@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.28.2'
+export const APP_VERSION = '1.30.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -38,7 +38,10 @@ export function setToken(value: string | null) {
 // the change rather than asking, so it knows the moment the network drops or
 // comes back.
 let lastReached = true
+/** When the server last answered anything, for the connection page. */
+export let lastAnswerAt = ''
 function reached(ok: boolean) {
+  if (ok) lastAnswerAt = new Date().toISOString()
   if (ok === lastReached) return
   lastReached = ok
   window.dispatchEvent(new CustomEvent('gb-reachable', { detail: ok }))

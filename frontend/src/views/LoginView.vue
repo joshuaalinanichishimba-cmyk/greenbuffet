@@ -14,6 +14,10 @@ import { useRouter } from 'vue-router'
 import { session } from '../stores/session'
 import { api, ApiError } from '../services/api'
 import logo from '../assets/logo-full.png'
+import Icon from '../components/Icon.vue'
+import { install } from '../services/install'
+import { reachable } from '../services/offline'
+import { loadDevice, passes } from '../services/offlineDevice'
 
 const ROLE_KEY = 'gb-sign-in-role'
 
@@ -68,6 +72,9 @@ function focus(id: string) {
 const demo = ref(false)
 
 onMounted(async () => {
+  // People prepared for offline on this device can use the offline sign-in
+  // when the server cannot be reached.
+  loadDevice().catch(() => undefined)
   api.get<{ environment?: string }>('/health').then((h) => { demo.value = h.environment === 'demo' }).catch(() => undefined)
   try {
     roles.value = await api.signInRoles()
@@ -255,6 +262,13 @@ async function submit() {
       <p class="hint">
         Trouble signing in? Use "Forgot your password?", or ask an owner or manager.
       </p>
+      <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="install offline-way"
+        @click="session.needsOfflineUnlock.value = true">
+        <Icon name="alert" :size="18" /> No connection to the server? Offline sign-in
+      </RouterLink>
+      <RouterLink v-if="!install.installed.value" to="/install" class="install">
+        <Icon name="phone" :size="18" /> Install the app on this phone or computer
+      </RouterLink>
     </form>
   </div>
 </template>
@@ -323,5 +337,9 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 .4rem; width: 
 .error { background: color-mix(in srgb, var(--danger) 12%, var(--paper)); color: var(--danger); padding: 0.6rem 0.8rem; border-radius: 10px; font-size: 0.92rem; margin: 0; }
 .hint { font-size: 0.85rem; color: var(--muted); margin: 0.3rem 0 0; }
 .code { letter-spacing: .3em; font-weight: 800; font-size: 1.3rem; text-align: center; }
+.offline-way { border-color: var(--warn) !important; color: var(--warn) !important; }
+.install { display: flex; align-items: center; justify-content: center; gap: .45rem; margin-top: .4rem; min-height: 44px;
+  border: 1.5px dashed var(--line); border-radius: 999px; color: var(--green-deep); font-weight: 700; font-size: .9rem;
+  text-decoration: none; }
 .forgot { display: block; text-align: center; margin-top: .6rem; font-size: .9rem; color: var(--green-deep); font-weight: 700; }
 </style>

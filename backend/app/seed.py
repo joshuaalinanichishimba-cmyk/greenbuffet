@@ -82,7 +82,8 @@ def mark_stamp_categories(db) -> list[str]:
     return marked
 
 
-def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None = None) -> str:
+def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None = None,
+         create_owner: bool = True) -> str:
     Base.metadata.create_all(engine)
     # A stage that adds a column to a table that already exists needs this;
     # create_all alone would leave the old table as it was.
@@ -182,7 +183,7 @@ def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None =
                 db.add(ChecklistTemplate(name=name, timing=timing, items="\n".join(items), sort=position))
 
         owner = db.scalar(select(User).where(User.email == owner_email))
-        if owner:
+        if owner or not create_owner:
             created_password = ""
         else:
             db.add(User(
