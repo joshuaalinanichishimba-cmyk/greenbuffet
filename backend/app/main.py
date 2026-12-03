@@ -205,12 +205,12 @@ async def controls_and_limits(request, call_next):
 
 @app.middleware("http")
 async def demo_guard(request, call_next):
-    if settings.ENVIRONMENT == "demo":
+    if settings.ENVIRONMENT == "demo" and not settings.SYSTEM_LIVE:
         path, method = request.url.path, request.method
         if any(method == m and path.startswith(p) for m, p in DEMO_BLOCKED):
             from fastapi.responses import JSONResponse
             return JSONResponse(status_code=403, content={
-                "detail": "Switched off in the online demo, so the next visitor finds it as you did. "
+                "detail": "Switched off on this test system, so the next person finds it as you did. "
                           "It works in the restaurant's own system."})
     return await call_next(request)
 

@@ -271,7 +271,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <span class="home-dot" :class="{ warn: data.overview.overall !== 'operational' }" />
         <div class="text">
           <b>{{ data.overview.overall === 'operational' ? 'Everything checked is working' : data.overview.overall === 'critical' ? 'Something needs fixing now' : 'Working, with things to look at' }}</b>
-          <span>Version {{ data.overview.version }} · {{ data.overview.environment }} · up {{ data.overview.uptime_minutes }} min · checked {{ clock(data.overview.server_time) }}</span>
+          <span>Version {{ data.overview.version }} · {{ data.overview.environment === 'demo' ? 'test system' : data.overview.environment }} · up {{ data.overview.uptime_minutes }} min · checked {{ clock(data.overview.server_time) }}</span>
         </div>
       </section>
 

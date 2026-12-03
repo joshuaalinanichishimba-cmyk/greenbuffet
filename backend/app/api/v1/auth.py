@@ -255,6 +255,22 @@ SIGN_IN_SEES = {
 }
 
 
+# Whether an account still has the shared test password, kept per password
+# hash so each one is checked once, not on every visit to the sign-in page.
+# Once someone changes or resets their password it is no longer shown.
+_TEST_PASSWORD_CHECKED: dict[str, bool] = {}
+
+
+def _still_test_password(user: User, test_password: str) -> bool:
+    known = _TEST_PASSWORD_CHECKED.get(user.password_hash)
+    if known is None:
+        known = verify_password(test_password, user.password_hash)
+        if len(_TEST_PASSWORD_CHECKED) > 500:
+            _TEST_PASSWORD_CHECKED.clear()
+        _TEST_PASSWORD_CHECKED[user.password_hash] = known
+    return known
+
+
 @router.get("/roles")
 def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     """The kinds of account someone can sign in as, for the sign-in screen.
@@ -292,7 +308,11 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
             # On the public demo only the invented staff share the test
             # password; a real account (the owner's own) keeps its own and is
             # never shown with one.
-            if test_password and (settings.ENVIRONMENT != "demo" or u.created_by == "demo"):
+            if test_password and settings.ENVIRONMENT != "demo":
+                entry["password"] = test_password
+            elif test_password and u.created_by == "demo" and _still_test_password(u, test_password):
+                # On the hosted test system only the test accounts are shown,
+                # and only while they still have the test password.
                 entry["password"] = test_password
             by_role.setdefault(u.role_id, []).append(entry)
     return [

@@ -1,0 +1,149 @@
+"""Forgotten password, end to end in a real browser: asking for the link,
+the email, the link's page, choosing a new password, and signing in with it.
+
+    source /tmp/gbtest/env.sh
+    PYTHONPATH=backend python3 backend/tests/browser/password_reset.py
+
+Isolated test server only, with EMAIL_MODE=file: the link is read from the
+email file the server wrote, as a person would open it from their inbox.
+"""
+import email as email_lib
+import email.policy
+import os
+import re
+import sys
+import uuid
+from datetime import datetime, timezone
+
+import requests
+from playwright.sync_api import sync_playwright
+from sqlalchemy import select
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+from app.core.database import SessionLocal  # noqa: E402
+from app.models.access import User  # noqa: E402
+from test_email import MAIL  # noqa: E402
+from test_money_flows import OWNER, login, make_user  # noqa: E402
+
+BASE = "http://localhost:18000"
+passed = 0
+
+
+def check(cond, what):
+    global passed
+    if not cond:
+        raise AssertionError(what)
+    passed += 1
+    print(f"  ok  {what}")
+
+
+def mails_to(address):
+    out = []
+    for path in sorted(MAIL.glob("*.eml"), reverse=True):
+        msg = email_lib.message_from_bytes(path.read_bytes(), policy=email_lib.policy.default)
+        if msg["To"] == address:
+            out.append((msg["Subject"], msg.get_body(preferencelist=("plain",)).get_content()))
+    return out
+
+
+def newest(address, pattern):
+    for subject, body in mails_to(address):
+        m = re.search(pattern, subject + "\n" + body)
+        if m:
+            return m.group(1)
+    raise AssertionError(f"no email matching {pattern}")
+
+
+def main():
+    owner = login(**OWNER)
+    person = make_user(owner, "cashier")
+    with SessionLocal() as db:
+        u = db.scalar(select(User).where(User.email == person["email"]))
+        u.two_step_method = "email"
+        u.email_verified_at = datetime.now(timezone.utc)
+        db.commit()
+    new_password = "Kp-new-" + uuid.uuid4().hex[:10]
+
+    with sync_playwright() as p:
+        browser = p.chromium.launch()
+        page = browser.new_page(viewport={"width": 390, "height": 844})
+        errors = []
+        page.on("pageerror", lambda e: errors.append(str(e)))
+
+        # ---- asking for the link ----
+        with page.expect_response(lambda r: "/auth/roles" in r.url, timeout=15000):
+            page.goto(f"{BASE}/login")
+        page.wait_for_timeout(300)
+        page.click("a.forgot")
+        page.wait_for_selector("h1:has-text('Forgot your password')", timeout=10000)
+        page.fill("#em", person["email"])
+        page.click("button:has-text('Send the link')")
+        page.wait_for_selector("h1:has-text('Check your email')", timeout=15000)
+        check(page.locator("text=The link stops working in").count() == 1, "the screen counts down the link's 10 minutes")
+        link = newest(person["email"], r"(https?://\S+/reset-password#token=\S+)")
+        check("#token=" in link, "the email holds a link with the token after #, never sent to a server log")
+
+        # The same answer for an address with no account.
+        page.goto(f"{BASE}/forgot-password")
+        page.fill("#em", f"nobody-{uuid.uuid4().hex[:6]}@test.zm")
+        page.click("button:has-text('Send the link')")
+        page.wait_for_selector("h1:has-text('Check your email')", timeout=15000)
+        check(True, "an unknown address gets the same answer")
+
+        # ---- opening the link ----
+        path = link.split("://", 1)[1].split("/", 1)[1]
+        page.goto(f"{BASE}/{path}")
+        page.wait_for_selector("h1:has-text('Choose a new password')", timeout=15000)
+        check("token" not in page.url, "the token is taken out of the address bar")
+        masked = person["email"][0] + "***@" + person["email"].split("@")[1]
+        check(page.locator(f"text={masked}").count() >= 1 and page.locator(f"text={person['email']}").count() == 0,
+              "the page names the account with its address partly hidden")
+        page.fill("#np", "short")
+        page.fill("#np2", "short")
+        page.click("button:has-text('Save the new password')")
+        check(page.locator("text=at least 10 characters").count() + page.locator("text=Use at least 10").count() >= 1,
+              "a short password is refused before it is sent")
+        page.fill("#np", new_password)
+        page.fill("#np2", new_password + "x")
+        page.click("button:has-text('Save the new password')")
+        check(page.locator("text=not the same").count() == 1, "two different passwords are caught")
+        page.fill("#np2", new_password)
+        page.click("button:has-text('Save the new password')")
+        page.wait_for_selector("h1:has-text('Password changed')", timeout=15000)
+        check(True, "the new password is saved")
+
+        # ---- the link works once ----
+        # Opened again from the email, as a fresh tab would.
+        again = browser.new_page(viewport={"width": 390, "height": 844})
+        again.goto(f"{BASE}/{path}")
+        again.wait_for_selector("h1:has-text('This link cannot be used')", timeout=15000)
+        check(again.locator("text=already been used").count() == 1, "and says plainly that it was already used")
+        again.close()
+        check(True, "the same link a second time says it cannot be used")
+
+        # ---- the old password no longer works; the new one does, with its code ----
+        old = requests.post(f"{BASE}/api/v1/auth/login", json={"email": person["email"], "password": person["password"]})
+        check(old.status_code == 401, "the old password is refused")
+        with page.expect_response(lambda r: "/auth/roles" in r.url, timeout=15000):
+            page.goto(f"{BASE}/login")
+        page.wait_for_timeout(300)
+        if page.locator(".kinds").count():
+            page.click(".kinds >> text=Cashier")
+        page.fill("#email", person["email"])
+        page.fill("#password", new_password)
+        page.click("button.go")
+        page.wait_for_selector("#code", timeout=15000)
+        page.fill("#code", newest(person["email"], r"\b(\d{6})\b"))
+        page.click("button.go")
+        page.wait_for_url(lambda url: "/login" not in url, timeout=15000)
+        check(True, "signing in with the new password and the emailed code works")
+        check(any("your password was reset" in s.lower() for s, _ in mails_to(person["email"])[:4]),
+              "a security email tells the person their password was reset")
+        check(not errors, f"no script errors {errors}")
+        check(page.evaluate("document.scrollingElement.scrollWidth") <= 390, "the pages fit a phone")
+        browser.close()
+    print(f"{passed} checks passed")
+
+
+if __name__ == "__main__":
+    main()

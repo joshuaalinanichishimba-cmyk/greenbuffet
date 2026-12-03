@@ -103,6 +103,10 @@ class Settings(BaseSettings):
     # The header a proxy in front of the server sets to the visitor's real
     # address (cf-connecting-ip on Render). Empty on the counter computer.
     CLIENT_IP_HEADER: str = ""
+    # The test system (ENVIRONMENT=demo) as a working system: everything can
+    # be changed and changes stay; no made-up trade is added, and the test
+    # accounts keep whatever password they were last given.
+    SYSTEM_LIVE: bool = False
     # Where staff photos, receipts and other uploaded files are kept. Empty
     # means backend/uploads next to the code, as on the restaurant computer.
     # On Render it must be the mounted disk, or every deploy wipes the files.

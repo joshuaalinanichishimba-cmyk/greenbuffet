@@ -69,7 +69,8 @@ function focus(id: string) {
   window.setTimeout(() => document.getElementById(id)?.focus(), 0)
 }
 
-// The online demo says so, instead of the "switch test mode off" warning.
+// The hosted test system says how to use the test accounts, instead of the
+// "switch test mode off" warning meant for a counter computer.
 const demo = ref(false)
 
 onMounted(async () => {
@@ -215,8 +216,8 @@ async function submit() {
       <h1>Staff sign in</h1>
 
       <p v-if="demo" class="test">
-        <b>Online demo.</b> Everything here is made up: the staff, the orders and the money. Pick an account below,
-        then press Sign in. Each kind of account sees its own screens.
+        <b>Test accounts.</b> Pick an account below, then press Sign in. Each kind of account sees its own
+        screens.
       </p>
       <p v-else-if="testMode" class="test">
         <b>Test mode.</b> Tap your card and press Enter. Switch this off before real use.
@@ -304,8 +305,7 @@ async function submit() {
           </div>
         </div>
         <p v-if="testMode" class="hint test-note">
-          Test system: tap a card and the email and test password are filled in, then press
-          Sign in. Everything here is made-up test data.
+          Tap a card and the email and test password are filled in, then press Sign in.
         </p>
         <p class="hint">
           Tap your card and your email is filled in; type your password and sign in. Each kind of

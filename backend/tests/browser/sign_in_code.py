@@ -55,11 +55,12 @@ def use_email_codes(address):
 
 
 def fill_password(page, person):
-    page.goto(f"{BASE}/login")
+    # The list of kinds of account arrives a moment after the page and may
+    # fill in a test person: wait for it, so it cannot overwrite what is typed.
+    with page.expect_response(lambda r: "/auth/roles" in r.url, timeout=15000):
+        page.goto(f"{BASE}/login")
     page.wait_for_selector("#email", timeout=15000)
-    # The list of kinds of account arrives a moment later and may fill in a
-    # demo person: wait for it, so it cannot overwrite what is typed below.
-    page.wait_for_load_state("networkidle")
+    page.wait_for_timeout(300)
     # The demo account picker may preselect a kind of account; this person
     # is a cashier, so choose that if the picker is shown.
     if page.locator(".kinds").count():

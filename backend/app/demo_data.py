@@ -155,14 +155,21 @@ def _people(db) -> None:
         if staging and role == "owner":
             continue
         user = db.scalar(select(User).where(User.email == email))
-        if not user:
+        made = user is None
+        if made:
             user = User(email=email, role_id=role, name=name, password_hash=hash_password(PASSWORD),
                         is_active=True, must_change_password=False, created_by="demo")
             db.add(user)
             db.flush()
-        user.name, user.role_id, user.is_active = name, role, True
-        user.password_hash = hash_password(PASSWORD)
-        user.must_change_password = False
+        if not settings.SYSTEM_LIVE:
+            # A shared test system: put every test account back as it was.
+            user.name, user.role_id, user.is_active = name, role, True
+            user.password_hash = hash_password(PASSWORD)
+            user.must_change_password = False
+        elif not made:
+            # A working system: an account that already exists keeps its
+            # password, role and state, whatever was changed since.
+            continue
         # For testing two-step sign-in: every made-up account asks for an
         # emailed code. With EMAIL_TEST_MODE and EMAIL_TEST_RECIPIENT set (never
         # in production), the codes all arrive in the tester's one inbox,
@@ -189,6 +196,8 @@ def _people(db) -> None:
                               # Visitors come and go; a screen locking itself mid-look would only confuse.
                               ("lock.after_minutes", "0", "Lock a screen after minutes without use")):
         row = db.get(Setting, key)
+        if row and settings.SYSTEM_LIVE:
+            continue  # a working system keeps what the owners chose
         if row:
             row.value = value
         else:
@@ -320,6 +329,10 @@ def main() -> int:
     random.seed()
     with SessionLocal() as db:
         _people(db)
+        if settings.SYSTEM_LIVE:
+            # A working system: the test accounts exist, and nothing is made up.
+            print("Test accounts checked. No made-up trade is added (SYSTEM_LIVE is on).")
+            return 0
         # DEMO_CLOCK_OFFSET_HOURS lets a test pretend it is later in the day.
         import os
         now = _now() + timedelta(hours=float(os.environ.get("DEMO_CLOCK_OFFSET_HOURS", "0")))

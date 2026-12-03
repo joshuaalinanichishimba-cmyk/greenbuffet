@@ -1,6 +1,6 @@
 # Sign-in and security guide
 
-Version 1.34.1. The first half explains how signing in is protected in plain words, for owners, managers and staff. The second half is the technical reference for IT and developers.
+Version 1.34.2. The first half explains how signing in is protected in plain words, for owners, managers and staff. The second half is the technical reference for IT and developers.
 
 ---
 
@@ -88,6 +88,7 @@ When the server cannot be reached at all, the till can be opened with an offline
 | `EMAIL_FROM`, `EMAIL_FROM_NAME` | a sender address verified in Brevo |
 | `EMAIL_TEST_MODE` | `true` sends every email to `EMAIL_TEST_RECIPIENT`, with the subject `[SANDBOX TEST for <real address>]` and a header naming the account, role and event |
 | `EMAIL_TEST_RECIPIENT` | the one test inbox, e.g. `alichishimba4@gmail.com` |
+| `SYSTEM_LIVE` | `true` on the hosted test system makes it a working system: nothing is switched off, changes stay, test accounts keep the passwords people give them, and no made-up trade is added |
 | `DEMO_TWO_STEP` | `email` makes every made-up demo account use emailed codes (demo and staging only) |
 
 Safety: with `ENVIRONMENT=production` the server refuses to start if `EMAIL_TEST_MODE` or `EMAIL_TEST_RECIPIENT` is set, and the code that reads the recipient returns nothing in production in any case. The test inbox is a delivery override only: it is not an account and cannot sign in. In a sandbox it does receive every account's codes and reset links (that is its purpose), which is exactly why production refuses it.

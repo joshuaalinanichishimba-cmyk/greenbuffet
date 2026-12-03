@@ -91,7 +91,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <div class="kpi">
           <div class="kpi-top"><span class="kpi-icon" :class="{ amber: health?.database !== 'connected' }"><Icon name="database" :size="18" /></span><span class="kpi-label">Server</span></div>
           <span class="kpi-value small-value">{{ health?.database === 'connected' ? 'Running' : 'Database down' }}</span>
-          <span class="kpi-sub">{{ data.environment === 'production' ? 'Production' : 'Set to ' + data.environment }}</span>
+          <span class="kpi-sub">{{ data.environment === 'production' ? 'Production' : data.environment === 'demo' ? 'Test system' : 'Set to ' + data.environment }}</span>
         </div>
         <div class="kpi">
           <div class="kpi-top"><span class="kpi-icon"><Icon name="users" :size="18" /></span><span class="kpi-label">Active accounts</span></div>
