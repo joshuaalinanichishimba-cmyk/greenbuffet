@@ -178,6 +178,16 @@ def test_nobody_approves_their_own_journal_entry(owner):
     assert api("POST", f"/books/journal/{written['id']}/approve", owner).status_code == 409
 
 
+def test_nobody_renames_themselves_to_get_round_a_two_person_check(owner):
+    # Journal approval, cash moves and payroll runs compare the name on the
+    # record with the person deciding; a self-rename would defeat that.
+    me = api("GET", "/auth/me", owner).json()["user"]
+    r = api("PATCH", f"/admin/users/{me['id']}", owner, json={"name": me["name"] + " B"})
+    assert r.status_code == 409
+    assert api("PATCH", f"/admin/users/{me['id']}", owner, json={"name": me["name"]}).status_code == 200
+    assert api("GET", "/auth/me", owner).json()["user"]["name"] == me["name"]
+
+
 def test_the_books_balance(owner):
     trial = api("GET", "/books/trial-balance", owner).json()
     assert trial["balanced"], f"out by {trial['total_debit_ngwee'] - trial['total_credit_ngwee']} ngwee"

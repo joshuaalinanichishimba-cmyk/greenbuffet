@@ -73,6 +73,24 @@ def _paid_between(db: Session, start: datetime, end: datetime) -> list[Order]:
     ).all())
 
 
+def _paid_totals(db: Session, start: datetime, end: datetime) -> tuple[int, int]:
+    """How many orders were paid between two moments, and for how much,
+    counted by the database instead of loading every order."""
+    count, total = db.execute(select(func.count(Order.id), func.coalesce(func.sum(Order.total_ngwee), 0))
+                              .where(Order.status == "paid", Order.paid_at >= start, Order.paid_at < end)).one()
+    return int(count), int(total)
+
+
+def _paid_by_day(db: Session, start: datetime, end: datetime) -> dict[date, tuple[int, int]]:
+    """Paid orders and sales for each Lusaka day between two moments, oldest
+    day first: {day: (orders, sales)}."""
+    day = func.date(func.timezone("Africa/Lusaka", Order.paid_at))
+    rows = db.execute(select(day, func.count(Order.id), func.sum(Order.total_ngwee))
+                      .where(Order.status == "paid", Order.paid_at >= start, Order.paid_at < end)
+                      .group_by(day).order_by(day)).all()
+    return {d: (int(n), int(v)) for d, n, v in rows}
+
+
 def _change(now: float, before: float) -> int | None:
     """Percentage change, or None when there is nothing to compare against."""
     if not before:
@@ -174,33 +192,31 @@ def overview(db: Session = Depends(get_db), _: User = Depends(can_look)):
     now_utc = datetime.now(timezone.utc)
     y_cut = now_utc - timedelta(days=1)
 
-    paid_today = _paid_between(db, start, end)
-    paid_y_sofar = _paid_between(db, y_start, min(y_cut, y_end))
-    paid_y = _paid_between(db, y_start, y_end)
-
-    sales = sum(o.total_ngwee for o in paid_today)
-    sales_y = sum(o.total_ngwee for o in paid_y_sofar)
-    count = len(paid_today)
-    count_y = len(paid_y_sofar)
+    # Totals, hours and best sellers are counted by PostgreSQL rather than by
+    # loading every paid order of today and yesterday with its lines.
+    count, sales = _paid_totals(db, start, end)
+    count_y, sales_y = _paid_totals(db, y_start, min(y_cut, y_end))
     avg = round(sales / count) if count else 0
     avg_y = round(sales_y / count_y) if count_y else 0
 
     # Sales by hour, 08:00 to 19:00, today against all of yesterday.
     hours = list(range(8, 20))
-    by_hour_today = {h: 0 for h in hours}
-    by_hour_y = {h: 0 for h in hours}
-    for o in paid_today:
-        h = _local(o.paid_at).hour
-        if h in by_hour_today:
-            by_hour_today[h] += o.total_ngwee
-    for o in paid_y:
-        h = _local(o.paid_at).hour
-        if h in by_hour_y:
-            by_hour_y[h] += o.total_ngwee
+
+    def by_hour(a: datetime, b: datetime) -> dict[int, int]:
+        hour = func.extract("hour", func.timezone("Africa/Lusaka", Order.paid_at))
+        out = {h: 0 for h in hours}
+        for h, v in db.execute(select(hour, func.sum(Order.total_ngwee)).where(
+                Order.status == "paid", Order.paid_at >= a, Order.paid_at < b).group_by(hour)):
+            if int(h) in out:
+                out[int(h)] += int(v)
+        return out
+
+    by_hour_today = by_hour(start, end)
+    by_hour_y = by_hour(y_start, y_end)
 
     # The kitchen, order by order.
     live_items = db.scalars(
-        select(KitchenItem).where(KitchenItem.created_at >= start - timedelta(hours=6))
+        select(KitchenItem).where(KitchenItem.created_at >= start - timedelta(hours=6), KitchenItem.created_at < end)
     ).all()
     by_order: dict[str, list[KitchenItem]] = defaultdict(list)
     for item in live_items:
@@ -241,11 +257,11 @@ def overview(db: Session = Depends(get_db), _: User = Depends(can_look)):
     for row in latest:
         row["state_label"] = STATE_LABELS[row["state"]]
 
-    sellers = Counter()
-    for o in paid_today:
-        for line in o.lines:
-            sellers[line.product_name] += line.quantity
-    best = [{"name": n, "sold": q} for n, q in sellers.most_common(5)]
+    sold = func.sum(OrderLine.quantity)
+    best = [{"name": n, "sold": int(q)} for n, q in db.execute(
+        select(OrderLine.product_name, sold).join(Order, Order.id == OrderLine.order_id)
+        .where(Order.status == "paid", Order.paid_at >= start, Order.paid_at < end)
+        .group_by(OrderLine.product_name).order_by(sold.desc(), OrderLine.product_name).limit(5))]
 
     alerts = []
     for level, ingredient in db.execute(
@@ -267,13 +283,12 @@ def overview(db: Session = Depends(get_db), _: User = Depends(can_look)):
 
     # Small trend lines under the KPIs: the last seven days, oldest first.
     spark_sales, spark_count, spark_avg = [], [], []
+    week = _paid_by_day(db, _day_bounds(today - timedelta(days=6))[0], _day_bounds(today)[1])
     for back in range(6, -1, -1):
-        d_start, d_end = _day_bounds(today - timedelta(days=back))
-        day = _paid_between(db, d_start, d_end)
-        total = sum(o.total_ngwee for o in day)
+        n, total = week.get(today - timedelta(days=back), (0, 0))
         spark_sales.append(total)
-        spark_count.append(len(day))
-        spark_avg.append(round(total / len(day)) if day else 0)
+        spark_count.append(n)
+        spark_avg.append(round(total / n) if n else 0)
 
     base = int(_setting(db, "service.prep_minutes", "12") or 12)
     return {
@@ -362,39 +377,49 @@ def payments(
 ):
     """Every payment and refund, to match against the operators' statements."""
     since = _day_bounds(_today() - timedelta(days=days - 1))[0]
-    stmt = select(Payment).where(Payment.status != "failed", Payment.created_at >= since).order_by(Payment.created_at.desc())
-    rows = list(db.scalars(stmt).all())
+    base = (Payment.status != "failed", Payment.created_at >= since)
+    # Totals are counted by the database; only the 400 rows shown are loaded,
+    # each with its order number in the same query (no query per row).
+    collected = refunded = count = 0
+    by_method: Counter = Counter()
+    for m, refund, n, amount in db.execute(
+            select(Payment.method, Payment.is_refund, func.count(Payment.id), func.sum(Payment.amount_ngwee))
+            .where(*base).group_by(Payment.method, Payment.is_refund)):
+        if refund:
+            refunded += int(amount)
+        else:
+            collected += int(amount)
+            count += int(n)
+            by_method[m] += int(amount)
 
-    collected = sum(p.amount_ngwee for p in rows if not p.is_refund)
-    refunded = sum(p.amount_ngwee for p in rows if p.is_refund)
-    count = sum(1 for p in rows if not p.is_refund)
-    by_method = Counter()
-    for p in rows:
-        if not p.is_refund:
-            by_method[p.method] += p.amount_ngwee
-
+    needs_ref = (Payment.method.in_((*MOBILE, "card")), Payment.reference == "", Payment.is_refund.is_(False))
+    shown = list(base)
     if method == "refunds":
-        rows = [p for p in rows if p.is_refund]
+        shown.append(Payment.is_refund.is_(True))
     elif method == "mobile":
-        rows = [p for p in rows if p.method in MOBILE]
+        shown.append(Payment.method.in_(MOBILE))
+    elif method == "attention":
+        shown.extend(needs_ref)
     elif method:
-        rows = [p for p in rows if p.method == method]
+        shown.append(Payment.method == method)
+    # "Needs attention" counts within what is shown, as before.
+    attention_count = db.scalar(select(func.count(Payment.id)).where(*shown, *needs_ref)) or 0
+    rows = db.execute(
+        select(Payment, Order.number).outerjoin(Order, Order.id == Payment.order_id)
+        .where(*shown).order_by(Payment.created_at.desc(), Payment.id.desc()).limit(400)).all()
 
-    # Mobile money and card payments need the operator's reference to be
-    # matched later. One without it is what "needs attention" means here.
-    attention = [p for p in rows if p.method in (*MOBILE, "card") and not p.reference and not p.is_refund]
-    if method == "attention":
-        rows = attention
+    def needs_reference(p: Payment) -> bool:
+        return p.method in (*MOBILE, "card") and not p.reference and not p.is_refund
 
     return {
         "collected_ngwee": collected, "refunded_ngwee": refunded, "net_ngwee": collected - refunded,
-        "count": count, "needs_attention": len(attention),
+        "count": count, "needs_attention": int(attention_count),
         "by_method": {k: by_method[k] for k in ("airtel", "mtn", "zamtel", "card", "cash", "account")},
         "rows": [
             {
                 "id": p.id,
                 "when": _local(p.created_at).strftime("%d %b, %H:%M"),
-                "order": p.order.number if p.order else "",
+                "order": number or "",
                 "method": METHOD_LABELS.get(p.method, p.method),
                 "method_code": p.method,
                 "amount_ngwee": p.amount_ngwee,
@@ -402,10 +427,10 @@ def payments(
                 "by": p.created_by or "",
                 "refund": p.is_refund,
                 "status": "Refund" if p.is_refund else (
-                    "Needs reference" if p in attention else "Received"
+                    "Needs reference" if needs_reference(p) else "Received"
                 ),
             }
-            for p in rows[:400]
+            for p, number in rows
         ],
     }
 
@@ -494,61 +519,63 @@ def analytics(
     _: User = Depends(can_analyse),
 ):
     """The demo's Sales analytics, from the real orders."""
+    # Every figure here is worked out by PostgreSQL (sums and counts grouped
+    # by day, hour, product and choice) rather than by loading each order into
+    # Python: the same answers, but the time no longer grows with the number
+    # of orders in the period. At 3,000 orders a day, 90 days is 270,000
+    # orders, which Python could not walk through in a reasonable time.
     today = _today()
     since = _day_bounds(today - timedelta(days=days - 1))[0]
     until = _day_bounds(today)[1]
-    paid = _paid_between(db, since, until)
-    lost = db.scalar(
-        select(func.count(Order.id)).where(
-            Order.status == "cancelled", Order.created_at >= since, Order.created_at < until,
-        )
-    ) or 0
-
-    sales = sum(o.total_ngwee for o in paid)
-
-    # The period before, of the same length, for the comparison under each
-    # figure: 14 days are compared with the 14 days before them.
     prev_since = _day_bounds(today - timedelta(days=2 * days - 1))[0]
-    prev_paid = _paid_between(db, prev_since, since)
-    prev_sales = sum(o.total_ngwee for o in prev_paid)
-    prev_lost = db.scalar(
-        select(func.count(Order.id)).where(
-            Order.status == "cancelled", Order.created_at >= prev_since, Order.created_at < since,
-        )
-    ) or 0
-    prev_average = round(prev_sales / len(prev_paid)) if prev_paid else 0
-    average = round(sales / len(paid)) if paid else 0
+
+    def totals(start: datetime, end: datetime) -> tuple[int, int, int]:
+        count, total = db.execute(select(func.count(Order.id), func.coalesce(func.sum(Order.total_ngwee), 0))
+                                  .where(Order.status == "paid", Order.paid_at >= start, Order.paid_at < end)).one()
+        lost_ = db.scalar(select(func.count(Order.id)).where(
+            Order.status == "cancelled", Order.created_at >= start, Order.created_at < end)) or 0
+        return int(count), int(total), int(lost_)
+
+    paid_count, sales, lost = totals(since, until)
+    prev_count, prev_sales, prev_lost = totals(prev_since, since)
+    prev_average = round(prev_sales / prev_count) if prev_count else 0
+    average = round(sales / paid_count) if paid_count else 0
     previous = {
-        "sales_ngwee": prev_sales, "paid_orders": len(prev_paid),
+        "sales_ngwee": prev_sales, "paid_orders": prev_count,
         "average_ngwee": prev_average, "lost_orders": prev_lost,
         "sales_change": _change(sales, prev_sales),
-        "orders_change": _change(len(paid), len(prev_paid)),
+        "orders_change": _change(paid_count, prev_count),
         "average_change": _change(average, prev_average),
         "lost_change": _change(lost, prev_lost),
     }
 
-    per_day = Counter()
-    for o in paid:
-        per_day[_local(o.paid_at).date()] += o.total_ngwee
+    in_period = (Order.status == "paid", Order.paid_at >= since, Order.paid_at < until)
+    local_paid = func.timezone("Africa/Lusaka", Order.paid_at)
+    per_day = {d: int(v) for d, v in db.execute(
+        select(func.date(local_paid), func.sum(Order.total_ngwee)).where(*in_period).group_by(func.date(local_paid)))}
     daily = []
     for back in range(days - 1, -1, -1):
         d = today - timedelta(days=back)
-        daily.append({"date": d.isoformat(), "label": d.strftime("%d %b"), "sales_ngwee": per_day[d]})
+        daily.append({"date": d.isoformat(), "label": d.strftime("%d %b"), "sales_ngwee": per_day.get(d, 0)})
 
     mix = {"mobile": 0, "card": 0, "cash": 0, "account": 0}
-    for p in db.scalars(select(Payment).where(Payment.status != "failed", Payment.created_at >= since, Payment.is_refund.is_(False))).all():
-        if p.method in MOBILE:
-            mix["mobile"] += p.amount_ngwee
-        elif p.method in mix:
-            mix[p.method] += p.amount_ngwee
+    for method, amount in db.execute(
+            select(Payment.method, func.sum(Payment.amount_ngwee))
+            .where(Payment.status != "failed", Payment.created_at >= since, Payment.is_refund.is_(False))
+            .group_by(Payment.method)):
+        if method in MOBILE:
+            mix["mobile"] += int(amount)
+        elif method in mix:
+            mix[method] += int(amount)
 
-    # When customers order: weekday by hour, 08:00 to 19:00.
+    # When customers order: weekday by hour, 08:00 to 19:00. PostgreSQL's
+    # day of week counts from Sunday = 0, the order the screen shows.
     hours = list(range(8, 20))
-    heat = [[0 for _ in hours] for _ in range(7)]  # Sunday first, as the demo shows
-    for o in paid:
-        local = _local(o.paid_at)
-        if local.hour in hours:
-            heat[(local.weekday() + 1) % 7][hours.index(local.hour)] += 1
+    heat = [[0 for _ in hours] for _ in range(7)]
+    dow, hour = func.extract("dow", local_paid), func.extract("hour", local_paid)
+    for wd, hr, n in db.execute(select(dow, hour, func.count(Order.id)).where(*in_period).group_by(dow, hour)):
+        if int(hr) in hours:
+            heat[int(wd)][hours.index(int(hr))] = int(n)
     busiest = None
     peak = max((max(r) for r in heat), default=0)
     if peak:
@@ -558,34 +585,27 @@ def analytics(
                            "hour": f"{hours[row.index(peak)]:02d}:00"}
                 break
 
-    sellers: dict[str, dict] = {}
-    for o in paid:
-        for line in o.lines:
-            row = sellers.setdefault(line.product_name, {"name": line.product_name, "sold": 0, "sales_ngwee": 0})
-            row["sold"] += line.quantity
-            row["sales_ngwee"] += line.line_ngwee
-    best = sorted(sellers.values(), key=lambda r: -r["sold"])[:12]
+    sold = func.sum(OrderLine.quantity)
+    best = [{"name": name, "sold": int(q), "sales_ngwee": int(v)} for name, q, v in db.execute(
+        select(OrderLine.product_name, sold, func.sum(OrderLine.line_ngwee))
+        .join(Order, Order.id == OrderLine.order_id).where(*in_period)
+        .group_by(OrderLine.product_name).order_by(sold.desc(), OrderLine.product_name).limit(12))]
 
     # Most picked choices, for prep planning. Every option group counts except
     # sizes, which say nothing about what to chop in the morning.
-    picks = Counter()
-    order_ids = [o.id for o in paid]
-    if order_ids:
-        for option in db.scalars(
-            select(OrderLineOption)
-            .join(OrderLine, OrderLine.id == OrderLineOption.line_id)
-            .where(OrderLine.order_id.in_(order_ids))
-        ).all():
-            if option.group_name.lower() in ("size", "sizes"):
-                continue
-            picks[option.item_name] += 1
-    toppings = [{"name": n, "count": c} for n, c in picks.most_common(10)]
+    picked = func.count(OrderLineOption.id)
+    toppings = [{"name": n, "count": int(c)} for n, c in db.execute(
+        select(OrderLineOption.item_name, picked)
+        .join(OrderLine, OrderLine.id == OrderLineOption.line_id)
+        .join(Order, Order.id == OrderLine.order_id)
+        .where(*in_period, func.lower(OrderLineOption.group_name).not_in(("size", "sizes")))
+        .group_by(OrderLineOption.item_name).order_by(picked.desc(), OrderLineOption.item_name).limit(10))]
 
     return {
         "days": days,
-        "sales_ngwee": sales, "paid_orders": len(paid),
-        "per_day": round(len(paid) / days, 1),
-        "average_ngwee": round(sales / len(paid)) if paid else 0,
+        "sales_ngwee": sales, "paid_orders": paid_count,
+        "per_day": round(paid_count / days, 1),
+        "average_ngwee": average,
         "lost_orders": lost,
         "previous": previous,
         "daily": daily, "mix": mix,

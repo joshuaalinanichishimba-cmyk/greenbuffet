@@ -257,10 +257,12 @@ def _add_lines(db: Session, account: BankAccount, lines: list[dict], import_id: 
 
 
 @router.post("/accounts/{account_id}/import")
-async def import_statement(account_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+def import_statement(account_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
                            user: User = Depends(can_reconcile)):
     account = _account(db, account_id)
-    content = await file.read()
+    # A plain def, not async: FastAPI runs it on a worker thread, so the
+    # database and disk work here never holds up the event loop.
+    content = file.file.read()
     if len(content) > MAX_FILE:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Statements up to 2 MB.")
     if not (file.filename or "").lower().endswith(".csv"):

@@ -32,8 +32,8 @@ from app.core.database import engine, get_db
 from app.core.permissions import current_user, requires
 from app.core.security import verify_password
 from app.models.access import AuditLog, User, UserSession
-from app.models.base import Base
-from app.models.books import JournalEntry, JournalLine
+from app.models.base import Base, new_id
+from app.models.books import Account, JournalEntry, JournalLine
 from app.models.kitchen import KitchenItem
 from app.models.ops import (
     INCIDENT_STATES, PRIORITIES, SEVERITIES, TICKET_STATES, CaseNote, ErrorRecord, FeatureControl, Incident,
@@ -43,7 +43,7 @@ from app.models.sales import Order, Payment, Shift
 from app.services.accounts import describe_device, end_sessions, notify, notify_owners, owners
 from app.services.audit import record
 from app.services.numbering import numbered
-from app.services.ops import APP_VERSION, CONTROLS, all_controls, clean
+from app.services.ops import APP_VERSION, CONTROLS, all_controls, clean, forget_controls
 
 router = APIRouter(tags=["it"])
 can_view = requires("it.view")
@@ -224,15 +224,31 @@ def overview(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict
 
 # ---- integrity checks (read-only) ------------------------------------------------
 
-def _paid_sums(db: Session):
-    return (select(Payment.order_id, func.sum(Payment.amount_ngwee).label("paid"))
-            .where(Payment.status != "failed").group_by(Payment.order_id).subquery())
+# The checks look at recent business, where a problem can still be put right
+# the same week: the last 90 days of orders, payments and journal entries,
+# and the last year of payment references. Checking every row since the first
+# day took over two minutes on four years of trade (1,000,000 orders), longer
+# than any screen may take. The full-history check of the ledger is
+# "ledger_totals" below, and a restored backup is checked in full by
+# tests/test_backup_restore.py.
+RECENT_DAYS = 90
+LEDGER_DAYS = 365
+
+
+def _paid_sums(db: Session, since=None):
+    stmt = select(Payment.order_id, func.sum(Payment.amount_ngwee).label("paid")).where(Payment.status != "failed")
+    if since is not None:
+        stmt = stmt.where(Payment.created_at >= since)
+    return stmt.group_by(Payment.order_id).subquery()
 
 
 CHECKS: dict[str, tuple[str, str, str | None]] = {
     # key: (label, what it means, repair that fixes it)
     "unbalanced_journals": ("Journal entries that do not balance",
                             "Each entry's debits must equal its credits. Needs the accountant: reverse and re-post.", None),
+    "ledger_totals": ("Ledger summary differs from the journal",
+                      "The per-day totals the statements read must equal the journal. Tell IT straight away; "
+                      "the journal itself is the record.", None),
     "sales_without_journal": ("Paid orders missing from the books",
                               "The sale was paid but never posted. Safe to post now.", "post_missing_sale_journals"),
     "paid_but_short": ("Orders marked paid that are not fully paid",
@@ -250,42 +266,66 @@ CHECKS: dict[str, tuple[str, str, str | None]] = {
                               "Housekeeping only.", "close_expired_sessions"),
     "old_open_tills": ("Tills open for more than 24 hours",
                        "Someone forgot to close. A manager should count and close it.", None),
+    "uploads_sharing_one_file": ("Uploaded files saved over one another before 1.35.0",
+                                 "Before 1.35.0 every upload of one kind was saved under the same file name, so each "
+                                 "replaced the one before: these records all show the last picture uploaded. The "
+                                 "originals cannot be recovered from the server. Upload each one again (menu photos, "
+                                 "receipts, problem report pictures).", None),
 }
 
 
 def _integrity(db: Session, key: str, limit: int = 50) -> list[dict]:
     moment = now()
     if key == "unbalanced_journals":
-        rows = db.execute(
-            select(JournalEntry.number, JournalEntry.entry_date, func.sum(JournalLine.debit_ngwee),
-                   func.sum(JournalLine.credit_ngwee))
-            .join(JournalLine, JournalLine.entry_id == JournalEntry.id)
-            .group_by(JournalEntry.id, JournalEntry.number, JournalEntry.entry_date)
-            .having(func.sum(JournalLine.debit_ngwee) != func.sum(JournalLine.credit_ngwee)).limit(limit)).all()
+        # Totals per entry from the lines alone (one table, no join), then the
+        # numbers of only the entries that do not balance: the join over every
+        # entry was the slowest part of the check on a large ledger.
+        bad = select(JournalLine.entry_id, func.sum(JournalLine.debit_ngwee).label("dr"),
+                     func.sum(JournalLine.credit_ngwee).label("cr")).join(
+            JournalEntry, JournalEntry.id == JournalLine.entry_id).where(
+            JournalEntry.entry_date >= (moment - timedelta(days=RECENT_DAYS)).date()).group_by(JournalLine.entry_id).having(
+            func.sum(JournalLine.debit_ngwee) != func.sum(JournalLine.credit_ngwee))
+        # MATERIALIZED keeps PostgreSQL from walking every line in id order
+        # to stop early at the limit (26 s on four years); grouping first and
+        # then taking the few rows found is about a second.
+        bad = bad.cte("unbalanced").prefix_with("MATERIALIZED")
+        rows = db.execute(select(JournalEntry.number, JournalEntry.entry_date, bad.c.dr, bad.c.cr)
+                          .join(bad, bad.c.entry_id == JournalEntry.id).limit(limit)).all()
         return [{"ref": n, "detail": f"{d}: debits K{dr / 100:,.2f}, credits K{cr / 100:,.2f}"} for n, d, dr, cr in rows]
     if key == "sales_without_journal":
-        posted = select(JournalEntry.reference).where(JournalEntry.source == "sale")
+        # NOT EXISTS uses the index on journal_entries.reference for each
+        # order; NOT IN made PostgreSQL build the list of every sale posting.
+        posted = select(JournalEntry.id).where(JournalEntry.source == "sale", JournalEntry.reference == Order.number)
         rows = db.execute(select(Order.id, Order.number, Order.total_ngwee).where(
             Order.status == "paid", Order.total_ngwee > 0, Order.created_at >= moment - timedelta(days=90),
-            Order.number.notin_(posted)).limit(limit)).all()
+            ~posted.exists()).limit(limit)).all()
         return [{"id": i, "ref": n, "detail": f"K{t / 100:,.2f}"} for i, n, t in rows]
+    if key == "ledger_totals":
+        from app.services.ledger import check_against_journal
+        names = {a.id: a.name for a in db.scalars(select(Account)).all()}
+        return [{"ref": names.get(acc, acc), "detail": f"summary Dr K{sd / 100:,.2f} Cr K{sc / 100:,.2f}; "
+                                                       f"journal Dr K{jd / 100:,.2f} Cr K{jc / 100:,.2f}"}
+                for acc, sd, jd, sc, jc in check_against_journal(db)][:limit]
     if key in ("paid_but_short", "fully_paid_still_open"):
-        sums = _paid_sums(db)
+        since = moment - timedelta(days=RECENT_DAYS)
+        sums = _paid_sums(db, since)
         paid = func.coalesce(sums.c.paid, 0)
         cond = and_(Order.status == "paid", paid < Order.total_ngwee) if key == "paid_but_short" else \
             and_(Order.status == "open", paid >= Order.total_ngwee, Order.total_ngwee > 0)
+        cond = and_(cond, Order.created_at >= since)
         rows = db.execute(select(Order.number, Order.total_ngwee, paid).outerjoin(sums, sums.c.order_id == Order.id)
                           .where(cond).limit(limit)).all()
         return [{"ref": n, "detail": f"Total K{t / 100:,.2f}, paid K{p / 100:,.2f}"} for n, t, p in rows]
     if key == "duplicate_references":
         rows = db.execute(select(Payment.reference, func.count(Payment.id)).where(
-            Payment.reference != "", Payment.status != "failed", Payment.is_refund.is_(False))
+            Payment.reference != "", Payment.status != "failed", Payment.is_refund.is_(False),
+            Payment.created_at >= moment - timedelta(days=LEDGER_DAYS))
             .group_by(Payment.reference).having(func.count(Payment.id) > 1).limit(limit)).all()
         return [{"ref": r, "detail": f"Used {c} times"} for r, c in rows]
     if key == "paid_without_kitchen":
-        has = select(KitchenItem.order_id)
+        has = select(KitchenItem.id).where(KitchenItem.order_id == Order.id)
         rows = db.execute(select(Order.id, Order.number).where(
-            Order.status == "paid", Order.created_at >= moment - timedelta(hours=3), Order.id.notin_(has)).limit(limit)).all()
+            Order.status == "paid", Order.created_at >= moment - timedelta(hours=3), ~has.exists()).limit(limit)).all()
         return [{"id": i, "ref": n, "detail": "No kitchen ticket"} for i, n in rows]
     if key == "inactive_with_sessions":
         rows = db.execute(select(UserSession.id, User.name, UserSession.device, UserSession.browser)
@@ -300,6 +340,11 @@ def _integrity(db: Session, key: str, limit: int = 50) -> list[dict]:
         rows = db.execute(select(Shift.id, Shift.opened_by, Shift.opened_at).where(
             Shift.closed_at.is_(None), Shift.opened_at < moment - timedelta(hours=24)).limit(limit)).all()
         return [{"id": i, "ref": who, "detail": f"Open since {at.astimezone(LUSAKA):%d %b %H:%M}"} for i, who, at in rows]
+    if key == "uploads_sharing_one_file":
+        from app.models.files import Document
+        rows = db.execute(select(Document.id, Document.name, Document.path).where(
+            Document.path.like("%/None.%")).limit(limit)).all()
+        return [{"id": i, "ref": name, "detail": path} for i, name, path in rows]
     raise HTTPException(status.HTTP_404_NOT_FOUND, "No such check.")
 
 
@@ -311,7 +356,7 @@ def integrity(db: Session = Depends(get_db), _: User = Depends(can_view)) -> lis
         out.append({"key": key, "label": label, "meaning": meaning, "repair": repair,
                     "count": len(found), "examples": found[:5], "more": len(found) >= 50,
                     "status": "operational" if not found else ("critical" if key in (
-                        "unbalanced_journals", "paid_but_short") else "degraded")})
+                        "unbalanced_journals", "paid_but_short", "ledger_totals") else "degraded")})
     return out
 
 
@@ -560,6 +605,7 @@ def set_control(key: str, body: ControlIn, db: Session = Depends(get_db), user: 
         notify_owners(db, "security_changed", f"{label} switched {state}", f"By {user.name}: {body.reason.strip()}",
                       "/it/controls", level="warn", exclude=user.id)
     db.commit()
+    forget_controls()
     return all_controls(db)
 
 
@@ -716,7 +762,7 @@ def _ticket_for(db: Session, ticket_id: str, user: User) -> Ticket:
 
 
 @router.post("/tickets/{ticket_id}/screenshots", status_code=status.HTTP_201_CREATED)
-async def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
+def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Session = Depends(get_db),
                          user: User = Depends(can_report)) -> dict:
     from io import BytesIO
 
@@ -729,7 +775,9 @@ async def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Sessi
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the person who reported the problem adds pictures to it.")
     if len(_shots(db, t.id)) >= SHOT_LIMIT:
         raise HTTPException(status.HTTP_409_CONFLICT, f"A report can have up to {SHOT_LIMIT} pictures.")
-    content = await file.read(SHOT_BYTES + 1)
+    # A plain def, not async: FastAPI runs it on a worker thread, so the
+    # database and disk work here never holds up the event loop.
+    content = file.file.read(SHOT_BYTES + 1)
     if not content:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That file is empty.")
     if len(content) > SHOT_BYTES:
@@ -744,8 +792,12 @@ async def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Sessi
     image.thumbnail((2400, 2400))
     if image.mode not in ("RGB", "L"):
         image = image.convert("RGB")
-    doc = Document(name=f"{t.number} screenshot", kind="photo", attached_to="ticket", attached_id=t.id,
-                   media_type="image/jpeg", size_bytes=0, created_by=user.name, path="")
+    # The id is given here, not left to the database: the file is named after
+    # it before the row is saved. Left to the default, it was still None at
+    # this point, so every picture was written to ticket/None.jpg and each
+    # new one replaced the last, on every report (fixed in 1.35.0).
+    doc = Document(id=new_id(), name=f"{t.number} screenshot", kind="photo", attached_to="ticket",
+                   attached_id=t.id, media_type="image/jpeg", size_bytes=0, created_by=user.name, path="")
     folder = UPLOADS / "ticket"
     folder.mkdir(parents=True, exist_ok=True)
     out = BytesIO()

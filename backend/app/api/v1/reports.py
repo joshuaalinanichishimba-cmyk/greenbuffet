@@ -46,59 +46,61 @@ def money(ngwee: int) -> str:
 
 @router.get("/dashboard")
 def dashboard(days: int = Query(default=7, ge=1, le=92), db: Session = Depends(get_db), _: User = Depends(can_see)):
+    # Every total is summed and grouped by PostgreSQL; nothing loads the
+    # period's orders, lines or payments one by one, so 92 days of a busy
+    # restaurant costs about as little as 7 days of a quiet one.
     start, end = _range(days)
-    paid = db.scalars(
-        select(Order).where(Order.created_at >= start, Order.created_at <= end, Order.status == "paid")
-    ).all()
-    payments = db.scalars(select(Payment).where(Payment.status != "failed", Payment.created_at >= start, Payment.created_at <= end)).all()
+    in_range = (Order.created_at >= start, Order.created_at <= end, Order.status == "paid")
+    local = func.timezone("Africa/Lusaka", Order.created_at)
+    order_count, sales, vat = (int(x) for x in db.execute(
+        select(func.count(Order.id), func.coalesce(func.sum(Order.total_ngwee), 0),
+               func.coalesce(func.sum(Order.vat_ngwee), 0)).where(*in_range)).one())
 
     # Sales by day, with every day present so the chart has no gaps.
     by_day: dict[str, dict] = {}
     for offset in range(days):
         day = (datetime.now(LUSAKA).date() - timedelta(days=days - 1 - offset)).isoformat()
         by_day[day] = {"date": day, "orders": 0, "sales_ngwee": 0}
-    for order in paid:
-        key = order.created_at.astimezone(LUSAKA).date().isoformat()
+    for d, n, v in db.execute(select(func.date(local), func.count(Order.id), func.sum(Order.total_ngwee))
+                              .where(*in_range).group_by(func.date(local))):
+        key = d.isoformat()
         if key in by_day:
-            by_day[key]["orders"] += 1
-            by_day[key]["sales_ngwee"] += order.total_ngwee
+            by_day[key]["orders"] += int(n)
+            by_day[key]["sales_ngwee"] += int(v)
 
     # Busiest hours, for rostering.
     hours = {h: 0 for h in range(24)}
-    for order in paid:
-        hours[order.created_at.astimezone(LUSAKA).hour] += order.total_ngwee
+    hour = func.extract("hour", local)
+    for h, v in db.execute(select(hour, func.sum(Order.total_ngwee)).where(*in_range).group_by(hour)):
+        hours[int(h)] += int(v)
 
     # What sells.
-    sold: dict[str, dict] = {}
-    for line in db.scalars(
-        select(OrderLine).join(Order, Order.id == OrderLine.order_id)
-        .where(Order.created_at >= start, Order.created_at <= end, Order.status == "paid")
-    ).all():
-        row = sold.setdefault(line.product_name, {"name": line.product_name, "quantity": 0, "sales_ngwee": 0})
-        row["quantity"] += line.quantity
-        row["sales_ngwee"] += line.line_ngwee
+    line_sales = func.sum(OrderLine.line_ngwee)
+    top = [{"name": n, "quantity": int(q), "sales_ngwee": int(v)} for n, q, v in db.execute(
+        select(OrderLine.product_name, func.sum(OrderLine.quantity), line_sales)
+        .join(Order, Order.id == OrderLine.order_id).where(*in_range)
+        .group_by(OrderLine.product_name).order_by(line_sales.desc(), OrderLine.product_name).limit(8))]
 
     methods: dict[str, int] = {}
     refunds = 0
-    for payment in payments:
-        if payment.is_refund:
-            refunds += payment.amount_ngwee
-            continue
-        methods[payment.method] = methods.get(payment.method, 0) + payment.amount_ngwee
+    for method, refund, amount in db.execute(
+            select(Payment.method, Payment.is_refund, func.sum(Payment.amount_ngwee))
+            .where(Payment.status != "failed", Payment.created_at >= start, Payment.created_at <= end)
+            .group_by(Payment.method, Payment.is_refund)):
+        if refund:
+            refunds += int(amount)
+        else:
+            methods[method] = methods.get(method, 0) + int(amount)
 
-    sales = sum(o.total_ngwee for o in paid)
     cost = -(db.scalar(
         select(func.coalesce(func.sum(StockMove.value_ngwee), 0))
         .where(StockMove.kind == "sale", StockMove.created_at >= start, StockMove.created_at <= end)
     ) or 0)
 
     # How long the kitchen took, from paid to ready.
-    ready = db.scalars(
-        select(KitchenItem).where(KitchenItem.ready_at.isnot(None), KitchenItem.created_at >= start)
-    ).all()
-    minutes = [
-        (item.ready_at - item.created_at).total_seconds() / 60 for item in ready
-    ]
+    kitchen_avg = db.scalar(
+        select(func.avg(func.extract("epoch", KitchenItem.ready_at - KitchenItem.created_at) / 60))
+        .where(KitchenItem.ready_at.isnot(None), KitchenItem.created_at >= start))
 
     levels = db.scalars(select(StockLevel)).all()
     ingredients = {i.id: i for i in db.scalars(select(Ingredient)).all()}
@@ -114,21 +116,21 @@ def dashboard(days: int = Query(default=7, ge=1, le=92), db: Session = Depends(g
 
     return {
         "days": days,
-        "orders": len(paid),
+        "orders": order_count,
         "sales_ngwee": sales,
         "refunds_ngwee": refunds,
-        "vat_ngwee": sum(o.vat_ngwee for o in paid),
+        "vat_ngwee": vat,
         "food_cost_ngwee": cost,
         "gross_margin_percent": round((sales - cost) / sales * 100, 1) if sales else 0,
-        "average_order_ngwee": round(sales / len(paid)) if paid else 0,
+        "average_order_ngwee": round(sales / order_count) if order_count else 0,
         "by_day": list(by_day.values()),
         "by_hour": [{"hour": h, "sales_ngwee": v} for h, v in hours.items() if v],
-        "top_items": sorted(sold.values(), key=lambda r: r["sales_ngwee"], reverse=True)[:8],
+        "top_items": top,
         "by_method": [
             {"method": m, "label": METHOD_LABELS.get(m, m), "amount_ngwee": v}
             for m, v in sorted(methods.items(), key=lambda kv: -kv[1])
         ],
-        "kitchen_minutes": round(sum(minutes) / len(minutes), 1) if minutes else None,
+        "kitchen_minutes": round(float(kitchen_avg), 1) if kitchen_avg is not None else None,
         "stock_value_ngwee": stock_value,
         "low_stock": low,
         "staff_on_now": db.scalar(select(func.count(Attendance.id)).where(Attendance.clock_out.is_(None))) or 0,
@@ -295,14 +297,8 @@ def _payroll_report(db: Session, days: int):
 
 
 def _trial_balance(db: Session, days: int):
-    raw = db.execute(
-        select(JournalLine.account_id,
-               func.coalesce(func.sum(JournalLine.debit_ngwee), 0),
-               func.coalesce(func.sum(JournalLine.credit_ngwee), 0))
-        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(JournalEntry.status == "posted")
-        .group_by(JournalLine.account_id)
-    ).all()
+    from app.services.ledger import account_sums
+    raw = account_sums(db)
     accounts = {a.id: a for a in db.scalars(select(Account)).all()}
     rows = []
     total_debit = total_credit = 0

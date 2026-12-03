@@ -5,6 +5,7 @@ Run from the backend/ folder:
 """
 import logging
 import re
+import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -44,6 +45,13 @@ logging.getLogger("uvicorn.access").addFilter(_HideSecretsInUrls())
 
 @asynccontextmanager
 async def _lifespan(_app: FastAPI):
+    from app.core.database import limit_statement_time
+    limit_statement_time(settings.DB_STATEMENT_TIMEOUT_MS)
+    async for _ in _start_checks(_app):
+        yield
+
+
+async def _start_checks(_app: FastAPI):
     """Start-up check for staging and production. The switch that fills test
     passwords on the sign-in screen belongs to development and the demo. The
     sign-in code already ignores it here, but a database copied from a demo
@@ -94,6 +102,14 @@ app.add_middleware(
 @app.exception_handler(OperationalError)
 async def database_down(request: Request, exc: OperationalError) -> JSONResponse:
     """The database is not answering: say so, instead of a vague error."""
+    if "statement timeout" in str(exc):
+        # The database is fine; this one request asked for too much at once.
+        log.warning("Statement time limit reached on %s %s", request.method, request.url.path)
+        return JSONResponse(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            content={"detail": "That took too long and was stopped so the tills stay quick. "
+                               "Try a shorter period, or ask IT if it keeps happening."},
+        )
     log.error("Database not reachable on %s %s: %s", request.method, request.url.path,
               str(exc).splitlines()[0] if str(exc) else exc)
     return JSONResponse(
@@ -103,22 +119,28 @@ async def database_down(request: Request, exc: OperationalError) -> JSONResponse
     )
 
 
+def _record_error(exc: Exception, path: str, method: str, ref: str) -> None:
+    try:
+        from app.core.database import SessionLocal
+        from app.services.ops import record_error
+        with SessionLocal() as db:
+            record_error(db, exc, path, method, ref)
+            db.commit()
+    except Exception:
+        log.exception("Could not write the error to the error log")
+
+
 @app.exception_handler(Exception)
 async def unhandled(request: Request, exc: Exception) -> JSONResponse:
     """Never leak a stack trace to the browser; log it instead."""
     # A short reference ties a screenshot of the message to its full entry in
     # logs\\server.log, so nobody has to guess which of the day's errors it was.
-    ref = uuid.uuid4().hex[:6]
+    ref = getattr(request.state, "request_id", "") or uuid.uuid4().hex[:12]
     log.exception("Unhandled error [ref %s] on %s %s", ref, request.method, request.url.path)
     # Also into the IT workspace's error log, grouped with earlier repeats.
-    try:
-        from app.core.database import SessionLocal
-        from app.services.ops import record_error
-        with SessionLocal() as db:
-            record_error(db, exc, request.url.path, request.method, ref)
-            db.commit()
-    except Exception:
-        log.exception("Could not write the error to the error log")
+    # On a worker thread: when the error is a full connection pool, waiting
+    # for a connection here on the event loop would stall every request.
+    await _off_the_loop(_record_error, exc, request.url.path, request.method, ref)
     return JSONResponse(
         status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
         content={"detail": f"Something went wrong (reference {ref}, {type(exc).__name__}). "
@@ -149,6 +171,33 @@ def _client_ip(request) -> str:
     return client_ip(request)
 
 
+async def _off_the_loop(fn, *args):
+    """Runs a blocking function (a database call) on a worker thread.
+
+    Middleware and exception handlers here are async: they run on the
+    server's single event loop, which every request shares. A database call
+    made directly on it blocks all of them until it returns. In the load test
+    of 3 Dec 2026 a burst of 50 people signing in at once filled the
+    connection pool; this middleware then waited on the loop for a free
+    connection, and the requests holding connections could not finish
+    because finishing needs the loop. The server stopped answering
+    altogether, health check included, and did not recover by itself.
+    On a worker thread the wait blocks only the request that is waiting."""
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(fn, *args)
+
+
+def _note_rate_limited(count: int, seconds: int, ip: str, path: str) -> None:
+    try:
+        from app.core.database import SessionLocal
+        from app.services.ops import security_event
+        with SessionLocal() as db:
+            security_event(db, "rate_limited", "medium", f"Over {count} requests in {seconds}s", ip=ip, path=path)
+            db.commit()
+    except Exception:
+        pass
+
+
 @app.middleware("http")
 async def controls_and_limits(request, call_next):
     """Rate limits and the emergency controls, before any route runs."""
@@ -162,29 +211,24 @@ async def controls_and_limits(request, call_next):
             # whole restaurant behind one mobile router is not one bucket.
             who = _client_ip(request) + "|" + (request.headers.get("authorization", "")
                                                or request.cookies.get("gb_session", ""))[-16:]
-            allowed = (shared_allow(f"{prefix}|{who}", count, seconds) if prefix.startswith("/api/v1/auth/")
+            # The shared count and the security event talk to the database.
+            # They run on a worker thread: a database call made here, on the
+            # server's one event loop, would stall every other request while
+            # it waited, and under a burst that wait never ended (see
+            # _off_the_loop).
+            allowed = (await _off_the_loop(shared_allow, f"{prefix}|{who}", count, seconds)
+                       if prefix.startswith("/api/v1/auth/")
                        else limiter.allow(f"{prefix}|{who}", count, seconds))
             if not allowed:
-                try:
-                    from app.core.database import SessionLocal
-                    from app.services.ops import security_event
-                    with SessionLocal() as db:
-                        security_event(db, "rate_limited", "medium", f"Over {count} requests in {seconds}s",
-                                       ip=_client_ip(request), path=path)
-                        db.commit()
-                except Exception:
-                    pass
+                await _off_the_loop(_note_rate_limited, count, seconds, _client_ip(request), path)
                 return JSONResponse(status_code=429, content={
                     "detail": "Too many requests in a short time. Wait a minute and try again."})
             break
 
     if method not in ("GET", "HEAD", "OPTIONS") and path.startswith("/api/v1/") and not path.startswith(ALWAYS_OPEN):
-        from app.core.database import SessionLocal
-        from app.services.ops import control
+        from app.services.ops import current_controls
         try:
-            with SessionLocal() as db:
-                read_only = control(db, "read_only")
-                taking = control(db, "take_orders")
+            read_only, taking = await _off_the_loop(current_controls)
         except Exception:
             read_only, taking = False, True
         if read_only or (not taking and path == "/api/v1/sales/orders" and method == "POST"):
@@ -215,10 +259,25 @@ async def demo_guard(request, call_next):
     return await call_next(request)
 
 
+_REQUEST_ID = re.compile(r"^[A-Za-z0-9_.-]{8,64}$")
+SLOW_REQUEST_MS = 1000
+
+
 @app.middleware("http")
 async def security_headers(request, call_next):
-    """Headers that cost nothing and close off whole classes of attack."""
+    """Headers that cost nothing and close off whole classes of attack, and a
+    request id on every answer (X-Request-ID) so one request can be followed
+    from a screenshot to the server log. A request slower than a second is
+    written to the log with its id, so slow screens are found from evidence."""
+    rid = request.headers.get("x-request-id", "")
+    request.state.request_id = rid if _REQUEST_ID.match(rid) else uuid.uuid4().hex[:12]
+    started = time.perf_counter()
     response = await call_next(request)
+    took = round((time.perf_counter() - started) * 1000)
+    response.headers["X-Request-ID"] = request.state.request_id
+    if took >= SLOW_REQUEST_MS and request.url.path.startswith("/api/"):
+        log.warning("slow request id=%s method=%s path=%s status=%s ms=%s", request.state.request_id,
+                    request.method, request.url.path, response.status_code, took)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
     # A private staff system: search engines are asked not to list it.

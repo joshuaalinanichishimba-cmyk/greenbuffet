@@ -35,3 +35,9 @@ Run pytest only with the guard variables and disposable loopback resources descr
 
 On the isolated stack: `tests/prepare_test_db.py` builds the synthetic database (it refuses any database not named `greenbuffet_test_*`), then `python -m pytest -q -p no:cacheprovider` from `backend/` with the test settings loaded.
 
+
+## Scale and load tooling (1.35.0)
+
+- `backend/tests/scale/`: `make_dataset.py` (synthetic history by cloning a real sale; refuses non-test databases), `time_endpoints.py` (every GET screen, timed), `snapshot.py` (answers before and after a change must match), `locustfile.py` and `load_users.py` (load test), `monitor.py` (CPU, memory, database connections during a test). Isolated scale stack only.
+- `backend/app/services/ledger.py`: `account_sums` reads the daily ledger totals; `check_against_journal` compares them with the journal.
+- `backend/tests/test_event_loop.py`: every async function in the app, reviewed.

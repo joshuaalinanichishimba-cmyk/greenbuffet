@@ -332,7 +332,12 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     user = db.scalar(select(User).where(User.email == email))
     # A password is checked even for an address with no account, against a
     # stand-in, so the time taken does not tell a guesser which emails exist.
-    ok = verify_password(body.password, user.password_hash if user else _STAND_IN) and bool(user and user.is_active)
+    stored, active = (user.password_hash if user else _STAND_IN), bool(user and user.is_active)
+    # Hand the database connection back to the pool while the slow password
+    # check runs (and waits its turn, see core/security.py). Held through it,
+    # a burst of sign-ins used up every connection and other requests failed.
+    db.commit()
+    ok = verify_password(body.password, stored) and active
     if not ok:
         _failed(db, email, request, "passwords")
         db.commit()

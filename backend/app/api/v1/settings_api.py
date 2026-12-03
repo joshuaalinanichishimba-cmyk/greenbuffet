@@ -22,6 +22,7 @@ from app.core.database import get_db
 from app.core.permissions import requires
 from app.models.access import Setting, User
 from app.models.files import ATTACH_TO, KINDS, Document
+from app.models.base import new_id
 from app.services.audit import record
 
 router = APIRouter(prefix="/settings", tags=["settings"])
@@ -331,7 +332,7 @@ def files(
 
 
 @router.post("/files", response_model=DocumentOut, status_code=status.HTTP_201_CREATED)
-async def upload(
+def upload(
     file: UploadFile = File(...),
     kind: str = Form("other"),
     attached_to: str = Form("other"),
@@ -352,7 +353,9 @@ async def upload(
             "Only JPEG, PNG, WebP images and PDF files can be stored.",
         )
 
-    content = await file.read()
+    # A plain def, not async: FastAPI runs it on a worker thread, so the
+    # database and disk work here never holds up the event loop.
+    content = file.file.read()
     if len(content) > MAX_BYTES:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -364,8 +367,12 @@ async def upload(
     safe_name = "".join(
         c for c in (file.filename or "file") if c.isalnum() or c in " .,-_()[]&+"
     ).strip()[:160] or "file"
+    # The id is given here, not left to the database: the file is named after
+    # it before the row is saved. Left to the default it was still None, so
+    # every upload of a kind was written to the same None file and replaced
+    # the one before (fixed in 1.35.0).
     doc = Document(
-        name=safe_name, kind=kind, attached_to=attached_to,
+        id=new_id(), name=safe_name, kind=kind, attached_to=attached_to,
         attached_id=attached_id or None, media_type=file.content_type,
         size_bytes=len(content), note=note.strip()[:300], created_by=user.name, path="",
     )

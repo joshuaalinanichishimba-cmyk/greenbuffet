@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from datetime import date, datetime
 
-from sqlalchemy import Boolean, Date, DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import BigInteger, Boolean, Date, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.models.base import Base, TimestampMixin, new_id
@@ -101,3 +101,21 @@ class JournalLine(Base):
 
     entry: Mapped[JournalEntry] = relationship(back_populates="lines")
     account: Mapped[Account] = relationship(back_populates="lines", lazy="selectin")
+
+
+class LedgerDayTotal(Base):
+    """Debits and credits of posted journal lines, added up per account per
+    day. Kept exact by PostgreSQL triggers on journal_lines and
+    journal_entries (app/core/schema_update.py, LEDGER_TOTALS), inside the
+    same transaction as the posting, whatever wrote it. Balances and
+    statements read these few thousand rows instead of every journal line,
+    so they take the same time in year five as in month one. The journal
+    itself stays the record; this is a summary of it, checked against it by
+    the IT integrity check "ledger_totals"."""
+
+    __tablename__ = "ledger_day_totals"
+
+    account_id: Mapped[str] = mapped_column(ForeignKey("accounts.id"), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    debit_ngwee: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)
+    credit_ngwee: Mapped[int] = mapped_column(BigInteger, default=0, nullable=False)

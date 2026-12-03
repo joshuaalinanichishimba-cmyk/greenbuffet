@@ -107,6 +107,11 @@ class Settings(BaseSettings):
     # be changed and changes stay; no made-up trade is added, and the test
     # accounts keep whatever password they were last given.
     SYSTEM_LIVE: bool = False
+    # The longest one database statement may run for a request from a
+    # screen, in milliseconds (0 = no limit). A report asked for over years
+    # of data stops here instead of holding a connection the till needs.
+    # Updates and backups run in their own processes and are not limited.
+    DB_STATEMENT_TIMEOUT_MS: int = 30000
     # Where staff photos, receipts and other uploaded files are kept. Empty
     # means backend/uploads next to the code, as on the restaurant computer.
     # On Render it must be the mounted disk, or every deploy wipes the files.

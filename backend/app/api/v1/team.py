@@ -354,11 +354,13 @@ def _uploads():
 
 
 @router.post("/profile/me/photo")
-async def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user),
+def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user),
                        db: Session = Depends(get_db)) -> dict:
     if file.content_type not in PHOTO_TYPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Use a JPEG, PNG or WebP photograph.")
-    data = await file.read(PHOTO_MAX + 1)
+    # A plain def, not async: FastAPI runs it on a worker thread, so the
+    # database and disk work here never holds up the event loop.
+    data = file.file.read(PHOTO_MAX + 1)
     if len(data) > PHOTO_MAX:
         raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "That photograph is over 4 MB.")
     from PIL import Image, ImageOps

@@ -294,6 +294,20 @@ def next_step(current: str, _: User = Depends(can_see)):
     return {"next": NEXT_STATUS.get(current)}
 
 
+def _may_watch(claims: dict) -> bool:
+    """The same checks as any request: a signed-out device or a changed
+    password closes the board, not only an expired token."""
+    from app.models.access import UserSession
+    with SessionLocal() as db:
+        user = db.get(User, claims.get("sub", ""))
+        sid = claims.get("sid")
+        session = db.get(UserSession, sid) if sid else None
+        current = bool(user and claims.get("v", 0) == (user.token_version or 0)
+                       and (not sid or (session and session.user_id == user.id and session.ended_at is None)))
+        return bool(current and user.is_active and (
+            {"kitchen.view", "orders.view", "pos.use"} & set(user.role.permission_codes)))
+
+
 @router.websocket("/ws")
 async def watch(socket: WebSocket, token: str = Query(default="")):
     """Live updates for an open board.
@@ -316,24 +330,12 @@ async def watch(socket: WebSocket, token: str = Query(default="")):
     if not claims or claims.get("purpose"):
         await socket.close(code=4401)
         return
-    db = SessionLocal()
-    try:
-        from app.models.access import UserSession
-        user = db.get(User, claims.get("sub", ""))
-        # The same checks as any request: a signed-out device or a changed
-        # password closes the board, not only an expired token.
-        sid = claims.get("sid")
-        session = db.get(UserSession, sid) if sid else None
-        current = bool(user and claims.get("v", 0) == (user.token_version or 0)
-                       and (not sid or (session and session.user_id == user.id and session.ended_at is None)))
-        allowed = current and user.is_active and (
-            {"kitchen.view", "orders.view", "pos.use"} & set(user.role.permission_codes)
-        )
-        if not allowed:
-            await socket.close(code=4403)
-            return
-    finally:
-        db.close()
+    # The check reads the database: on a worker thread, never on the event
+    # loop that every other request shares.
+    from starlette.concurrency import run_in_threadpool
+    if not await run_in_threadpool(_may_watch, claims):
+        await socket.close(code=4403)
+        return
 
     await socket.accept()
     await board.join(socket)

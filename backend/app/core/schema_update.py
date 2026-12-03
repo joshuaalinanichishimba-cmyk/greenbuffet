@@ -167,6 +167,16 @@ UNIQUE_INDEXES = [
     'CREATE INDEX IF NOT EXISTS stock_moves_kind_created ON stock_moves (kind, created_at)',
     'CREATE INDEX IF NOT EXISTS kitchen_items_created_at ON kitchen_items (created_at)',
     'CREATE INDEX IF NOT EXISTS journal_entries_date ON journal_entries (entry_date)',
+    # Today's orders, the last 90 days for the IT checks, and reports by the
+    # day an order was taken all filter on created_at; without this index
+    # each of them read every order ever taken (1.35.0, measured on
+    # 1,000,000 orders).
+    'CREATE INDEX IF NOT EXISTS orders_created_at ON orders (created_at)',
+    # The newest stock moves, overall and for one ingredient (the inventory
+    # history and the stock home page): without these PostgreSQL sorted
+    # every move ever made to find the latest few.
+    'CREATE INDEX IF NOT EXISTS stock_moves_created_at ON stock_moves (created_at)',
+    'CREATE INDEX IF NOT EXISTS stock_moves_ingredient_created ON stock_moves (ingredient_id, created_at)',
 ]
 
 
@@ -193,6 +203,98 @@ def protect_audit_log(engine: Engine) -> None:
         conn.exec_driver_sql(AUDIT_GUARD)
 
 
+# Keeps ledger_day_totals equal to the posted journal lines, added up per
+# account per day, inside PostgreSQL. Every way a posted line can appear,
+# change or go is covered: a line added to or removed from a posted entry, a
+# line edited, an entry posted, un-posted or re-dated, and an entry deleted
+# (its lines' share is taken off before they go). Runs in the same
+# transaction as the change, so the summary can never be ahead of or behind
+# the journal. CREATE OR REPLACE makes it safe to run at every start.
+LEDGER_TOTALS = """
+CREATE OR REPLACE FUNCTION ledger_add(acc varchar, d date, dr bigint, cr bigint) RETURNS void AS $$
+BEGIN
+    INSERT INTO ledger_day_totals (account_id, day, debit_ngwee, credit_ngwee) VALUES (acc, d, dr, cr)
+    ON CONFLICT (account_id, day) DO UPDATE
+        SET debit_ngwee = ledger_day_totals.debit_ngwee + EXCLUDED.debit_ngwee,
+            credit_ngwee = ledger_day_totals.credit_ngwee + EXCLUDED.credit_ngwee;
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ledger_line_changed() RETURNS trigger AS $$
+DECLARE e_status varchar; e_date date;
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') THEN
+        SELECT status, entry_date INTO e_status, e_date FROM journal_entries WHERE id = OLD.entry_id;
+        IF e_status = 'posted' THEN
+            PERFORM ledger_add(OLD.account_id, e_date, -OLD.debit_ngwee, -OLD.credit_ngwee);
+        END IF;
+    END IF;
+    IF TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT status, entry_date INTO e_status, e_date FROM journal_entries WHERE id = NEW.entry_id;
+        IF e_status = 'posted' THEN
+            PERFORM ledger_add(NEW.account_id, e_date, NEW.debit_ngwee, NEW.credit_ngwee);
+        END IF;
+    END IF;
+    RETURN NULL;
+END $$ LANGUAGE plpgsql;
+
+CREATE OR REPLACE FUNCTION ledger_entry_changed() RETURNS trigger AS $$
+DECLARE r record;
+BEGIN
+    IF TG_OP IN ('UPDATE', 'DELETE') AND OLD.status = 'posted' THEN
+        FOR r IN SELECT account_id, sum(debit_ngwee) dr, sum(credit_ngwee) cr FROM journal_lines
+                 WHERE entry_id = OLD.id GROUP BY account_id LOOP
+            PERFORM ledger_add(r.account_id, OLD.entry_date, -r.dr, -r.cr);
+        END LOOP;
+    END IF;
+    IF TG_OP = 'UPDATE' AND NEW.status = 'posted' THEN
+        FOR r IN SELECT account_id, sum(debit_ngwee) dr, sum(credit_ngwee) cr FROM journal_lines
+                 WHERE entry_id = NEW.id GROUP BY account_id LOOP
+            PERFORM ledger_add(r.account_id, NEW.entry_date, r.dr, r.cr);
+        END LOOP;
+    END IF;
+    IF TG_OP = 'DELETE' THEN
+        -- Lines must be deleted before their entry (the foreign key has no
+        -- cascade), and each line's own trigger has already taken its share
+        -- off, so by now this finds nothing left to take off.
+        RETURN OLD;
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+
+DROP TRIGGER IF EXISTS ledger_line_totals ON journal_lines;
+CREATE TRIGGER ledger_line_totals AFTER INSERT OR UPDATE OR DELETE ON journal_lines
+    FOR EACH ROW EXECUTE FUNCTION ledger_line_changed();
+DROP TRIGGER IF EXISTS ledger_entry_totals ON journal_entries;
+CREATE TRIGGER ledger_entry_totals
+    AFTER UPDATE OF status, entry_date ON journal_entries
+    FOR EACH ROW WHEN (OLD.status IS DISTINCT FROM NEW.status OR OLD.entry_date IS DISTINCT FROM NEW.entry_date)
+    EXECUTE FUNCTION ledger_entry_changed();
+DROP TRIGGER IF EXISTS ledger_entry_deleted ON journal_entries;
+CREATE TRIGGER ledger_entry_deleted BEFORE DELETE ON journal_entries
+    FOR EACH ROW EXECUTE FUNCTION ledger_entry_changed();
+"""
+
+
+def keep_ledger_totals(engine: Engine) -> None:
+    """Installs the ledger totals triggers, and the first time (an empty
+    summary over an existing journal) fills the summary from the journal in
+    one pass. Both steps run in one transaction with the journal locked
+    against writes, so no posting can slip in between the fill and the
+    triggers. Adds only: the journal itself is never touched."""
+    if engine.dialect.name != "postgresql":
+        return
+    with engine.begin() as conn:
+        conn.exec_driver_sql("LOCK TABLE journal_entries, journal_lines IN SHARE ROW EXCLUSIVE MODE")
+        conn.exec_driver_sql(LEDGER_TOTALS)
+        empty = conn.exec_driver_sql("SELECT NOT EXISTS (SELECT 1 FROM ledger_day_totals)").scalar()
+        if empty:
+            conn.exec_driver_sql(
+                "INSERT INTO ledger_day_totals (account_id, day, debit_ngwee, credit_ngwee) "
+                "SELECT l.account_id, e.entry_date, sum(l.debit_ngwee), sum(l.credit_ngwee) "
+                "FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id WHERE e.status = 'posted' "
+                "GROUP BY l.account_id, e.entry_date")
+
+
 def synchronize_schema(engine: Engine) -> list[str]:
     """Everything the application does to bring a database up to date, in
     one call: missing tables, missing columns, the append-only audit log and
@@ -202,6 +304,7 @@ def synchronize_schema(engine: Engine) -> list[str]:
     added = add_missing_columns(engine)
     protect_audit_log(engine)
     ensure_unique_indexes(engine)
+    keep_ledger_totals(engine)
     return added
 
 

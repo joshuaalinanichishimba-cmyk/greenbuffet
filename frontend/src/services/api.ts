@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.34.3'
+export const APP_VERSION = '1.35.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {

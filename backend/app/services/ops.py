@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ops import ErrorRecord, FeatureControl, SecurityEvent
 
-APP_VERSION = "1.34.3"
+APP_VERSION = "1.35.0"
 
 # key: (default, label, what it means for the restaurant)
 CONTROLS = {
@@ -42,6 +42,32 @@ def now() -> datetime:
 def control(db: Session, key: str) -> bool:
     row = db.get(FeatureControl, key)
     return CONTROLS[key][0] if row is None else row.enabled
+
+
+# The two controls every change request checks, kept for a few seconds so a
+# busy till does not ask the database twice per sale. A change made on this
+# worker clears it at once (forget_controls); another worker sees it within
+# CONTROL_SECONDS.
+CONTROL_SECONDS = 3.0
+_controls_seen: tuple[float, bool, bool] | None = None
+
+
+def current_controls() -> tuple[bool, bool]:
+    """(read_only, take_orders), from the database at most every few seconds."""
+    global _controls_seen
+    moment = time.monotonic()
+    if _controls_seen and moment - _controls_seen[0] < CONTROL_SECONDS:
+        return _controls_seen[1], _controls_seen[2]
+    from app.core.database import SessionLocal
+    with SessionLocal() as db:
+        read_only, taking = control(db, "read_only"), control(db, "take_orders")
+    _controls_seen = (moment, read_only, taking)
+    return read_only, taking
+
+
+def forget_controls() -> None:
+    global _controls_seen
+    _controls_seen = None
 
 
 def all_controls(db: Session) -> list[dict]:

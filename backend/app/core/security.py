@@ -3,7 +3,9 @@
 Passwords use argon2, the current recommendation for new systems. Plain
 passwords are never stored or logged.
 """
+import os
 import secrets
+import threading
 from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
@@ -15,14 +17,25 @@ from app.core.config import settings
 
 _hasher = PasswordHasher()
 
+# Each argon2 check takes about 0.15 s of processor time and 64 MB of memory,
+# on purpose: that is what makes guessing passwords slow. Fifty people
+# signing in at the same moment would otherwise run fifty checks at once:
+# 3 GB of memory, which a 512 MB hosted server does not have, and every
+# check slowed to a crawl by the others. A small number of slots runs them a
+# few at a time instead; the rest wait their turn, each for a fraction of a
+# second. PASSWORD_CHECKS_AT_ONCE can raise it on a larger server.
+_slots = threading.BoundedSemaphore(max(1, int(os.environ.get("PASSWORD_CHECKS_AT_ONCE", "2"))))
+
 
 def hash_password(plain: str) -> str:
-    return _hasher.hash(plain)
+    with _slots:
+        return _hasher.hash(plain)
 
 
 def verify_password(plain: str, hashed: str) -> bool:
     try:
-        return _hasher.verify(hashed, plain)
+        with _slots:
+            return _hasher.verify(hashed, plain)
     except (VerifyMismatchError, VerificationError, InvalidHashError):
         return False
 

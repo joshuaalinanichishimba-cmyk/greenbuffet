@@ -33,3 +33,14 @@
 
 Start with PostgreSQL transactions, row locks and savepoints (read `services/recovery.py`, then the `refund` route in `api/v1/sales.py`), then FastAPI dependencies and role checks (`core/permissions.py`), then the dual-approval flow end to end (`services/dual.py` and `tests/test_dual.py`), then schema evolution (`core/schema_update.py` and DATABASE-MIGRATION-REVIEW.md). Read the tests first: each one is a sentence about what the restaurant needs.
 
+
+## Lessons from the scale and load work (1.35.0)
+
+- **Let the database add up.** Loading every sale into Python to total it works with a hundred orders and fails with a million: the owner dashboard took 14 s and the 90-day analytics failed outright. `SUM`, `COUNT` and `GROUP BY` in SQL return a handful of rows instead of millions. Compare `dashboard.analytics` before and after in git.
+- **Summaries kept by the database.** The books read `ledger_day_totals` (one row per account per day) instead of five million journal lines. A trigger updates it in the same transaction as every journal change, so it can never drift; the integrity check `ledger_totals` proves it against the journal. Read `keep_ledger_totals` in `core/schema_update.py` and `tests/test_ledger_totals.py`.
+- **An index must match the filter.** `orders.created_at`, `stock_moves (ingredient_id, created_at)` and `orders.paid_at` turned full-table scans into range reads. `EXPLAIN (ANALYZE, BUFFERS)` on the slow query tells you which one is missing.
+- **`NOT IN (subquery)` is a trap.** With a NULL in the subquery it returns nothing, and PostgreSQL cannot turn it into an anti-join. Use `NOT EXISTS`.
+- **Never block the event loop.** An `async def` route, middleware or exception handler runs on the one loop every request shares. A database call there freezes the whole server while it waits; under a burst it froze for good (SECURITY-AUDIT.md SEC-01). Use plain `def` routes (FastAPI runs them on worker threads) or `run_in_threadpool`. `tests/test_event_loop.py` lists every async function with the reason it is safe.
+- **Give a row its id before you use it.** SQLAlchemy fills `default=` values when the row is flushed, not when the object is made. Naming a file after `doc.id` before the flush named every upload `None.jpg`. Pass `id=new_id()` or call `db.flush()` first.
+- **Ration expensive work.** argon2 uses 64 MB per check on purpose. Fifty at once would need 3 GB. `core/security.py` runs at most two at a time.
+- **Measure, then change.** `tests/scale/` builds a million-order copy (`make_dataset.py`), times every screen (`time_endpoints.py`), proves the answers did not change (`snapshot.py`) and runs a restaurant's day as load (`locustfile.py`).

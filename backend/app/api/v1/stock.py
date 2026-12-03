@@ -180,7 +180,19 @@ class PurchaseOut(BaseModel):
 # ---------------------------------------------------------------------------
 
 def _level_row(db: Session, ingredient_id: str) -> StockLevel:
-    level = db.get(StockLevel, ingredient_id)
+    """The level row, locked until this transaction ends.
+
+    The level is changed in Python and written back, so it must be locked
+    first. Without the lock, two tills selling the same dish at the same
+    moment both read the same figure and one deduction was lost: the level on
+    screen drifted from the movements (found by the load test, fixed in
+    1.35.0). A missing row is made with ON CONFLICT so two first sales cannot
+    both try to create it."""
+    from sqlalchemy.dialects.postgresql import insert
+    if db.bind.dialect.name == "postgresql":
+        db.execute(insert(StockLevel).values(ingredient_id=ingredient_id, quantity_milli=0, reorder_milli=0)
+                   .on_conflict_do_nothing(index_elements=["ingredient_id"]))
+    level = db.get(StockLevel, ingredient_id, with_for_update=True, populate_existing=True)
     if not level:
         level = StockLevel(ingredient_id=ingredient_id, quantity_milli=0, reorder_milli=0)
         db.add(level)
@@ -243,7 +255,9 @@ def take_stock_for_order(db: Session, order: Order) -> int:
                 )
 
     written = 0
-    for ingredient_id, quantity in used.items():
+    # Always in the same order, so two orders locking the same ingredients
+    # wait for each other instead of deadlocking.
+    for ingredient_id, quantity in sorted(used.items()):
         ingredient = db.get(Ingredient, ingredient_id)
         if not ingredient or quantity <= 0:
             continue

@@ -164,7 +164,7 @@ Before real sales:
 | Accounts, plans, domain, deploys | Need the owners' accounts, money and approval |
 | The **Checks** workflow has not run on GitHub | The branch has not been pushed. Its steps mirror the local test stack, where they pass |
 | Lenco webhook | `LENCO_MODE` stays `off`. When sandbox keys exist, Lenco's webhook address will be `https://api.<domain>/api/v1/lenco/webhook` |
-| Several API workers | Rate limits and the analytics cache live in memory, so the service runs one worker. Scaling out needs a shared store first |
+| Several API workers | Safe since 1.34.0 (sign-in limits are in the database). One worker fits the 512 MB plan; two need about 800 MB (CAPACITY-PLANNING.md) |
 | Kitchen socket token in the address | Browsers cannot send headers on a WebSocket, so the kitchen screen passes its sign-in token in the address. The API's own log blanks it. Render's request log may still record it, so limit who can read those logs |
 | Push notifications | Need a push service. In-system and email notices work |
 | Uploaded files | Kept on a 1 GB Render disk (`UPLOADS_DIR=/var/data/uploads`). A disk means each deploy has a short pause, so deploy outside trading hours. Render's database backups do not include the disk; the off-site copy must take both |

@@ -16,6 +16,7 @@ from app.core.permissions import requires
 from app.models.access import User
 from app.models.books import ACCOUNT_TYPES, NORMAL_SIDE, Account, JournalEntry, JournalLine
 from app.services.audit import record
+from app.services.ledger import account_sums
 from app.services.posting import Unbalanced, ensure_chart, post
 
 router = APIRouter(prefix="/books", tags=["books"])
@@ -131,24 +132,10 @@ class ReverseIn(BaseModel):
 
 def _balances(db: Session, upto: date | None = None, since: date | None = None) -> dict[str, int]:
     """Signed balance per account id: positive means the normal side."""
-    stmt = (
-        select(
-            JournalLine.account_id,
-            func.coalesce(func.sum(JournalLine.debit_ngwee), 0),
-            func.coalesce(func.sum(JournalLine.credit_ngwee), 0),
-        )
-        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(JournalEntry.status == "posted")
-        .group_by(JournalLine.account_id)
-    )
-    if upto:
-        stmt = stmt.where(JournalEntry.entry_date <= upto)
-    if since:
-        stmt = stmt.where(JournalEntry.entry_date >= since)
-
+    # From the per-day summary, not every journal line (app/services/ledger.py).
     types = {a.id: a.type for a in db.scalars(select(Account)).all()}
     out: dict[str, int] = {}
-    for account_id, debit, credit in db.execute(stmt).all():
+    for account_id, debit, credit in account_sums(db, upto=upto, since=since):
         side = NORMAL_SIDE.get(types.get(account_id, "asset"), "debit")
         out[account_id] = (debit - credit) if side == "debit" else (credit - debit)
     return out
@@ -453,16 +440,7 @@ def ledger(
 def trial_balance(month: str | None = None, db: Session = Depends(get_db), _: User = Depends(can_see)):
     """Every account with a balance, and the proof that the books balance."""
     _, end = _month_bounds(month)
-    raw = db.execute(
-        select(
-            JournalLine.account_id,
-            func.coalesce(func.sum(JournalLine.debit_ngwee), 0),
-            func.coalesce(func.sum(JournalLine.credit_ngwee), 0),
-        )
-        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(JournalEntry.status == "posted", JournalEntry.entry_date <= end)
-        .group_by(JournalLine.account_id)
-    ).all()
+    raw = account_sums(db, upto=end)
     accounts_by_id = {a.id: a for a in db.scalars(select(Account)).all()}
     rows = []
     total_debit = total_credit = 0
@@ -589,21 +567,7 @@ def cash_flow(month: str | None = None, db: Session = Depends(get_db), _: User =
                 "in_ngwee": 0, "out_ngwee": 0, "closing_ngwee": 0}
 
     opening = _balances(db, upto=start - timedelta(days=1))
-    rows = db.execute(
-        select(
-            JournalLine.account_id,
-            func.coalesce(func.sum(JournalLine.debit_ngwee), 0),
-            func.coalesce(func.sum(JournalLine.credit_ngwee), 0),
-        )
-        .join(JournalEntry, JournalEntry.id == JournalLine.entry_id)
-        .where(
-            JournalEntry.status == "posted",
-            JournalEntry.entry_date >= start,
-            JournalEntry.entry_date <= end,
-            JournalLine.account_id.in_(list(cash_accounts)),
-        )
-        .group_by(JournalLine.account_id)
-    ).all()
+    rows = account_sums(db, since=start, upto=end, accounts=list(cash_accounts))
 
     out_rows = []
     total_in = total_out = total_open = 0

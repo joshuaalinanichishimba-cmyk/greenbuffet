@@ -73,3 +73,77 @@ Traced against the Stage 28B directive, not the 114-section specification (still
 | 26 Previous mistakes | Kept | — | full suite | — |
 | 27 Testing | Done on synthetic data | `test_analytics.py` (18) | — | Not run on real data |
 | 28 Documentation | Done | `BUSINESS-ANALYTICS-GUIDE.md` | — | — |
+
+## Commercial readiness and scalability directive (3 December 2026)
+
+Classification per directive section 5. Evidence names a file, a test or a measurement. "Not applicable" means the section asks for a decision or a physical step that code cannot satisfy; the document that prepares it is named. Details of each measurement: PERFORMANCE-TEST-REPORT.md and DATABASE-PERFORMANCE-REPORT.md.
+
+| § | Requirement | Status | Evidence | Remaining |
+|---|---|---|---|---|
+| 4 | Inspect existing implementation | PASS | git state cf33918 + working tree; this table | — |
+| 6 | Keep the approved stack | PASS | FastAPI, PostgreSQL, Vue, Vercel/Render unchanged; no new runtime services | — |
+| 7 | Architecture review | PASS | SYSTEM-ARCHITECTURE-GUIDE.md, INFRASTRUCTURE-ARCHITECTURE.md | — |
+| 8 | Growth scenarios | PASS (plan) | FUTURE-GROWTH-ROADMAP.md, CAPACITY-PLANNING.md | — |
+| 9 | Vertical and horizontal scalability | PARTIAL | one vs two workers measured; multi-worker safety reviewed (kitchen poll fallback, per-process caches) | multiple instances not tested |
+| 10 | PostgreSQL scalability | PASS at 1M orders | DATABASE-PERFORMANCE-REPORT.md | Render hardware not measured |
+| 11 | Large datasets | PASS | `tests/scale/make_dataset.py`; 1,002,001 orders, 5M stock moves, 5M journal lines | 5M orders not generated (disk and time); 1M is about seven years at 400/day |
+| 12 | Query optimisation with before/after | PASS | 15 screens measured before/after, answers compared by `snapshot.py` | — |
+| 13 | Connection management | PASS | pool limits, 10 s connect and pool timeouts, 30 s statement limit; pool exhaustion no longer freezes the server (SEC-01) | — |
+| 14 | Partitioning, archiving, retention | PASS (plan) | FUTURE-GROWTH-ROADMAP.md steps 9 to 10; nothing deleted automatically | owners' retention decision |
+| 15 | Read replicas, analytics isolation | PARTIAL | analytics read-only transactions with time limit; replica plan with trigger | no replica (not needed) |
+| 16 | Backend performance | PASS | SQL aggregation, profile under load (py-spy), cashier home rewritten | — |
+| 17 | Caching | PASS | analytics 60 s cache, controls 3 s cache, `ledger_day_totals` as a maintained summary; no Redis (not needed) | — |
+| 18 | Background jobs | NOT IMPLEMENTED (by choice) | email in-request; plan in roadmap step 5 | add when a trigger is hit |
+| 19 | Multi-branch readiness | NOT IMPLEMENTED | no branch column; design in roadmap step 6 | large project when owners open a branch |
+| 20 | HA and failure resilience | PARTIAL | offline tills, health check, statement limit, recovery from overload measured | Render HA not configured (cost) |
+| 21 | Real-time scalability | PARTIAL | WebSocket per process, 10 s poll fallback across workers | shared channel (LISTEN/NOTIFY) if needed |
+| 22 | Frontend performance | PASS | built bundle cached immutable; screens checked at 11 sizes (1.29.0) | real devices not measured |
+| 23 | Functional verification | PASS (automated) | FINAL-TEST-REPORT.md | UAT not run |
+| 24 | Authentication and email 2FA | PARTIAL | tests and browser tests pass; Brevo accepts sends on staging | delivery to the inbox not confirmed by the owner |
+| 25 | Rate limiting | PASS | database-backed limits; 405 concurrent attempts test; sign-in burst no longer freezes the server | — |
+| 26 | Security review | PASS with open low items | SECURITY-AUDIT.md (2 new findings fixed) | external pen test |
+| 27 | RBAC by direct API calls | PASS | `test_role_matrix.py` (7) | SEC-04 owners to decide |
+| 28 | Financial accuracy | PASS | ledger balances at 1M orders; ledger totals checked against journal; money tests | real-data reconciliation in UAT |
+| 29 | Concurrency and idempotency | PASS | retried payments, simultaneous refunds, two tills one order; zero duplicate payments under load | — |
+| 30 | Inventory and procurement | PASS (automated) | `test_cards_and_stock.py`, money flows | physical count in UAT |
+| 31 | Payroll and tax | PARTIAL | rules built, rates entered by the accountant, none invented | accountant to verify current statutory rates |
+| 32 | PWA and offline | PASS (automated) | `test_offline.py`, `test_offline_devices.py`, browser business-day test (1.30.0) | real devices in UAT |
+| 33 | Offline kitchen, local network | PARTIAL | tickets print at the till offline; PC fallback exists | on-site network test |
+| 34 | BI scalability | PASS | analytics at 1M orders: 493 ms (30 days), 2,049 ms (90 days) | — |
+| 35 | Lenco | BLOCKED | built and tested against a fake; off | sandbox keys from Lenco |
+| 36 | Email reliability | PARTIAL | Brevo HTTPS transport, email log, IT status | inbox delivery not confirmed; no retry queue |
+| 37 | Object storage, large files | PARTIAL | Render disk; size limits; **bug fixed: every upload overwrote one file** | object storage in roadmap |
+| 38 | Migrations, history preserved | PASS | Alembic `7c1d9e3f5a42`, add-only, `test_migrations.py`, no destructive SQL test | — |
+| 39 | Automated backups | PARTIAL | PC scripts; Render daily backups (paid plans); dump and restore timed at 1M orders | off-site job not scheduled |
+| 40 | Disaster recovery | PARTIAL | DISASTER-RECOVERY-PLAN.md; restore measured | Render restore not rehearsed |
+| 41 | Vercel | PARTIAL | `vercel.json`; Hobby terms forbid commercial use (verified) | Pro or Option B decision |
+| 42 | Render backend | PARTIAL | `render.yaml`; staging runs | paid plan not created |
+| 43 | Render PostgreSQL | PARTIAL | prices and PITR verified | not created |
+| 44 | Domain and DNS | NOT APPLICABLE until bought | DEPLOYMENT-GUIDE.md step 3 | owners |
+| 45 | Infrastructure as code | PASS | `render.yaml`, `vercel.json`, `checks.yml`, `deploy/` | DNS and alerts manual |
+| 46 | Secrets | PASS | SECRET-MANAGEMENT-GUIDE.md; fail-closed settings; no secret in the bundle | — |
+| 47 | Monitoring | PARTIAL | health, request ids, slow-request log, IT workspace | external monitor not set |
+| 48 | SLOs | PASS (proposed) | MONITORING-AND-ALERTING-GUIDE.md with measured values | owners to agree |
+| 49 | Alerting | NOT IMPLEMENTED | alert list prepared | needs accounts |
+| 50 | IT dashboard | PASS | IT workspace; new checks `ledger_totals`, `uploads_sharing_one_file`; `/it/connection` | — |
+| 51–52 | Load testing at levels | PARTIAL | 10, 25, 50, 100, 200 simulated users measured; 500 and 1000 not run | the 2-CPU sandbox saturates at 50; higher levels would measure the sandbox, not the system |
+| 53 | Long-duration stability | PARTIAL | see PERFORMANCE-TEST-REPORT.md | hours-long soak not run |
+| 54 | Failure injection | PARTIAL | overload and recovery; database stop and restart; statement limit | provider-level failures not testable here |
+| 55 | CI/CD | PARTIAL | `checks.yml`; Render deploys only on green | workflow not yet run on GitHub for 1.35.0 |
+| 56 | Minimal-downtime deploy | PARTIAL | health-gated deploys; disk causes a short pause | object storage removes it |
+| 57 | UX and accessibility | PARTIAL | earlier stages' checks | no full accessibility audit in this stage |
+| 58 | Browser and hardware | PARTIAL | Chromium at all sizes | real printers, tablets, Safari |
+| 59 | Production data initialisation | PASS (procedure) | PRODUCTION-DATA-INITIALIZATION.md | done at go-live |
+| 60 | UAT | NOT IMPLEMENTED (needs staff) | USER-ACCEPTANCE-TESTING.md | restaurant staff |
+| 61 | Training | PASS (plan) | EMPLOYEE-TRAINING-GUIDE.md | sessions |
+| 62 | Physical infrastructure | PASS (requirements) | INFRASTRUCTURE-REQUIREMENTS.md | purchases by owners |
+| 63 | Cost and capacity | PASS | INFRASTRUCTURE-COST-PLAN.md (prices fetched 3 Dec), CAPACITY-PLANNING.md | — |
+| 64 | Scaling roadmap with triggers | PASS | FUTURE-GROWTH-ROADMAP.md | — |
+| 65 | Privacy and governance | PARTIAL | personal data listed; access by role; no automatic deletion | legal advice on the Data Protection Act 2021 |
+| 66 | Incident response | PASS | INCIDENT-RESPONSE-PLAN.md | contacts to fill in |
+| 67 | Maintenance | PASS | MAINTENANCE-GUIDE.md | — |
+| 68 | Previous mistakes avoided | PASS | no destructive SQL, no force-push, no push or deploy, tests only on `greenbuffet_test_*` loopback databases | — |
+| 69 | Automated tests | PASS | FINAL-TEST-REPORT.md | — |
+| 70 | Documents | PASS | 29 documents listed in PRODUCTION-READINESS-REPORT.md | — |
+| 71 | Issue records | PASS | PRODUCTION-READINESS-REPORT.md issues register | — |
+| 75 | GO/NO-GO | PASS | PRODUCTION-READINESS-REPORT.md | — |

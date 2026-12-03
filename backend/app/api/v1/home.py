@@ -27,7 +27,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.api.v1.dashboard import (
-    MOBILE, STATE_LABELS, _day_bounds, _initials, _items_text, _local, _paid_between, _today,
+    MOBILE, STATE_LABELS, _day_bounds, _initials, _items_text, _local, _paid_between, _paid_by_day, _paid_totals, _today,
     kitchen_state,
 )
 from app.core.config import settings
@@ -84,19 +84,31 @@ def cashier_home(db: Session = Depends(get_db), user: User = Depends(requires("p
                 "variance_ngwee": closed.variance_ngwee or 0,
             }
 
-    mine = list(db.scalars(
-        select(Order).where(
-            Order.created_by == user.name, Order.created_at >= start, Order.created_at < end,
-        ).order_by(Order.created_at.desc())
+    # Counted by the database: a busy cashier's day can run to hundreds of
+    # orders, and only the totals, the five unpaid and the last six are shown.
+    # "Mine" means sold on a till this person opened, matched by account id.
+    # Matching by the name on the order, as before 1.35.0, mixed up two
+    # cashiers who share a name.
+    my_tills = select(Shift.id).where(Shift.opened_by_id == user.id)
+    mine_today = (Order.shift_id.in_(my_tills), Order.created_at >= start, Order.created_at < end)
+    my_orders, my_sales = db.execute(
+        select(func.count(Order.id), func.coalesce(func.sum(Order.total_ngwee), 0))
+        .where(*mine_today, Order.status == "paid")
+    ).one()
+    open_orders = list(db.scalars(
+        select(Order).where(*mine_today, Order.status == "open").order_by(Order.created_at.desc()).limit(5)
     ).all())
-    paid = [o for o in mine if o.status == "paid"]
-    open_orders = [o for o in mine if o.status == "open"]
+    recent = list(db.scalars(select(Order).where(*mine_today).order_by(Order.created_at.desc()).limit(6)).all())
 
     # Orders ready at the pass, for anyone at the counter: the kitchen has
     # finished them and someone has to call the name and hand them over.
+    # Only orders with a ticket not yet served can be waiting or preparing
+    # (an order with no tickets, or all served, has been collected), so only
+    # those are read, not the whole day's trade.
+    unfinished = select(KitchenItem.order_id).where(
+        KitchenItem.created_at >= start, KitchenItem.created_at < end, KitchenItem.status != "served")
     todays = list(db.scalars(
-        select(Order).where(Order.created_at >= start, Order.created_at < end, Order.status == "paid")
-        .order_by(Order.created_at)
+        select(Order).where(Order.id.in_(unfinished), Order.status == "paid").order_by(Order.created_at)
     ).all())
     items = db.scalars(select(KitchenItem).where(KitchenItem.order_id.in_([o.id for o in todays]))).all() if todays else []
     by_order: dict[str, list[KitchenItem]] = defaultdict(list)
@@ -132,11 +144,11 @@ def cashier_home(db: Session = Depends(get_db), user: User = Depends(requires("p
     return {
         "shift": _shift_out(db, shift, user).model_dump() if shift else None,
         "last_closed": last_closed,
-        "my_orders": len(paid),
-        "my_sales_ngwee": sum(o.total_ngwee for o in paid),
+        "my_orders": my_orders,
+        "my_sales_ngwee": int(my_sales),
         "unpaid": [
             {"id": o.id, "number": o.number, "customer": o.customer_name or "Walk-in", "total_ngwee": o.total_ngwee}
-            for o in open_orders[:5]
+            for o in open_orders
         ],
         "waiting": waiting[:8],
         "preparing": preparing,
@@ -146,7 +158,7 @@ def cashier_home(db: Session = Depends(get_db), user: User = Depends(requires("p
                 "items": _items_text(o), "at": _local(o.created_at).strftime("%H:%M"),
                 "total_ngwee": o.total_ngwee, "status": o.status,
             }
-            for o in mine[:6]
+            for o in recent
         ],
         "attendance": clocked,
     }
@@ -250,10 +262,8 @@ def money_home(
     prev_start = _month_start(m_start - timedelta(days=1))
     days_in = (today - m_start).days + 1
     prev_cut = min(prev_start + timedelta(days=days_in), m_start)
-    mtd = _paid_between(db, _day_bounds(m_start)[0], end)
-    prev = _paid_between(db, _day_bounds(prev_start)[0], _day_bounds(prev_cut)[0])
-    mtd_sales = sum(o.total_ngwee for o in mtd)
-    prev_sales = sum(o.total_ngwee for o in prev)
+    mtd_orders, mtd_sales = _paid_totals(db, _day_bounds(m_start)[0], end)
+    _, prev_sales = _paid_totals(db, _day_bounds(prev_start)[0], _day_bounds(prev_cut)[0])
 
     # Till counts this week: every closed till, with what it was out by.
     week_ago = datetime.now(timezone.utc) - timedelta(days=7)
@@ -276,7 +286,7 @@ def money_home(
         "mobile_ngwee": sum(v for m, v in by_method.items() if m in MOBILE),
         "mtd_sales_ngwee": mtd_sales,
         "mtd_change": _change(mtd_sales, prev_sales),
-        "mtd_orders": len(mtd),
+        "mtd_orders": mtd_orders,
         "month_label": today.strftime("%B"),
         "tills": tills,
         "tills_short_ngwee": sum(t["variance_ngwee"] for t in tills if t["variance_ngwee"] < 0),
@@ -397,23 +407,20 @@ def month_home(
     prev_cut = min(prev_start + timedelta(days=days_in), m_start)
     end = _day_bounds(today)[1]
 
-    mtd = _paid_between(db, _day_bounds(m_start)[0], end)
-    prev = _paid_between(db, _day_bounds(prev_start)[0], _day_bounds(prev_cut)[0])
-    by_day: dict[date, int] = defaultdict(int)
-    for o in mtd:
-        by_day[_local(o.paid_at).date()] += o.total_ngwee
+    # Counted by the database: a busy month is tens of thousands of orders.
+    by_day = {d: v for d, (_, v) in _paid_by_day(db, _day_bounds(m_start)[0], end).items()}
+    order_count, sales = _paid_totals(db, _day_bounds(m_start)[0], end)
+    prev_count, prev_sales = _paid_totals(db, _day_bounds(prev_start)[0], _day_bounds(prev_cut)[0])
     days = [m_start + timedelta(days=i) for i in range(days_in)]
     best = max(by_day.items(), key=lambda kv: kv[1]) if by_day else None
 
-    sales = sum(o.total_ngwee for o in mtd)
-    prev_sales = sum(o.total_ngwee for o in prev)
     out = {
         "month_label": today.strftime("%B %Y"),
         "days": days_in,
         "sales_ngwee": sales,
         "sales_change": _change(sales, prev_sales),
-        "orders": len(mtd),
-        "orders_change": _change(len(mtd), len(prev)),
+        "orders": order_count,
+        "orders_change": _change(order_count, prev_count),
         "daily_average_ngwee": round(sales / days_in) if days_in else 0,
         "by_day": [by_day.get(d, 0) for d in days],
         "best_day": {"day": best[0].strftime("%a %d %b"), "sales_ngwee": best[1]} if best else None,
@@ -530,7 +537,12 @@ def attention(db: Session = Depends(get_db), user: User = Depends(requires(
         since = datetime.now(timezone.utc) - timedelta(days=31)
         closed = db.scalars(select(Shift).where(Shift.closed_at.is_not(None), Shift.closed_at >= since,
                                                 Shift.reviewed_by.is_(None))).all()
-        review = [s_ for s_ in closed if _shift_out(db, s_, user).needs_review]
+        # The same test as the till screen (sales._shift_out, needs_review),
+        # read from the stored variance instead of re-adding each till's
+        # payments: one query, however many tills closed this month.
+        from app.services.approvals import setting_int
+        limit = setting_int(db, "till.variance_limit_ngwee", 2000)
+        review = [s_ for s_ in closed if abs(s_.variance_ngwee or 0) > limit]
         if review:
             items.append({"key": "tills", "count": len(review),
                           "amount_ngwee": sum(abs(s_.variance_ngwee or 0) for s_ in review),

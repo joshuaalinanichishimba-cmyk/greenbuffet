@@ -29,9 +29,10 @@ services:
     # Adds new tables and columns and never removes anything (app/migrate.py).
     # It does not create an owner and never prints a password.
     preDeployCommand: python -m app.migrate
-    # One worker on purpose: the rate limits and the short analytics cache
-    # live in the process's memory, so two workers would halve the limits.
-    # Render's proxy sits in front; --proxy-headers lets the rate limits and
+    # One worker on the 512 MB plan: two need about 800 MB at peak (load
+    # test, 3 Dec 2026). Since 1.34.0 the sign-in limits are counted in the
+    # database, so more workers are safe on a larger plan (see
+    # documentation/CAPACITY-PLANNING.md). Render's proxy sits in front; --proxy-headers lets the rate limits and
     # the security log see each device's real address rather than the
     # proxy's.
     startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1 --proxy-headers --forwarded-allow-ips "*" --timeout-graceful-shutdown 20
@@ -44,6 +45,12 @@ services:
     envVars:
       - key: PYTHON_VERSION
         value: "3.13.1"
+      # Fewer memory pools for the many request threads. In a 15-minute load
+      # test the server's memory kept climbing from 270 to 390 MB without it
+      # and levelled off at about 295 MB with it, at the same speed. It
+      # matters on a 512 MB plan.
+      - key: MALLOC_ARENA_MAX
+        value: "2"
       - key: ENVIRONMENT
         value: production
       - key: APP_TIMEZONE

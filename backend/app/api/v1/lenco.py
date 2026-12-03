@@ -242,6 +242,14 @@ async def webhook(request: Request, db: Session = Depends(get_db),
     if not lenco.enabled():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
     raw = await request.body()
+    # The rest reads and writes the database and may ask Lenco's status API
+    # over the network: on a worker thread, so it never holds up the event
+    # loop every other request shares.
+    from starlette.concurrency import run_in_threadpool
+    return await run_in_threadpool(_webhook, db, raw, signature)
+
+
+def _webhook(db: Session, raw: bytes, signature: str | None) -> dict:
     if len(raw) > 64_000 or not lenco.signature_ok(raw, signature):
         record(db, "Lenco", "security", "Lenco notice refused", "Bad or missing signature")
         db.commit()

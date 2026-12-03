@@ -187,6 +187,13 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db), u
     if target.id == user.id:
         if body.is_active is False:
             raise HTTPException(status.HTTP_409_CONFLICT, "You cannot disable your own account.")
+        # Several two-person checks (journal approval, cash moves, payroll
+        # runs) compare the name on a record with the person deciding. Renaming
+        # yourself would let you approve what you entered under the old name,
+        # so someone else changes your name.
+        if body.name and body.name.strip() != target.name:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Someone else who manages staff changes your name, not you.")
         if body.role_id and body.role_id != target.role_id:
             new_role = db.get(Role, body.role_id)
             if not new_role or "staff.manage" not in new_role.permission_codes:

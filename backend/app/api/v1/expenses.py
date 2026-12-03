@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.permissions import requires
 from app.models.access import User
-from app.models.books import Account, JournalEntry, JournalLine
+from app.models.books import Account, JournalEntry, JournalLine, LedgerDayTotal
 from app.models.operations import AccountingPeriod, Expense
 from app.models.sales import Shift
 from app.services.accounts import LUSAKA, notify, notify_owners, people_who_can
@@ -314,11 +314,11 @@ def _bounds(month: str) -> tuple[date, date]:
 
 
 def _totals(db: Session, first: date, last: date) -> tuple[int, int]:
+    # From the per-day ledger summary (app/services/ledger.py).
     rows = db.execute(
-        select(Account.type, func.coalesce(func.sum(JournalLine.credit_ngwee - JournalLine.debit_ngwee), 0))
-        .join(JournalLine.account).join(JournalLine.entry)
-        .where(JournalEntry.status == "posted", JournalEntry.entry_date >= first, JournalEntry.entry_date <= last,
-               Account.type.in_(("income", "expense")))
+        select(Account.type, func.coalesce(func.sum(LedgerDayTotal.credit_ngwee - LedgerDayTotal.debit_ngwee), 0))
+        .join(Account, Account.id == LedgerDayTotal.account_id)
+        .where(LedgerDayTotal.day >= first, LedgerDayTotal.day <= last, Account.type.in_(("income", "expense")))
         .group_by(Account.type)
     ).all()
     by = dict(rows)
@@ -351,10 +351,30 @@ def _blockers(db: Session, first: date, last: date) -> list[str]:
     return found
 
 
-def _period(db: Session, month: str) -> PeriodOut:
+def _totals_by_month(db: Session, first: date, last: date) -> dict[str, tuple[int, int]]:
+    """Income and costs for every month between two days, in one pass over
+    the ledger instead of one pass per month."""
+    month = func.to_char(LedgerDayTotal.day, "YYYY-MM")
+    rows = db.execute(
+        select(month, Account.type, func.coalesce(func.sum(LedgerDayTotal.credit_ngwee - LedgerDayTotal.debit_ngwee), 0))
+        .join(Account, Account.id == LedgerDayTotal.account_id)
+        .where(LedgerDayTotal.day >= first, LedgerDayTotal.day <= last, Account.type.in_(("income", "expense")))
+        .group_by(month, Account.type)
+    ).all()
+    out: dict[str, list[int]] = {}
+    for m, kind, total in rows:
+        pair = out.setdefault(m, [0, 0])
+        if kind == "income":
+            pair[0] = int(total)
+        else:
+            pair[1] = int(-total)
+    return {m: (i, c) for m, (i, c) in out.items()}
+
+
+def _period(db: Session, month: str, totals: tuple[int, int] | None = None) -> PeriodOut:
     first, last = _bounds(month)
     row = db.scalar(select(AccountingPeriod).where(AccountingPeriod.month == month))
-    income, costs = _totals(db, first, last)
+    income, costs = totals if totals is not None else _totals(db, first, last)
     closed = bool(row and row.is_closed)
     blockers = [] if closed else _blockers(db, first, last)
     return PeriodOut(
@@ -376,7 +396,8 @@ def list_periods(db: Session = Depends(get_db), user: User = Depends(can_see_per
         mon -= 1
         if mon == 0:
             year, mon = year - 1, 12
-    return [_period(db, m) for m in months]
+    totals = _totals_by_month(db, _bounds(months[-1])[0], _bounds(months[0])[1])
+    return [_period(db, m, totals.get(m, (0, 0))) for m in months]
 
 
 @router.post("/books/periods/{month}/close", response_model=PeriodOut)
