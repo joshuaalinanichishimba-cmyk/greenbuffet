@@ -356,6 +356,11 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
             f"Choose {user.role.label} and sign in again.",
         )
 
+    # The hosted test system with the second step paused (TWO_STEP_PAUSED,
+    # refused in production): the password alone signs in.
+    if settings.two_step_paused:
+        return _signed_in(db, user, request)
+
     # A device the person trusted after a full sign-in skips the code, never
     # the password. Owners and IT never get this.
     if has_two_step(user) and _trusted(db, user, body.device_trust, request):

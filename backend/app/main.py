@@ -59,6 +59,9 @@ async def _start_checks(_app: FastAPI):
     deployment, so the server refuses to start until someone turns it off.
     If the database is not answering yet, the server starts and the normal
     sign-in rules still apply; the check runs again at the next start."""
+    if settings.two_step_paused:
+        log.warning("TWO_STEP_PAUSED is on: the password alone signs in, for every account. "
+                    "Remove it once emailed codes are delivered.")
     if settings.secure_deployment:
         from app.core import database
         from app.models.access import Setting

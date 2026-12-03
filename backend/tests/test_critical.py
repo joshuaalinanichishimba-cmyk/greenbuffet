@@ -101,6 +101,14 @@ def test_test_sign_in_never_applies_in_staging_or_production():
     assert _settings(ENVIRONMENT="development", JWT_SECRET="change-me-in-env").test_sign_in_allowed is True
 
 
+def test_pausing_two_step_is_refused_in_production_and_allowed_on_the_test_system():
+    with pytest.raises((UnsafeSettings, ValueError)):
+        _settings(TWO_STEP_PAUSED=True)
+    assert _settings(ENVIRONMENT="staging", TWO_STEP_PAUSED=True).two_step_paused is True
+    assert _settings(ENVIRONMENT="demo", TWO_STEP_PAUSED=True).two_step_paused is True
+    assert _settings(ENVIRONMENT="staging").two_step_paused is False
+
+
 def test_a_proper_production_configuration_is_accepted():
     s = _settings()
     assert s.ENVIRONMENT == "production"

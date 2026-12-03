@@ -90,6 +90,7 @@ When the server cannot be reached at all, the till can be opened with an offline
 | `EMAIL_TEST_RECIPIENT` | the one test inbox, e.g. `alichishimba4@gmail.com` |
 | `SYSTEM_LIVE` | `true` on the hosted test system makes it a working system: nothing is switched off, changes stay, test accounts keep the passwords people give them, and no made-up trade is added |
 | `DEMO_TWO_STEP` | `email` makes every made-up demo account use emailed codes (demo and staging only) |
+| `TWO_STEP_PAUSED` | `true` switches the second step off for everyone on the hosted test system until codes can be delivered (a paid sending domain). Set-ups are kept. Refused in production |
 
 Safety: with `ENVIRONMENT=production` the server refuses to start if `EMAIL_TEST_MODE` or `EMAIL_TEST_RECIPIENT` is set, and the code that reads the recipient returns nothing in production in any case. The test inbox is a delivery override only: it is not an account and cannot sign in. In a sandbox it does receive every account's codes and reset links (that is its purpose), which is exactly why production refuses it.
 

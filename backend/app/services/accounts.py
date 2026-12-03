@@ -373,6 +373,8 @@ def two_step_required(db: Session, user: User) -> bool:
     if user.role_id not in two_step_roles(db):
         return False
     from app.core.config import settings
+    if settings.two_step_paused:
+        return False
     test_mode = db.get(Setting, "signin.fill_passwords")
     if test_mode and test_mode.value == "true" and settings.test_sign_in_allowed:
         return False

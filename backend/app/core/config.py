@@ -107,6 +107,12 @@ class Settings(BaseSettings):
     # be changed and changes stay; no made-up trade is added, and the test
     # accounts keep whatever password they were last given.
     SYSTEM_LIVE: bool = False
+    # Hosted test system only: switch the second sign-in step off for
+    # everyone while emailed codes cannot be delivered (a free sending domain
+    # lands in Spam or is refused). The password alone signs in. Each
+    # person's two-step set-up is kept and comes back when this is removed.
+    # The server refuses to start with it in production.
+    TWO_STEP_PAUSED: bool = False
     # The longest one database statement may run for a request from a
     # screen, in milliseconds (0 = no limit). A report asked for over years
     # of data stops here instead of holding a connection the till needs.
@@ -161,6 +167,9 @@ class Settings(BaseSettings):
             problems.append("EMAIL_MODE=file is for development and tests only")
         if self.EMAIL_MODE.strip().lower() not in ("off", "smtp", "brevo", "file", ""):
             problems.append("EMAIL_MODE must be off, smtp or brevo")
+        if env == "production" and self.TWO_STEP_PAUSED:
+            problems.append("TWO_STEP_PAUSED is for the hosted test system only; production always asks owners "
+                            "and IT for a second step")
         if env == "production" and (self.EMAIL_TEST_MODE or self.EMAIL_TEST_RECIPIENT.strip()):
             problems.append("EMAIL_TEST_MODE and EMAIL_TEST_RECIPIENT are for sandbox testing; in production every "
                             "email goes to the person's own address")
@@ -233,6 +242,11 @@ class Settings(BaseSettings):
     @property
     def lenco_enabled(self) -> bool:
         return self.LENCO_MODE in ("sandbox", "live")
+
+    @property
+    def two_step_paused(self) -> bool:
+        """Whether the second sign-in step is switched off. Never in production."""
+        return self.TWO_STEP_PAUSED and self.ENVIRONMENT != "production"
 
     @property
     def test_sign_in_allowed(self) -> bool:
