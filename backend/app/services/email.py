@@ -30,7 +30,7 @@ from app.core.config import settings
 from app.models.access import EmailChallenge, EmailMessage, User
 
 CODE_MINUTES = 5          # sign-in and address codes
-RESET_MINUTES = 10        # password reset links: long enough to open the email, short enough to be useless if it leaks
+RESET_MINUTES = 5         # password reset links: long enough to open the email, short enough to be useless if it leaks
 MAX_TRIES = 5             # wrong codes before a challenge is spent
 RESEND_SECONDS = 60       # between two codes for the same purpose
 MAX_PER_15_MIN = 4        # codes per person per purpose in 15 minutes: the first and three resends

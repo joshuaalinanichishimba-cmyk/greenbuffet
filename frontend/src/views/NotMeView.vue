@@ -48,7 +48,7 @@ async function shutOut() {
         <h1>Everyone is signed out</h1>
         <p>{{ done.ended }} device{{ done.ended === 1 ? ' was' : 's were' }} signed out of your account, including the
           one that was not you. The owners have been told.</p>
-        <p v-if="done.reset_sent">A link to choose a new password is on its way to <b>{{ done.to }}</b>. It works for 10 minutes.</p>
+        <p v-if="done.reset_sent">A link to choose a new password is on its way to <b>{{ done.to }}</b>. It works for 5 minutes.</p>
         <p v-else>Choose a new password with <RouterLink to="/forgot-password">Forgot your password</RouterLink>, or ask an owner.</p>
         <p class="hint">Use a password you do not use anywhere else.</p>
       </template>

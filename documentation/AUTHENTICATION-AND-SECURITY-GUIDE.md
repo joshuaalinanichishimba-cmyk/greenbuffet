@@ -51,7 +51,7 @@ An owner can change this to "only incidents" or "a new device on any account" in
 
 - Five wrong passwords or codes on one account in 15 minutes lock that account for 15 minutes. A password reset unlocks it straight away.
 - 25 failed sign-ins from one network address in 15 minutes (across all accounts) pause sign-in from that address for 15 minutes. The restaurant's own server computer is not held back.
-- Password reset links: three per account per hour.
+- Password reset links: each works once, for 5 minutes; three per account per hour.
 - The screen always says "Email or password is incorrect", whether or not the email exists, so it cannot be used to find out who works here.
 
 ### Offline

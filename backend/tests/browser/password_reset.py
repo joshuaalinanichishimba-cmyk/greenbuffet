@@ -79,7 +79,7 @@ def main():
         page.fill("#em", person["email"])
         page.click("button:has-text('Send the link')")
         page.wait_for_selector("h1:has-text('Check your email')", timeout=15000)
-        check(page.locator("text=The link stops working in").count() == 1, "the screen counts down the link's 10 minutes")
+        check(page.locator("text=The link stops working in").count() == 1, "the screen counts down the link's 5 minutes")
         link = newest(person["email"], r"(https?://\S+/reset-password#token=\S+)")
         check("#token=" in link, "the email holds a link with the token after #, never sent to a server log")
 

@@ -7,7 +7,7 @@
   so the token is never written in a server log. The page takes the token,
   removes it from the address bar and the browser history, checks the link
   is still good before asking for a password, and then sets the new one. The
-  link works once, for 10 minutes, and signs out every device that was
+  link works once, for 5 minutes, and signs out every device that was
   signed in. Both the "check your email" screen and the new password form
   show the minutes and seconds left, counted from what the server says, so a
   phone with the wrong time still shows the right figure.
@@ -100,7 +100,7 @@ async function ask() {
     const r = await api.post<{ message: string; expires_in_seconds?: number }>('/auth/password/forgot',
       { email: email.value })
     done.value = r.message
-    startCountdown(r.expires_in_seconds ?? 600)
+    startCountdown(r.expires_in_seconds ?? 300)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Something went wrong. Try again.'
   } finally {
@@ -154,7 +154,7 @@ async function reset() {
       <form v-else-if="!token" @submit.prevent="ask">
         <h1>Forgot your password</h1>
         <p class="hint">Type the email you sign in with. If it is confirmed on your account, a link to set a new
-          password arrives in a minute or two. It works once, for 10 minutes.</p>
+          password arrives in a minute or two. It works once, for 5 minutes.</p>
         <label for="em">Email</label>
         <input id="em" v-model="email" type="email" autocomplete="username" required />
         <p v-if="error" class="error" role="alert">{{ error }}</p>

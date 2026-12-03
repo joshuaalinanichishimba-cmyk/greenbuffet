@@ -249,7 +249,7 @@ Once `email-setup.ps1` has been run (see `STAGE-25-REPORT.md`), each person
 confirms their address under Profile → Security. After that:
 
 - **Forgot your password?** on the sign-in screen sends a link that works for
-  10 minutes, once. The screen counts down the time left, and turns red in the
+  5 minutes, once. The screen counts down the time left, and turns red in the
   last minute. Only confirmed addresses get one.
 - **A reset link or code never arrived?** On the server computer run
   `.\scripts\email-why.ps1 their@address`. It says whether email is switched
