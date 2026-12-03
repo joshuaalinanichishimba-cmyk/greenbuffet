@@ -304,14 +304,29 @@ async def watch(socket: WebSocket, token: str = Query(default="")):
     """
     global _server_loop
     _server_loop = asyncio.get_running_loop()
+    # The app on the same address sends no token: its HttpOnly session cookie
+    # comes with the socket, and only from this site (SameSite=Strict).
+    if not token:
+        from app.core.permissions import COOKIE_NAME
+        origin = socket.headers.get("origin", "")
+        host = socket.headers.get("x-forwarded-host") or socket.headers.get("host", "")
+        if origin and origin.split("://", 1)[-1].rstrip("/").lower() == host.lower():
+            token = socket.cookies.get(COOKIE_NAME, "")
     claims = decode_token(token) if token else None
-    if not claims:
+    if not claims or claims.get("purpose"):
         await socket.close(code=4401)
         return
     db = SessionLocal()
     try:
+        from app.models.access import UserSession
         user = db.get(User, claims.get("sub", ""))
-        allowed = user and user.is_active and (
+        # The same checks as any request: a signed-out device or a changed
+        # password closes the board, not only an expired token.
+        sid = claims.get("sid")
+        session = db.get(UserSession, sid) if sid else None
+        current = bool(user and claims.get("v", 0) == (user.token_version or 0)
+                       and (not sid or (session and session.user_id == user.id and session.ended_at is None)))
+        allowed = current and user.is_active and (
             {"kitchen.view", "orders.view", "pos.use"} & set(user.role.permission_codes)
         )
         if not allowed:

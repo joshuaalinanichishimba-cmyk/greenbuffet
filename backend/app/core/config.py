@@ -89,6 +89,20 @@ class Settings(BaseSettings):
     EMAIL_FROM: str = ""
     EMAIL_FROM_NAME: str = "The Green Buffet"
     EMAIL_FILE_DIR: str = ""
+    # "brevo": send through Brevo's web API (https, port 443). For hosts that
+    # block the email ports, such as Render's free plan. The key stays on the
+    # server; the sender address must be verified in the Brevo account.
+    BREVO_API_KEY: str = ""
+    # Sandbox testing only: with EMAIL_TEST_MODE on, every email goes to
+    # EMAIL_TEST_RECIPIENT instead of the account's own address, marked as a
+    # sandbox test with the account, role and event it was for. Separate
+    # accounts and passwords stay separate. Refused in production, and only
+    # active when both are set.
+    EMAIL_TEST_MODE: bool = False
+    EMAIL_TEST_RECIPIENT: str = ""
+    # The header a proxy in front of the server sets to the visitor's real
+    # address (cf-connecting-ip on Render). Empty on the counter computer.
+    CLIENT_IP_HEADER: str = ""
     # Where staff photos, receipts and other uploaded files are kept. Empty
     # means backend/uploads next to the code, as on the restaurant computer.
     # On Render it must be the mounted disk, or every deploy wipes the files.
@@ -136,6 +150,11 @@ class Settings(BaseSettings):
             problems.append("DATABASE_URL points at a test database, which staging and production must never use")
         if self.EMAIL_MODE.strip().lower() == "file":
             problems.append("EMAIL_MODE=file is for development and tests only")
+        if self.EMAIL_MODE.strip().lower() not in ("off", "smtp", "brevo", "file", ""):
+            problems.append("EMAIL_MODE must be off, smtp or brevo")
+        if env == "production" and (self.EMAIL_TEST_MODE or self.EMAIL_TEST_RECIPIENT.strip()):
+            problems.append("EMAIL_TEST_MODE and EMAIL_TEST_RECIPIENT are for sandbox testing; in production every "
+                            "email goes to the person's own address")
         # The browser may only call this API from the restaurant's own front
         # end. A wildcard would let any website use a signed-in person's
         # session; a plain http address on the internet would send sign-in
@@ -187,6 +206,14 @@ class Settings(BaseSettings):
         if problems:
             raise UnsafeSettings("Unsafe Lenco settings: " + "; ".join(problems) + ".")
         self.LENCO_BASE_URL = base
+
+    @property
+    def email_test_recipient(self) -> str:
+        """The one inbox that receives every email in sandbox testing, or ''.
+        Never in production, whatever is set."""
+        if self.ENVIRONMENT == "production" or not self.EMAIL_TEST_MODE:
+            return ""
+        return self.EMAIL_TEST_RECIPIENT.strip()
 
     @property
     def secure_deployment(self) -> bool:

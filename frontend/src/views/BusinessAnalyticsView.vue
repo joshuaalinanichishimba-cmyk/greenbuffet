@@ -25,7 +25,7 @@ import DrillPanel from '../components/analytics/DrillPanel.vue'
 import KpiCard, { type Kpi } from '../components/analytics/KpiCard.vue'
 import VizChart, { type Chart } from '../components/analytics/VizChart.vue'
 import { day, fmt, lusakaToday } from '../components/analytics/format'
-import { ApiError, api, getToken } from '../services/api'
+import { ApiError, api, getToken, authHeaders } from '../services/api'
 import { toNgwee } from '../services/money'
 
 interface Meta {
@@ -209,7 +209,7 @@ async function download(path: string, fmtName: string) {
   try {
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
     const q = new URLSearchParams({ ...query.value, fmt: fmtName })
-    const response = await fetch(`${base}${path}?${q}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+    const response = await fetch(`${base}${path}?${q}`, { headers: authHeaders() })
     if (!response.ok) {
       let detail = 'The file could not be made.'
       try { detail = (await response.json()).detail ?? detail } catch { /* not JSON */ }

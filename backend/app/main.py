@@ -145,22 +145,26 @@ ALWAYS_OPEN = ("/api/v1/auth/", "/api/v1/presence/", "/api/v1/notifications", "/
 
 
 def _client_ip(request) -> str:
-    return request.client.host if request.client else ""
+    from app.core.net import client_ip
+    return client_ip(request)
 
 
 @app.middleware("http")
 async def controls_and_limits(request, call_next):
     """Rate limits and the emergency controls, before any route runs."""
     from fastapi.responses import JSONResponse
-    from app.services.ops import LIMITS, limiter
+    from app.services.ops import LIMITS, limiter, shared_allow
 
     path, method = request.url.path, request.method
     for prefix, only, count, seconds in LIMITS:
         if path.startswith(prefix) and (only is None or only == method):
             # Per address, plus the signed-in token when there is one, so a
             # whole restaurant behind one mobile router is not one bucket.
-            who = _client_ip(request) + "|" + request.headers.get("authorization", "")[-16:]
-            if not limiter.allow(f"{prefix}|{who}", count, seconds):
+            who = _client_ip(request) + "|" + (request.headers.get("authorization", "")
+                                               or request.cookies.get("gb_session", ""))[-16:]
+            allowed = (shared_allow(f"{prefix}|{who}", count, seconds) if prefix.startswith("/api/v1/auth/")
+                       else limiter.allow(f"{prefix}|{who}", count, seconds))
+            if not allowed:
                 try:
                     from app.core.database import SessionLocal
                     from app.services.ops import security_event
@@ -217,6 +221,8 @@ async def security_headers(request, call_next):
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["X-Frame-Options"] = "DENY"
+    # A private staff system: search engines are asked not to list it.
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     # Only this site's own scripts run. Styles may be inline (the screens set

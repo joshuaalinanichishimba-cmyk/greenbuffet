@@ -2,7 +2,7 @@
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import SubNav from '../components/SubNav.vue'
-import { ApiError, PendingApproval, api, getToken, type BackupFile, type StoredFile } from '../services/api'
+import { ApiError, PendingApproval, api, getToken, type BackupFile, type StoredFile, authHeaders } from '../services/api'
 import { fileUrl, forgetFile } from '../services/files'
 import { session } from '../stores/session'
 import { toNgwee } from '../services/money'
@@ -158,7 +158,7 @@ async function removeFile(doc: StoredFile) {
 
 function openFile(doc: StoredFile) {
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
-  fetch(`${base}/settings/files/${doc.id}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+  fetch(`${base}/settings/files/${doc.id}`, { headers: authHeaders() })
     .then((r) => r.blob())
     .then((blob) => window.open(URL.createObjectURL(blob), '_blank'))
     .catch(() => (error.value = 'Could not open that file.'))

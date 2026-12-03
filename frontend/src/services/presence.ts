@@ -12,7 +12,7 @@
  * minutes set in Settings with nobody touching the screen, it locks. The
  * kitchen display never locks itself: it is a board people read, not touch.
  */
-import { api, getToken } from './api'
+import { api, getToken, authHeaders } from './api'
 import { session } from '../stores/session'
 
 const BEAT_MS = 30_000
@@ -73,7 +73,7 @@ function onHide() {
   fetch(`${base}/presence/heartbeat`, {
     method: 'POST',
     keepalive: true,
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${getToken()}` },
+    headers: { 'Content-Type': 'application/json', ...authHeaders() },
     body: JSON.stringify({ closing: true }),
   }).catch(() => undefined)
 }

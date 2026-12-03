@@ -258,7 +258,14 @@ def test_reopen_repair_fixes_old_owing_orders(owner, it, cashier, drink):
 def test_sign_in_is_rate_limited():
     import os
     limit = int(os.environ.get("LOGIN_RATE_PER_MINUTE", "30"))
-    codes = [api("POST", "/auth/login", json={"email": f"nobody-{i}@test.zm", "password": "x"}).status_code
-             for i in range(limit + 5)]
+    # The limit is counted before the request is even read, so requests
+    # without a password (refused straight away, 422) count too. They are
+    # used here because a real sign-in check takes a full password hash, even
+    # for an unknown email, and a few hundred of those would spread past the
+    # one-minute window on a busy test machine.
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(16) as pool:
+        codes = list(pool.map(lambda i: api("POST", "/auth/login", json={"email": f"nobody-{i}@test.zm"}).status_code,
+                              range(limit + 5)))
     assert 429 in codes
     time.sleep(61)

@@ -21,7 +21,7 @@ import { START_PAGES, chime, noticeSound, startPage, textSize, theme } from '../
 import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
 import { kwacha } from '../services/money'
 import { ago, clock } from '../services/presence'
-import { session } from '../stores/session'
+import { forgetTrust, session } from '../stores/session'
 
 const route = useRoute()
 const router = useRouter()
@@ -169,6 +169,41 @@ async function resetPassword() {
   }
 }
 
+// ---- trusted devices and the owners' sign-in policy ----
+const policyForm = ref({ roles: [] as string[], trust_days: 7, owner_alerts: 'privileged', password: '' })
+const policyMsg = ref('')
+const ROLE_NAMES: Record<string, string> = {
+  owner: 'Owners', it: 'IT', manager: 'Managers', accountant: 'Accountants', analyst: 'Business analysts',
+  cashier: 'Cashiers', kitchen: 'Kitchen',
+}
+async function untrust(id?: string) {
+  busy.value = true
+  try {
+    data.value.trusted = await api.post(id ? `/auth/trusted/${id}/revoke` : '/auth/trusted/revoke-all', {})
+    if (!id && session.user.value) forgetTrust(session.user.value.email)
+  } catch (e) {
+    fail(e, 'Could not remove the trusted device.')
+  } finally {
+    busy.value = false
+  }
+}
+async function savePolicy() {
+  busy.value = true
+  policyMsg.value = ''
+  try {
+    data.value.policy = await api.put('/auth/policy', {
+      two_step_roles: policyForm.value.roles, trust_days: Number(policyForm.value.trust_days),
+      owner_alerts: policyForm.value.owner_alerts, password: policyForm.value.password,
+    })
+    policyForm.value.password = ''
+    policyMsg.value = 'Saved. The other owners have been told.'
+  } catch (e) {
+    fail(e, 'Could not save the sign-in policy.')
+  } finally {
+    busy.value = false
+  }
+}
+
 // ---- tab data, loaded when a tab opens ----
 const data = ref<Record<string, any>>({})
 const days = ref(30)
@@ -189,6 +224,15 @@ async function loadTab() {
     }
     if (t === 'logins') data.value.logins = await api.get(`/team/${id}/logins`)
     if (t === 'sessions' || t === 'security') data.value.sessions = await api.get(`/team/${id}/sessions`)
+    if (t === 'security' && isMe.value) {
+      data.value.trusted = await api.get('/auth/trusted')
+      const myRole = session.user.value?.role_id
+      if (myRole === 'owner' || myRole === 'it') {
+        data.value.policy = await api.get('/auth/policy')
+        policyForm.value = { roles: [...data.value.policy.two_step_roles], trust_days: data.value.policy.trust_days,
+                             owner_alerts: data.value.policy.owner_alerts, password: '' }
+      }
+    }
     if (t === 'employment') data.value.employment = await api.get(`/team/${id}/employment`)
     if (t === 'payroll') data.value.payroll = await api.get(`/team/${id}/payroll`)
     if (t === 'notifications') data.value.notices = await api.get<Notice[]>('/notifications?limit=100')
@@ -903,7 +947,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <span class="pill" :class="profile.two_step.app ? '' : profile.two_step.required && !profile.two_step.enabled ? 'danger' : 'neutral'">
               {{ profile.two_step.app ? 'Set up' : profile.two_step.required && !profile.two_step.enabled ? 'Required, not set up' : 'Not set up' }}</span></div>
           <p class="muted">A six-digit code from an authenticator app on {{ isMe ? 'your' : 'their' }} phone, as well as the password.
-            Google Authenticator, Microsoft Authenticator and Authy all work.{{ profile.two_step.required ? ' Required for owner accounts.' : '' }}</p>
+            Google Authenticator, Microsoft Authenticator and Authy all work.{{ profile.two_step.required ? ' Required for this account by the business.' : '' }}</p>
 
           <template v-if="isMe">
             <div v-if="recovery.length" class="recovery">
@@ -950,6 +994,52 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <p class="muted">Changing the password signs out every other device.</p>
           <RouterLink v-if="isMe" to="/change-password" class="btn btn-outline btn-sm">Change password</RouterLink>
           <button v-else-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Give a temporary password</button>
+        </div>
+
+        <div v-if="isMe && data.trusted" class="card">
+          <div class="card-head"><h3>Trusted devices</h3>
+            <span class="pill neutral">{{ data.trusted.devices.length }}</span></div>
+          <p class="muted">{{ data.trusted.trust_days
+            ? `A trusted device asks only for your password, not the emailed code, for up to ${data.trusted.trust_days} days. Tick "Trust this device" when you sign in on your own phone or computer. Never on a shared till.`
+            : 'Your account always asks for the code. Owner and IT accounts cannot trust a device, and the owners can switch trusting off for everyone.' }}</p>
+          <ul v-if="data.trusted.devices.length" class="plain">
+            <li v-for="t in data.trusted.devices" :key="t.id" class="row between wrap">
+              <span><b>{{ t.device }}</b>, {{ t.browser }}<br />
+                <span class="muted small">Trusted {{ clock(t.created_at) }} · until {{ clock(t.expires_at) }}<template v-if="t.last_used_at"> · last used {{ clock(t.last_used_at) }}</template></span></span>
+              <button class="btn btn-ghost btn-sm" :disabled="busy" @click="untrust(t.id)">Remove</button>
+            </li>
+          </ul>
+          <button v-if="data.trusted.devices.length > 1" class="btn btn-outline btn-sm" :disabled="busy" @click="untrust()">Remove all</button>
+          <p class="muted small note">Changing your password, or the "not me" link in a sign-in email, removes every trusted device.</p>
+        </div>
+
+        <div v-if="isMe && data.policy" class="card">
+          <div class="card-head"><h3>Sign-in policy for everyone</h3></div>
+          <form class="ask" @submit.prevent="savePolicy">
+            <fieldset class="plainset">
+              <legend>Who must use two-step sign-in</legend>
+              <label class="choice-row"><input type="checkbox" checked disabled /> Owners and IT (always)</label>
+              <label v-for="r in data.policy.optional_roles" :key="r" class="choice-row">
+                <input v-model="policyForm.roles" type="checkbox" :value="r" :disabled="session.user.value?.role_id !== 'owner'" />
+                {{ ROLE_NAMES[r] ?? r }}</label>
+            </fieldset>
+            <label class="field">Days a device may be trusted (0 switches trusting off; owners and IT never)
+              <input v-model.number="policyForm.trust_days" class="input inline" type="number" min="0" max="7"
+                     :disabled="session.user.value?.role_id !== 'owner'" /></label>
+            <label class="field">Owners are emailed about
+              <select v-model="policyForm.owner_alerts" class="input" :disabled="session.user.value?.role_id !== 'owner'">
+                <option value="incidents">Only incidents: locked accounts, suspicious sign-ins, "not me" reports</option>
+                <option value="privileged">Incidents, and new devices on owner, IT, manager and accountant accounts</option>
+                <option value="all">Incidents, and a new device on any account</option>
+              </select></label>
+            <template v-if="session.user.value?.role_id === 'owner'">
+              <input v-model="policyForm.password" class="input" type="password" placeholder="Your password, to confirm"
+                     autocomplete="current-password" required />
+              <button class="btn btn-primary btn-sm" :disabled="busy || !policyForm.password">Save the policy</button>
+            </template>
+            <p v-else class="muted small">Only an owner changes this.</p>
+            <p v-if="policyMsg" class="ok">{{ policyMsg }}</p>
+          </form>
         </div>
 
         <div v-if="data.sessions" class="card">
@@ -1035,6 +1125,12 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 </template>
 
 <style scoped>
+.plain { list-style: none; margin: 0 0 0.8rem; padding: 0; display: grid; gap: 0.4rem; }
+.plain li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); margin-bottom: 0; }
+.plainset { border: 0; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
+.plainset legend { font-weight: 600; margin-bottom: 0.3rem; padding: 0; }
+.choice-row { display: flex; gap: 0.5rem; align-items: center; min-height: 32px; }
+.choice-row input { width: 18px; height: 18px; }
 .crumb { color: var(--muted); margin-bottom: .75rem; font-size: .9rem; }
 .crumb a { color: var(--green-deep); font-weight: 700; text-decoration: none; }
 .head { display: flex; gap: 1.25rem; align-items: flex-start; flex-wrap: wrap; }

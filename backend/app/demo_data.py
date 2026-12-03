@@ -36,7 +36,7 @@ from sqlalchemy import DateTime, select, update
 from app.core.config import settings
 from app.core.database import SessionLocal
 from app.core.security import hash_password
-from app.models.access import Setting, User
+from app.models.access import EmailChallenge, Setting, User
 from app.models.base import Base
 from app.models.books import JournalEntry
 from app.models.people import Attendance, Employee, LeaveRequest
@@ -108,7 +108,27 @@ class Till:
         if email not in self.tokens:
             r = self.client.post("/api/v1/auth/login", json={"email": email, "password": PASSWORD})
             r.raise_for_status()
-            self.tokens[email] = r.json()["token"]
+            out = r.json()
+            if out.get("needs_code"):
+                # Email two-step is on for the made-up staff. This script runs
+                # on the server, so it makes its own code rather than reading
+                # anyone's inbox; nothing is emailed for it.
+                from app.core.database import SessionLocal
+                from app.core.security import create_ticket
+                from app.services import email as mail
+                with SessionLocal() as db:
+                    user = db.scalar(select(User).where(User.email == email))
+                    for c in db.scalars(select(EmailChallenge).where(EmailChallenge.user_id == user.id,
+                                                                    EmailChallenge.purpose == "sign_in")).all():
+                        db.delete(c)
+                    db.flush()
+                    challenge, code = mail.issue(db, user, "sign_in", email, group_id="demo")
+                    ticket = create_ticket(user.id, user.token_version or 0, challenge=challenge.id)
+                    db.commit()
+                r = self.client.post("/api/v1/auth/login/code", json={"ticket": ticket, "code": code})
+                r.raise_for_status()
+                out = r.json()
+            self.tokens[email] = out["token"]
         return self.tokens[email]
 
     def call(self, method: str, path: str, email: str, json=None, key: bool = False):
@@ -143,6 +163,15 @@ def _people(db) -> None:
         user.name, user.role_id, user.is_active = name, role, True
         user.password_hash = hash_password(PASSWORD)
         user.must_change_password = False
+        # For testing two-step sign-in: every made-up account asks for an
+        # emailed code. With EMAIL_TEST_MODE and EMAIL_TEST_RECIPIENT set (never
+        # in production), the codes all arrive in the tester's one inbox,
+        # marked as sandbox tests with whose they are.
+        if _os.environ.get("DEMO_TWO_STEP", "").strip().lower() == "email":
+            user.two_step_method = "email"
+            user.email_verified_at = user.email_verified_at or datetime.now(timezone.utc)
+        elif user.two_step_method == "email" and user.created_by == "demo":
+            user.two_step_method = ""
         if not db.scalar(select(Employee).where(Employee.user_id == user.id)):
             from app.services.numbering import numbered
             number = numbered(db, "GB", width=3)

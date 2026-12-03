@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+import secrets
 import threading
 import time
 import traceback
@@ -21,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ops import ErrorRecord, FeatureControl, SecurityEvent
 
-APP_VERSION = "1.33.0"
+APP_VERSION = "1.34.1"
 
 # key: (default, label, what it means for the restaurant)
 CONTROLS = {
@@ -141,6 +142,39 @@ class RateLimiter:
 
 limiter = RateLimiter()
 
+
+def shared_allow(key: str, limit: int, window: int) -> bool:
+    """The same idea as RateLimiter, counted in the database in fixed windows,
+    so every worker sees one count. One atomic statement per request: two at
+    the same moment cannot both read the old count. If the database cannot be
+    reached the memory limiter decides, so a database fault never opens the
+    door wider than one process would."""
+    from sqlalchemy import text
+
+    from app.core.database import SessionLocal
+    # A sliding window from two fixed ones: this window's count plus the
+    # share of the last window that still falls inside the past `window`
+    # seconds. Without it, a burst either side of a boundary would get twice
+    # the limit through.
+    moment = time.time()
+    start = int(moment // window) * window
+    bucket = f"{key}|{window}|{start}"[:200]
+    before = f"{key}|{window}|{start - window}"[:200]
+    try:
+        with SessionLocal() as db:
+            hits = db.execute(text(
+                "INSERT INTO rate_counts (bucket, hits, window_end) VALUES (:b, 1, to_timestamp(:end)) "
+                "ON CONFLICT (bucket) DO UPDATE SET hits = rate_counts.hits + 1 RETURNING hits"),
+                {"b": bucket, "end": start + window}).scalar_one()
+            earlier = db.execute(text("SELECT hits FROM rate_counts WHERE bucket = :b"), {"b": before}).scalar() or 0
+            if hits == 1 and secrets.randbelow(200) == 0:
+                # Spent counters only; they hold no history anyone reads.
+                db.execute(text("DELETE FROM rate_counts WHERE window_end < now() - interval '1 day'"))
+            db.commit()
+        return hits + earlier * (1 - (moment - start) / window) <= limit
+    except Exception:
+        return limiter.allow(key, limit, window)
+
 # (path prefix, method or None for any, requests, seconds). First match wins.
 # Generous enough for a busy counter on one shared internet address, tight
 # enough to stop guessing passwords or hammering the server.
@@ -150,7 +184,10 @@ import os as _os
 
 SIGN_IN_PER_MINUTE = int(_os.environ.get("LOGIN_RATE_PER_MINUTE", "30"))
 
+# The sign-in routes are counted in the database (shared_allow), the rest in
+# memory. More specific prefixes come first: the first match wins.
 LIMITS = [
+    ("/api/v1/auth/login/", "POST", SIGN_IN_PER_MINUTE, 60),
     ("/api/v1/auth/login", "POST", SIGN_IN_PER_MINUTE, 60),
     ("/api/v1/auth/unlock", "POST", 20, 60),
     ("/api/v1/auth/two-step", "POST", 20, 60),
@@ -159,7 +196,8 @@ LIMITS = [
     ("/api/v1/auth/password/reset/check", "POST", 30, 60),
     ("/api/v1/auth/password", "POST", 10, 60),
     ("/api/v1/auth/email", "POST", 20, 60),
-    ("/api/v1/auth/login/", "POST", 20, 60),
+    ("/api/v1/auth/not-me", "POST", 10, 60),
+    ("/api/v1/offline/devices", "POST", 20, 60),
     ("/api/v1/presence/heartbeat", "POST", 240, 60),
     ("/api/v1/", None, 1200, 60),
 ]

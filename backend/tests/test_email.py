@@ -8,6 +8,7 @@ same folder as here, so each email lands as a file the test can read.
 Test database only.
 """
 import email
+import email.policy
 import os
 import re
 import time
@@ -27,7 +28,7 @@ MAIL = Path(os.environ.get("EMAIL_FILE_DIR", "/tmp/claude-0/-home-claude/3ae775c
 
 
 def api(method, path, token=None, **kwargs):
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    headers = {**({"Authorization": f"Bearer {token}"} if token else {}), **kwargs.pop("headers", {})}
     r = requests.request(method, BASE + path, headers=headers, timeout=20, **kwargs)
     if r.status_code == 429 and path.startswith("/auth/password"):
         # The password routes are rate limited per address, and every test
@@ -47,18 +48,18 @@ def login(email_, password):
 def last_mail(to):
     """The newest message to an address: (subject, body)."""
     for path in sorted(MAIL.glob("*.eml"), reverse=True):
-        msg = email.message_from_bytes(path.read_bytes())
+        msg = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
         if msg["To"] == to:
-            return msg["Subject"], msg.get_payload(decode=True).decode()
+            return msg["Subject"], msg.get_body(preferencelist=("plain",)).get_content()
     raise AssertionError(f"No email to {to}")
 
 
 def _mails(to):
     """Every message to an address, newest first: (subject, body)."""
     for path in sorted(MAIL.glob("*.eml"), reverse=True):
-        msg = email.message_from_bytes(path.read_bytes())
+        msg = email.message_from_bytes(path.read_bytes(), policy=email.policy.default)
         if msg["To"] == to:
-            yield msg["Subject"], msg.get_payload(decode=True).decode()
+            yield msg["Subject"], msg.get_body(preferencelist=("plain",)).get_content()
 
 
 def code_in(to):

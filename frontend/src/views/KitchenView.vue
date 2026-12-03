@@ -14,7 +14,7 @@
 -->
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { ApiError, api, getToken, type KitchenTicket } from '../services/api'
+import { ApiError, COOKIE_SESSION, api, getToken, type KitchenTicket } from '../services/api'
 import { session } from '../stores/session'
 import { homeFor } from '../services/home'
 import AccountMenu from '../components/AccountMenu.vue'
@@ -271,7 +271,10 @@ function connect() {
   if (!token) return
   const base = (import.meta.env.VITE_API_BASE_URL ?? `${location.origin}/api/v1`).replace(/^http/, 'ws')
   try {
-    socket = new WebSocket(`${base}/kitchen/ws?token=${encodeURIComponent(token)}`)
+    // With the sign-in in an HttpOnly cookie, the browser sends it with the
+    // socket itself; only a bearer token travels in the address.
+    socket = new WebSocket(token === COOKIE_SESSION ? `${base}/kitchen/ws`
+      : `${base}/kitchen/ws?token=${encodeURIComponent(token)}`)
   } catch {
     return
   }

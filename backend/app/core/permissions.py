@@ -8,6 +8,7 @@ from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.net import client_ip
 from app.core.security import decode_token
 from app.models.access import User
 
@@ -168,12 +169,63 @@ SETUP_MAY = ("/auth/me", "/auth/logout", "/auth/change-password", "/auth/two-ste
              "/presence/heartbeat", "/profile/me", "/notifications", "/auth/lock", "/auth/unlock")
 
 
-def current_user(request: Request, db: Session = Depends(get_db)) -> User:
-    """Reads the bearer token and returns the signed-in user, or refuses."""
+# ---- the session cookie ---------------------------------------------------------
+# When the app and the API are served from one address (the counter computer,
+# or a hosted set-up behind one domain), the browser keeps the sign-in in a
+# cookie its scripts cannot read (HttpOnly), so a script slipped into a page
+# cannot carry the session away. Scripts, tests and the cross-site staging
+# set-up still use a bearer token in the Authorization header.
+COOKIE_NAME = "gb_session"
+# Sent by the app with every request. A page on another site cannot add a
+# custom header without the browser first asking the server (CORS), which
+# refuses unknown sites: together with SameSite=Strict this stops another
+# site from using the cookie (cross-site request forgery).
+COOKIE_HEADER = "x-gb-cookie"
+
+
+def wants_cookie(request: Request) -> bool:
+    """Only for the app itself (it sends the header), from the same address
+    as the API. A browser on another site gets a bearer token as before."""
+    if request.headers.get(COOKIE_HEADER) != "1":
+        return False
+    origin = request.headers.get("origin", "")
+    if not origin:
+        return True
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host", "")
+    return origin.split("://", 1)[-1].rstrip("/").lower() == host.lower()
+
+
+def set_session_cookie(response, request: Request, token: str, expires) -> None:
+    from datetime import datetime, timezone
+    from app.core.config import settings
+    secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https" \
+        or settings.ENVIRONMENT == "production"
+    seconds = max(0, int((expires - datetime.now(timezone.utc)).total_seconds()))
+    response.set_cookie(COOKIE_NAME, token, max_age=seconds, path="/api/", httponly=True, secure=secure,
+                        samesite="strict")
+
+
+def clear_session_cookie(response) -> None:
+    response.delete_cookie(COOKIE_NAME, path="/api/", httponly=True, samesite="strict")
+
+
+def request_token(request: Request) -> str:
+    """The bearer token, or the session cookie when the app sent its header."""
     header = request.headers.get("Authorization", "")
-    if not header.lower().startswith("bearer "):
+    if header.lower().startswith("bearer "):
+        return header[7:].strip()
+    if request.headers.get(COOKIE_HEADER) == "1":
+        return request.cookies.get(COOKIE_NAME, "")
+    return ""
+
+
+def current_user(request: Request, db: Session = Depends(get_db)) -> User:
+    """Reads the bearer token (or the app's session cookie) and returns the
+    signed-in user, or refuses."""
+    raw = request_token(request)
+    if not raw:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in to continue.")
-    payload = decode_token(header[7:].strip())
+    payload = decode_token(raw)
     if not payload or payload.get("purpose"):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has ended. Sign in again.")
     user = db.get(User, payload.get("sub"))
@@ -213,7 +265,7 @@ def requires(*codes: str):
             try:
                 from app.services.ops import security_event
                 security_event(db, "access_refused", "low", f"Needed {' or '.join(codes)}",
-                               account=user.email, ip=request.client.host if request.client else "",
+                               account=user.email, ip=client_ip(request),
                                path=request.url.path)
                 db.commit()
             except Exception:

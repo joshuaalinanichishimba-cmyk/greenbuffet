@@ -83,8 +83,8 @@ def install_addresses(request: Request) -> dict:
     the install page. Only answered to the server computer itself (someone
     sitting at it and opening localhost); anyone else gets nothing, so the
     network layout is never handed to the outside."""
-    client = request.client.host if request.client else ""
-    if client not in ("127.0.0.1", "::1"):
+    from app.core.net import is_loopback
+    if not is_loopback(request):
         return {"addresses": []}
     port = request.url.port
     suffix = f":{port}" if port and port not in (80, 443) else ""

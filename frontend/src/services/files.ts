@@ -3,7 +3,7 @@
  * file is fetched once, turned into a blob the browser can show, and kept, so
  * a list of dishes does not fetch the same photograph twice.
  */
-import { getToken } from './api'
+import { getToken, authHeaders } from './api'
 
 const cache = new Map<string, string>()
 
@@ -13,7 +13,7 @@ export async function fileUrl(id: string, thumb = false): Promise<string> {
   if (held) return held
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
   const response = await fetch(`${base}/settings/files/${id}${thumb ? '?thumb=true' : ''}`, {
-    headers: { Authorization: `Bearer ${getToken()}` },
+    headers: authHeaders(),
   })
   if (!response.ok) throw new Error('not available')
   const url = URL.createObjectURL(await response.blob())
@@ -34,7 +34,7 @@ export async function securedImage(path: string): Promise<string> {
   const held = cache.get(path)
   if (held) return held
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
-  const response = await fetch(`${base}${path}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+  const response = await fetch(`${base}${path}`, { headers: authHeaders() })
   if (!response.ok) throw new Error('not available')
   const url = URL.createObjectURL(await response.blob())
   cache.set(path, url)

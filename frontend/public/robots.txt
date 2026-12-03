@@ -1,0 +1,3 @@
+# The Green Buffet is a private staff system. Nothing here is for search engines.
+User-agent: *
+Disallow: /

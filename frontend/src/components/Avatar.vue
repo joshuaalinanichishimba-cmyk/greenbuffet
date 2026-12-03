@@ -5,7 +5,7 @@
 -->
 <script setup lang="ts">
 import { onMounted, ref, watch } from 'vue'
-import { getToken, type PresenceStatus } from '../services/api'
+import { getToken, type PresenceStatus, authHeaders } from '../services/api'
 
 const props = withDefaults(defineProps<{
   userId?: string
@@ -31,7 +31,7 @@ async function load() {
   }
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
   try {
-    const r = await fetch(`${base}/profile/photo/${props.userId}`, { headers: { Authorization: `Bearer ${getToken()}` } })
+    const r = await fetch(`${base}/profile/photo/${props.userId}`, { headers: authHeaders() })
     if (!r.ok) return
     const made = URL.createObjectURL(await r.blob())
     cache.__gbPhotos!.set(key, made)

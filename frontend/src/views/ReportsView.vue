@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import SubNav from '../components/SubNav.vue'
-import { ApiError, api, getToken, type Dashboard, type ReportData, type ReportInfo } from '../services/api'
+import { ApiError, api, getToken, type Dashboard, type ReportData, type ReportInfo, authHeaders } from '../services/api'
 import { kwacha } from '../services/money'
 
 const dash = ref<Dashboard | null>(null)
@@ -65,7 +65,7 @@ async function download(id: string, fmt: 'csv' | 'xlsx' | 'pdf') {
   try {
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
     const response = await fetch(`${base}/reports/${id}/download?fmt=${fmt}&days=${days.value}`, {
-      headers: { Authorization: `Bearer ${getToken()}` },
+      headers: authHeaders(),
     })
     if (!response.ok) throw new ApiError(response.status, 'The file could not be made.')
     const blob = await response.blob()

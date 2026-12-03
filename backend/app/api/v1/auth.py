@@ -1,25 +1,29 @@
 """Sign in, sign out, who am I, and changing your own password."""
+import hashlib
+import secrets
 from datetime import datetime, timedelta, timezone
 from pydantic import BaseModel, Field
 
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.permissions import current_user
+from app.core.net import approximate_location, client_ip, is_loopback
+from app.core.permissions import clear_session_cookie, current_user, set_session_cookie, wants_cookie
 from app.core.security import (
     create_access_token, create_ticket, decode_token, hash_password, password_problem, verify_password,
 )
-from app.models.access import EmailChallenge, LoginAttempt, Role, Setting, User, UserSession
+from app.models.access import EmailChallenge, LoginAttempt, Role, Setting, TrustedDevice, User, UserSession
 from app.services import email as mail
 from app.schemas.access import (
     CodeIn, LoginIn, LoginOut, LogoutIn, PasswordChangeIn, PasswordIn, TwoStepConfirmIn, TwoStepOffIn, UserOut,
 )
 from app.services import twostep
 from app.services.accounts import (
-    describe_device, end_sessions, has_two_step, notify, notify_owners, start_session, two_step_required,
+    describe_device, end_sessions, has_two_step, local_time, notify, notify_owners, owners, start_session,
+    trust_days, two_step_required,
 )
 from app.services.audit import record
 
@@ -51,10 +55,10 @@ def _failed(db: Session, email: str, request: Request, why: str) -> None:
     moment = datetime.now(timezone.utc)
     device, browser = describe_device(request.headers.get("user-agent", ""))
     db.add(LoginAttempt(email=email, at=moment, succeeded=False,
-                        ip=request.client.host if request.client else "", device=f"{device}, {browser}"))
+                        ip=client_ip(request), device=f"{device}, {browser}"))
     from app.services.ops import security_event
     security_event(db, "failed_sign_in", "low", f"Wrong {why}", account=email,
-                   ip=request.client.host if request.client else "", path=request.url.path, every_seconds=60)
+                   ip=client_ip(request), path=request.url.path, every_seconds=60)
     db.flush()
     since = moment - timedelta(minutes=LOCKOUT_MINUTES)
     failures = db.scalar(select(func.count(LoginAttempt.id)).where(
@@ -63,7 +67,7 @@ def _failed(db: Session, email: str, request: Request, why: str) -> None:
         known = db.scalar(select(User).where(User.email == email))
         record(db, "System", "security", "Sign-in locked", f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} min", email)
         security_event(db, "sign_in_locked", "high", f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} minutes",
-                       account=email, ip=request.client.host if request.client else "", path=request.url.path,
+                       account=email, ip=client_ip(request), path=request.url.path,
                        every_seconds=0)
         notify_owners(db, "failed_logins", f"{known.name if known else email}: sign-in locked",
                       f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} minutes from {device}, {browser}. "
@@ -72,6 +76,41 @@ def _failed(db: Session, email: str, request: Request, why: str) -> None:
         if known:
             notify(db, [known], "failed_logins", "Someone is trying to sign in as you",
                    f"{MAX_FAILURES} wrong {why} on your account.", "/profile/security", "warn", optional=False)
+        # The owners hear by email as well, so it is seen even away from the screen.
+        for o in owners(db):
+            if not known or o.id != known.id:
+                mail.send_owner_alert(db, o, f"{known.name if known else email}: sign-in locked",
+                                      f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} minutes from {device}, {browser}, "
+                                      f"network address {client_ip(request) or 'unknown'}. "
+                                      "It unlocks by itself; a password reset unlocks it now.")
+
+
+# Failed sign-ins from one network address across every account. A whole
+# restaurant behind one mobile router stays well under it; someone trying a
+# list of emails and passwords does not.
+NETWORK_FAILURES = 25
+_STAND_IN = hash_password(secrets.token_urlsafe(16))
+
+
+def _network_locked_out(db: Session, request: Request) -> None:
+    ip = client_ip(request)
+    # The computer the server runs on (the restaurant's own counter
+    # computer) is not held back; each account's own limit still applies.
+    # Judged on the connection itself, so a typed-in header cannot claim it.
+    if not ip or is_loopback(request):
+        return
+    since = datetime.now(timezone.utc) - timedelta(minutes=LOCKOUT_MINUTES)
+    failures = db.scalar(select(func.count(LoginAttempt.id)).where(
+        LoginAttempt.ip == ip, LoginAttempt.succeeded.is_(False), LoginAttempt.at >= since)) or 0
+    if failures >= NETWORK_FAILURES:
+        from app.services.ops import security_event
+        security_event(db, "network_locked", "high", f"{failures} failed sign-ins from one address in {LOCKOUT_MINUTES} minutes",
+                       ip=ip, path=request.url.path, every_seconds=300)
+        db.commit()
+        raise HTTPException(
+            status.HTTP_429_TOO_MANY_REQUESTS,
+            f"Too many failed sign-ins from this network. Try again in {LOCKOUT_MINUTES} minutes.",
+        )
 
 
 def _locked_out(db: Session, email: str) -> None:
@@ -85,24 +124,119 @@ def _locked_out(db: Session, email: str) -> None:
         )
 
 
-def _signed_in(db: Session, user: User, request: Request) -> LoginOut:
+# Wrong tries just before a right one that make a sign-in look suspicious:
+# someone may have guessed the password.
+SUSPICIOUS_AFTER = 3
+
+
+def _recent_failures(db: Session, email: str) -> int:
+    """Wrong tries in the last 15 minutes since the last good sign-in, so one
+    burst of failures is reported once, not again at every later sign-in."""
+    since = datetime.now(timezone.utc) - timedelta(minutes=LOCKOUT_MINUTES)
+    last_good = db.scalar(select(func.max(LoginAttempt.at)).where(
+        LoginAttempt.email == email, LoginAttempt.succeeded.is_(True), LoginAttempt.at >= since))
+    since = max(since, last_good) if last_good else since
+    return db.scalar(select(func.count(LoginAttempt.id)).where(
+        LoginAttempt.email == email, LoginAttempt.succeeded.is_(False), LoginAttempt.at >= since)) or 0
+
+
+def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
+               trusted_device: bool = False) -> LoginOut:
     """The last step of every sign-in: a session, a token, a record."""
     moment = datetime.now(timezone.utc)
     device, browser = describe_device(request.headers.get("user-agent", ""))
-    db.add(LoginAttempt(email=user.email, at=moment, succeeded=True,
-                        ip=request.client.host if request.client else "", device=f"{device}, {browser}"))
+    ip = client_ip(request)
+    failures = _recent_failures(db, user.email)
+    db.add(LoginAttempt(email=user.email, at=moment, succeeded=True, ip=ip, device=f"{device}, {browser}"))
     token, expires, session = start_session(db, user, request)
     user.last_login_at = moment
-    record(db, user.name, "security", "Signed in", f"{user.role.label} · {device}, {browser}")
+    record(db, user.name, "security", "Signed in",
+           f"{user.role.label} · {device}, {browser}" + (" · trusted device" if trusted_device else ""))
+    if failures >= SUSPICIOUS_AFTER:
+        _suspicious(db, user, device, browser, ip, failures, session.id, approximate_location(request))
+    out = LoginOut(token=token, expires_at=expires.isoformat(), user=_user_out(user, db),
+                   permissions=user.role.permission_codes, session_id=session.id, trusted_device=trusted_device)
+    if trust and failures == 0 and trust_days(db, user) > 0:
+        out.trust_token, until = _trust_device(db, user, device, browser, ip)
+        out.trust_until = until.isoformat()
+        record(db, user.name, "security", "Device trusted", f"{device}, {browser} until {local_time(until)}")
     db.commit()
     db.refresh(user)
-    return LoginOut(
-        token=token,
-        expires_at=expires.isoformat(),
-        user=_user_out(user, db),
-        permissions=user.role.permission_codes,
-        session_id=session.id,
-    )
+    return _deliver(out, request, token, expires)
+
+
+def _deliver(out: LoginOut, request: Request, token: str, expires: datetime) -> LoginOut:
+    """For the app on the same address, the token goes into an HttpOnly
+    cookie and never reaches the page's scripts; the body says so."""
+    if wants_cookie(request):
+        response = getattr(request.state, "response", None)
+        if response is not None:
+            set_session_cookie(response, request, token, expires)
+            out.token = ""
+            out.cookie_session = True
+    return out
+
+
+def _suspicious(db: Session, user: User, device: str, browser: str, ip: str, failures: int, session_id: str,
+                where: str = "") -> None:
+    """A right password straight after several wrong ones: the person and the
+    owners hear about it at once, whatever their notice settings."""
+    from app.core.security import create_not_me_token
+    from app.services.ops import security_event
+    when = local_time(datetime.now(timezone.utc))
+    why = f"{failures} wrong tries in the {LOCKOUT_MINUTES} minutes before it"
+    security_event(db, "suspicious_sign_in", "high", f"Signed in after {why}", account=user.email, ip=ip,
+                   path="/api/v1/auth/login", every_seconds=0)
+    record(db, "System", "security", "Suspicious sign-in", f"{device}, {browser} after {why}", user.email)
+    notify(db, [user], "security", "Check this sign-in",
+           f"Your account was signed in to on {device}, {browser} after {why}.", "/profile/security", "warn",
+           optional=False)
+    mail.send_sign_in_notice(db, user, device, browser, when, ip,
+                             create_not_me_token(user.id, user.token_version or 0, session_id),
+                             why, "signed in after failed attempts", where=where)
+    for o in owners(db):
+        if o.id == user.id:
+            continue
+        notify(db, [o], "failed_logins", f"{user.name}: sign-in after wrong tries",
+               f"{device}, {browser} · {ip} · {why}", f"/team/{user.id}", "warn", optional=False)
+        mail.send_owner_alert(db, o, f"{user.name} signed in after several wrong tries",
+                              f"{user.role.label} account, {device}, {browser}, at {when}, network address "
+                              f"{ip or 'unknown'}, after {why}. If {user.name.split()[0]} does not recognise it, "
+                              "end their sessions under Team.")
+
+
+# ---- trusted devices --------------------------------------------------------
+
+def _hash(secret: str) -> str:
+    return hashlib.sha256(secret.encode()).hexdigest()
+
+
+def _trust_device(db: Session, user: User, device: str, browser: str, ip: str) -> tuple[str, datetime]:
+    moment = datetime.now(timezone.utc)
+    secret = secrets.token_urlsafe(32)
+    until = moment + timedelta(days=trust_days(db, user))
+    db.add(TrustedDevice(user_id=user.id, secret_hash=_hash(secret), device=device[:60], browser=browser[:60],
+                         ip=ip[:60], token_version=user.token_version or 0, created_at=moment, expires_at=until))
+    return secret, until
+
+
+def _trusted(db: Session, user: User, secret: str | None, request: Request) -> TrustedDevice | None:
+    """The trusted-device row this browser holds for this account, if it still
+    counts: not expired or revoked, from the same kind of device and browser,
+    the account's sign-ins not reset since, trust still allowed for the
+    account, and no wrong tries on it just now."""
+    if not secret or trust_days(db, user) <= 0:
+        return None
+    row = db.scalar(select(TrustedDevice).where(TrustedDevice.secret_hash == _hash(secret)))
+    moment = datetime.now(timezone.utc)
+    device, browser = describe_device(request.headers.get("user-agent", ""))
+    if (not row or row.user_id != user.id or row.revoked_at or row.expires_at <= moment
+            or row.token_version != (user.token_version or 0) or (row.device, row.browser) != (device, browser)):
+        return None
+    if _recent_failures(db, user.email) > 0:
+        return None
+    row.last_used_at = moment
+    return row
 
 
 def _article(word: str) -> str:
@@ -169,12 +303,16 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
 
 
 @router.post("/login", response_model=LoginOut)
-def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
+def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> LoginOut:
+    request.state.response = response
     email = body.email.strip().lower()
+    _network_locked_out(db, request)
     _locked_out(db, email)
 
     user = db.scalar(select(User).where(User.email == email))
-    ok = bool(user and user.is_active and verify_password(body.password, user.password_hash))
+    # A password is checked even for an address with no account, against a
+    # stand-in, so the time taken does not tell a guesser which emails exist.
+    ok = verify_password(body.password, user.password_hash if user else _STAND_IN) and bool(user and user.is_active)
     if not ok:
         _failed(db, email, request, "passwords")
         db.commit()
@@ -193,10 +331,15 @@ def login(body: LoginIn, request: Request, db: Session = Depends(get_db)) -> Log
             f"Choose {user.role.label} and sign in again.",
         )
 
+    # A device the person trusted after a full sign-in skips the code, never
+    # the password. Owners and IT never get this.
+    if has_two_step(user) and _trusted(db, user, body.device_trust, request):
+        return _signed_in(db, user, request, trusted_device=True)
     if user.totp_enabled:
         # Right password; now the code from the phone.
         return LoginOut(token="", expires_at="", user=_user_out(user, db), permissions=[],
-                        needs_code=True, code_by="app", ticket=create_ticket(user.id, user.token_version or 0))
+                        needs_code=True, code_by="app", ticket=create_ticket(user.id, user.token_version or 0),
+                        may_trust=trust_days(db, user) > 0)
     if user.two_step_method == "email" and user.email_verified_at:
         return _email_sign_in_code(db, user)
     return _signed_in(db, user, request)
@@ -219,11 +362,13 @@ def _email_sign_in_code(db: Session, user: User) -> LoginOut:
     db.commit()
     return LoginOut(token="", expires_at="", user=_user_out(user, db), permissions=[], needs_code=True,
                     code_by="email", sent_to=mail.mask(user.email),
-                    ticket=create_ticket(user.id, user.token_version or 0, challenge=challenge.id))
+                    ticket=create_ticket(user.id, user.token_version or 0, challenge=challenge.id),
+                    code_seconds=mail.CODE_MINUTES * 60, may_trust=trust_days(db, user) > 0)
 
 
 @router.post("/login/code", response_model=LoginOut)
-def login_code(body: CodeIn, request: Request, db: Session = Depends(get_db)) -> LoginOut:
+def login_code(body: CodeIn, request: Request, response: Response, db: Session = Depends(get_db)) -> LoginOut:
+    request.state.response = response
     """The second step: the six-digit code, or one of the recovery codes."""
     payload = decode_token(body.ticket)
     if not payload or payload.get("purpose") != "two_step":
@@ -239,14 +384,14 @@ def login_code(body: CodeIn, request: Request, db: Session = Depends(get_db)) ->
             challenge = None
         try:
             mail.check(db, challenge, body.code)
-            return _signed_in(db, user, request)
+            return _signed_in(db, user, request, trust=body.trust)
         except mail.CodeProblem as exc:
             if len(body.code.strip()) != 9:   # a recovery code is tried below
                 _failed(db, user.email, request, "email codes")
                 db.commit()
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
     elif twostep.check_code(user.totp_secret, body.code):
-        return _signed_in(db, user, request)
+        return _signed_in(db, user, request, trust=body.trust)
     remaining = twostep.use_recovery_code(user.recovery_codes, body.code)
     if remaining is not None:
         user.recovery_codes = remaining
@@ -267,8 +412,10 @@ def _session_of(request: Request, db: Session) -> UserSession | None:
 
 
 @router.post("/logout")
-def logout(body: LogoutIn, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+def logout(body: LogoutIn, request: Request, response: Response, user: User = Depends(current_user),
+           db: Session = Depends(get_db)) -> dict:
     """Ends this device's session. The token stops working at once."""
+    clear_session_cookie(response)
     session = _session_of(request, db)
     if session and not session.ended_at:
         session.ended_at = datetime.now(timezone.utc)
@@ -333,6 +480,7 @@ def me(request: Request, user: User = Depends(current_user), db: Session = Depen
 def change_password(
     body: PasswordChangeIn,
     request: Request,
+    response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -359,6 +507,9 @@ def change_password(
     db.commit()
     token, expires = create_access_token(
         user.id, user.role_id, user.token_version, sid, session.expires_at if session else None)
+    if wants_cookie(request):
+        set_session_cookie(response, request, token, expires)
+        return {"ok": True, "token": "", "cookie_session": True, "expires_at": expires.isoformat()}
     return {"ok": True, "token": token, "expires_at": expires.isoformat()}
 
 
@@ -615,7 +766,7 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> d
     user = db.scalar(select(User).where(User.email == email))
     from app.services.ops import security_event
     security_event(db, "password_reset_asked", "low", "Reset link requested", account=email,
-                   ip=request.client.host if request.client else "", path=request.url.path, every_seconds=60)
+                   ip=client_ip(request), path=request.url.path, every_seconds=60)
     if user and user.is_active and user.email_verified_at:
         try:
             _, token = mail.issue(db, user, "reset", user.email, link=True)
@@ -687,3 +838,171 @@ def reset(body: ResetIn, db: Session = Depends(get_db)) -> dict:
                       exclude=user.id)
     db.commit()
     return {"ok": True}
+
+
+
+# ---- "This was not me" -------------------------------------------------------
+
+class NotMeIn(BaseModel):
+    token: str = Field(min_length=20, max_length=2000)
+
+
+@router.post("/not-me")
+def not_me(body: NotMeIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """From the link in a new-device email: the person did not sign in.
+
+    Every session of the account ends at once (the stranger's included), all
+    its tokens stop working, a new password is required, and a reset link is
+    emailed. The owners are told. It needs no password, because the person
+    may not be able to sign in, and it can only lock the account more, never
+    open it. The link works once."""
+    payload = decode_token(body.token)
+    if not payload or payload.get("purpose") != "not_me":
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That link has expired or was already used.")
+    user = db.get(User, payload.get("sub"))
+    if not user or payload.get("v", 0) != (user.token_version or 0):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That link has expired or was already used.")
+    ended = end_sessions(db, user, "not_me", user.name)
+    user.token_version = (user.token_version or 0) + 1
+    user.must_change_password = True
+    record(db, user.name, "security", "Reported a sign-in as not them",
+           f"{ended} sessions ended from the emailed link", user.id)
+    from app.services.ops import security_event
+    security_event(db, "not_me", "high", f"{user.name} reported a sign-in that was not them",
+                   account=user.email, ip=client_ip(request), path=request.url.path,
+                   every_seconds=0)
+    notify_owners(db, "security", f"{user.name}: a sign-in was not them",
+                  f"They used the link in the new-device email. {ended} sessions were ended and a new password "
+                  "is needed.", f"/team/{user.id}", level="warn")
+    for o in owners(db):
+        if o.id != user.id:
+            mail.send_owner_alert(db, o, f"{user.name} says a sign-in was not them",
+                                  f"Every session of the account was ended ({ended}) and a new password is needed. "
+                                  "Check what was done under Team, then Activity.")
+    sent = False
+    try:
+        challenge, token = mail.issue(db, user, "reset", user.email, link=True)
+        mail.send_reset(db, user, token)
+        sent = True
+    except (mail.TooSoon, mail.EmailNotSent):
+        pass
+    db.commit()
+    return {"ended": ended, "reset_sent": sent, "to": mail.mask(user.email) if sent else ""}
+
+
+# ---- trusted devices, for the person themselves ------------------------------
+
+def _trusted_out(t: TrustedDevice) -> dict:
+    return {"id": t.id, "device": t.device, "browser": t.browser, "created_at": t.created_at.isoformat(),
+            "expires_at": t.expires_at.isoformat(),
+            "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
+
+
+@router.get("/trusted")
+def my_trusted_devices(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    moment = datetime.now(timezone.utc)
+    rows = db.scalars(select(TrustedDevice).where(
+        TrustedDevice.user_id == user.id, TrustedDevice.revoked_at.is_(None), TrustedDevice.expires_at > moment,
+        TrustedDevice.token_version == (user.token_version or 0)).order_by(TrustedDevice.created_at.desc())).all()
+    return {"devices": [_trusted_out(t) for t in rows], "trust_days": trust_days(db, user)}
+
+
+def revoke_trusted(db: Session, user_id: str, why: str, only: str | None = None) -> int:
+    """Stops trusted devices working. Kept as rows, for the history."""
+    moment = datetime.now(timezone.utc)
+    stmt = select(TrustedDevice).where(TrustedDevice.user_id == user_id, TrustedDevice.revoked_at.is_(None))
+    if only:
+        stmt = stmt.where(TrustedDevice.id == only)
+    rows = db.scalars(stmt).all()
+    for t in rows:
+        t.revoked_at, t.revoked_why = moment, why[:80]
+    return len(rows)
+
+
+@router.post("/trusted/{device_id}/revoke")
+def revoke_one(device_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    if not revoke_trusted(db, user.id, "removed by the person", only=device_id):
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That device is not trusted any more.")
+    record(db, user.name, "security", "Trusted device removed", device_id)
+    db.commit()
+    return my_trusted_devices(user, db)
+
+
+@router.post("/trusted/revoke-all")
+def revoke_all(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    n = revoke_trusted(db, user.id, "all removed by the person")
+    record(db, user.name, "security", "All trusted devices removed", str(n))
+    db.commit()
+    return my_trusted_devices(user, db)
+
+
+# ---- the owners' sign-in policy ------------------------------------------------
+
+POLICY_ROLES = ("manager", "accountant", "analyst", "cashier", "kitchen")
+
+
+def _policy_out(db: Session) -> dict:
+    from app.services.accounts import DEFAULT_TWO_STEP_ROLES, owner_alert_level, policy, two_step_roles
+    return {
+        "two_step_roles": sorted(two_step_roles(db)),
+        "always_two_step": ["owner", "it"],
+        "optional_roles": list(POLICY_ROLES),
+        "trust_days": int(policy(db, "security.trust_days", "7") or 7),
+        "owner_alerts": owner_alert_level(db),
+        "default_two_step_roles": DEFAULT_TWO_STEP_ROLES.split(","),
+    }
+
+
+@router.get("/policy")
+def get_policy(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    if user.role_id not in ("owner", "it"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners and IT see the sign-in policy.")
+    return _policy_out(db)
+
+
+class PolicyIn(BaseModel):
+    two_step_roles: list[str] = Field(default_factory=list, max_length=10)
+    trust_days: int = Field(ge=0, le=7)
+    owner_alerts: str = Field(pattern="^(incidents|privileged|all)$")
+    password: str = Field(min_length=1, max_length=200)
+
+
+@router.put("/policy")
+def set_policy(body: PolicyIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """Owners only, with their password again. Owners and IT always keep
+    two-step sign-in whatever is chosen here."""
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner changes the sign-in policy.")
+    if not verify_password(body.password, user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "That password is not right.")
+    unknown = [r for r in body.two_step_roles if r not in POLICY_ROLES + ("owner", "it")]
+    if unknown:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unknown role: {', '.join(unknown)}.")
+    roles = ",".join(sorted(set(body.two_step_roles) | {"owner", "it"}))
+    before = _policy_out(db)
+    for key, value, label in (("security.two_step_roles", roles, "Roles that must use two-step sign-in"),
+                              ("security.trust_days", str(body.trust_days), "Days a device may be trusted"),
+                              ("security.owner_alerts", body.owner_alerts, "Sign-ins the owners are emailed about")):
+        row = db.get(Setting, key)
+        if row:
+            row.value = value
+        else:
+            db.add(Setting(key=key, value=value, label=label))
+    if body.trust_days == 0:
+        # Turning trust off ends every trust already given.
+        for uid in db.scalars(select(TrustedDevice.user_id).where(TrustedDevice.revoked_at.is_(None)).distinct()).all():
+            revoke_trusted(db, uid, "trusted devices turned off by an owner")
+    db.flush()
+    after = _policy_out(db)
+    record(db, user.name, "security", "Sign-in policy changed",
+           f"two-step: {','.join(after['two_step_roles'])}; trust days: {after['trust_days']}; "
+           f"owner alerts: {after['owner_alerts']} (was {','.join(before['two_step_roles'])}; "
+           f"{before['trust_days']}; {before['owner_alerts']})")
+    from app.services.ops import security_event
+    security_event(db, "policy_changed", "medium", f"Sign-in policy changed by {user.name}", account=user.email,
+                   path="/api/v1/auth/policy", every_seconds=0)
+    notify_owners(db, "security_changed", "Sign-in policy changed",
+                  f"{user.name} changed who must use two-step sign-in, trusted devices or owner alerts.",
+                  "/profile/security", level="warn", exclude=user.id)
+    db.commit()
+    return after

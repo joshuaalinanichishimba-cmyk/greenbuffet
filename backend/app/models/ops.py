@@ -189,3 +189,18 @@ class AccountingTask(Base):
     resolved_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolution: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+
+
+class RateCount(Base):
+    """Requests counted per key and time window, for the sign-in routes.
+
+    Kept in the database rather than in one server process's memory, so the
+    limits hold across several server workers and survive a restart: a
+    guesser cannot reset their count by waiting for a deploy. Old windows are
+    swept away now and then; nothing else refers to these rows."""
+
+    __tablename__ = "rate_counts"
+
+    bucket: Mapped[str] = mapped_column(String(200), primary_key=True)
+    hits: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)

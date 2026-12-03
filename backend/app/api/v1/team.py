@@ -289,7 +289,7 @@ def _profile(db: Session, viewer: User, t: User) -> dict:
         except ValueError:
             prefs = {}
         out["preferences"] = {
-            "notify": {k: prefs.get("notify", {}).get(k, True) is not False for k in OPTIONAL_KINDS},
+            "notify": {k: prefs.get("notify", {}).get(k, k != "every_sign_in") is True for k in OPTIONAL_KINDS},
             "labels": OPTIONAL_KINDS,
         }
     return out
@@ -689,7 +689,7 @@ def sessions(user_id: str, request: Request, user: User = Depends(current_user),
     current = getattr(request.state, "session_id", None)
     REASONS = {"signed_out": "Signed out", "switched": "Handed to someone else", "revoked": "Signed out by",
                "password": "Password changed or reset", "suspended": "Account suspended",
-               "archived": "Account archived", "": "Expired"}
+               "archived": "Account archived", "not_me": "Shut out by the person ('not me' link)", "": "Expired"}
 
     def old(s: UserSession) -> dict:
         d = session_out(s, current, away)

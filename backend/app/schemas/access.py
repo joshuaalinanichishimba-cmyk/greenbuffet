@@ -13,6 +13,9 @@ class LoginIn(BaseModel):
     # screens by accident (a manager signing in on the counter's cashier
     # login, say). Optional, so scripts and older screens still work.
     role_id: str | None = Field(default=None, max_length=40)
+    # A device trusted earlier: its secret lets the emailed code be skipped,
+    # never the password.
+    device_trust: str | None = Field(default=None, max_length=200)
 
 
 class UserOut(BaseModel):
@@ -44,11 +47,24 @@ class LoginOut(BaseModel):
     sent_to: str = ""
     ticket: str = ""
     session_id: str = ""
+    # When the person asked to trust this device: its secret, kept by the
+    # browser for this account, and until when it is trusted.
+    trust_token: str = ""
+    trust_until: str = ""
+    # Whether the code was skipped because this device is trusted.
+    trusted_device: bool = False
+    # The sign-in is in an HttpOnly cookie, not in `token`.
+    cookie_session: bool = False
+    # Seconds the emailed code stays good, for the countdown on screen.
+    code_seconds: int = 0
+    # Whether this person may tick "Trust this device".
+    may_trust: bool = False
 
 
 class CodeIn(BaseModel):
     ticket: str = Field(min_length=10, max_length=1000)
     code: str = Field(min_length=6, max_length=12)
+    trust: bool = False
 
 
 class PasswordIn(BaseModel):

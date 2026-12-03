@@ -87,8 +87,7 @@ def describe_device(user_agent: str) -> tuple[str, str]:
     return device, f"{browser} on {system}" if system else browser
 
 
-def client_ip(request: Request) -> str:
-    return request.client.host if request.client else ""
+from app.core.net import approximate_location, client_ip  # noqa: E402,F401  (one answer everywhere)
 
 
 # ---- sessions ----------------------------------------------------------------
@@ -110,15 +109,53 @@ def start_session(db: Session, user: User, request: Request) -> tuple[str, datet
     db.add(session)
     db.flush()
     if had_any and not seen_before:
-        notify(db, [user], "new_device", "Signed in on a new device",
-               f"{device}, {browser}, at {local_time(moment)}. If this was not you, change your password "
-               "and sign out the other devices.", "/profile/security", level="warn",
-               optional=False)
-        if user.role_id == "owner":
-            notify_owners(db, "new_device", f"{user.name} signed in on a new device",
-                          f"{device}, {browser}.", f"/team/{user.id}", level="warn", exclude=user.id)
+        # The person is told on screen and by email, with a link that shuts
+        # the device out if it was not them; the owners are told too, so a
+        # stranger in any account is noticed by more than one person.
+        from app.core.security import create_not_me_token
+        from app.services import email as mail
+        ip = client_ip(request)
+        where = approximate_location(request)
+        db.add(Notification(user_id=user.id, at=moment, kind="new_device", level="warn",
+                            title="Signed in on a new device",
+                            body=(f"{device}, {browser}, at {local_time(moment)}{', ' + where if where else ''}. "
+                                  "If this was not you, change your "
+                                  "password and sign out the other devices.")[:300], link="/profile/security"))
+        level = owner_alert_level(db)
+        tell_owners = level == "all" or (level == "privileged" and user.role_id in SENSITIVE_FOR_OWNERS)
+        tell_owners = tell_owners and any(o.id != user.id for o in owners(db))
+        mail.send_new_device(db, user, device, browser, local_time(moment), ip,
+                             create_not_me_token(user.id, user.token_version or 0, session.id), owners_told=tell_owners,
+                             where=where)
+        for o in owners(db) if tell_owners else []:
+            if o.id == user.id:
+                continue
+            if wants(o, "new_device"):
+                db.add(Notification(user_id=o.id, at=moment, kind="new_device", level="warn",
+                                    title=f"{user.name} signed in on a new device"[:120],
+                                    body=f"{user.role.label} · {device}, {browser} · {ip}"[:300], link=f"/team/{user.id}"))
+            mail.send_owner_alert(db, o, f"{user.name} signed in on a new device",
+                                  f"{user.role.label} account, {device}, {browser}, at {local_time(moment)}, "
+                                  f"network address {ip or 'unknown'}{' (' + where + ')' if where else ''}. If {user.name.split()[0]} does not "
+                                  "recognise it, end their sessions under Team.")
+    elif had_any and wants_every_sign_in(user):
+        from app.core.security import create_not_me_token
+        from app.services import email as mail
+        mail.send_sign_in_notice(db, user, device, browser, local_time(moment), client_ip(request),
+                                 create_not_me_token(user.id, user.token_version or 0, session.id),
+                                 "you asked to be emailed about every sign-in", where=approximate_location(request))
     token, expires = create_access_token(user.id, user.role_id, user.token_version or 0, session.id, expires)
     return token, expires, session
+
+
+def wants_every_sign_in(user: User) -> bool:
+    """Off unless the person turned it on: an email for every sign-in, not
+    just new devices."""
+    try:
+        prefs = json.loads(user.preferences or "{}")
+    except ValueError:
+        prefs = {}
+    return prefs.get("notify", {}).get("every_sign_in") is True
 
 
 def end_sessions(db: Session, user: User, reason: str, by: str, keep: str | None = None) -> int:
@@ -232,7 +269,8 @@ OPTIONAL_KINDS = {
     "access_changed": "Someone's role or permissions change",
     "failed_logins": "Repeated wrong passwords on an account",
     "security_changed": "Someone's security settings change",
-    "new_device": "An owner signs in on a new device",
+    "new_device": "Someone's account is signed in to on a new device",
+    "every_sign_in": "Email me every time my account is signed in to (off unless turned on)",
     "offline_sales": "An offline sale arrives at a different price, or after its till closed",
     "expenses": "Spending waits for approval, or is voided",
     "food_safety": "A fridge reads out of range, or equipment breaks down",
@@ -287,11 +325,52 @@ def has_two_step(user: User) -> bool:
     return bool(user.totp_enabled or (user.two_step_method == "email" and user.email_verified_at))
 
 
+# ---- security policy, set by the owners -------------------------------------
+PRIVILEGED = ("owner", "it")
+DEFAULT_TWO_STEP_ROLES = "owner,it"
+
+
+def policy(db: Session, key: str, fallback: str) -> str:
+    row = db.get(Setting, key)
+    return row.value if row and row.value.strip() else fallback
+
+
+def two_step_roles(db: Session) -> set[str]:
+    """Roles that must use two-step sign-in. Owners and IT always do; the
+    owners may add others (manager, accountant ...) under Security policy."""
+    chosen = {r.strip() for r in policy(db, "security.two_step_roles", DEFAULT_TWO_STEP_ROLES).split(",") if r.strip()}
+    return chosen | set(PRIVILEGED)
+
+
+def trust_days(db: Session, user: User) -> int:
+    """How many days a device may be trusted for this person: none for owners
+    and IT, and at most seven for anyone, as the owners set it."""
+    if user.role_id in PRIVILEGED:
+        return 0
+    try:
+        days = int(policy(db, "security.trust_days", "7"))
+    except ValueError:
+        days = 7
+    return max(0, min(days, 7))
+
+
+def owner_alert_level(db: Session) -> str:
+    """Which sign-ins the owners hear about by email:
+    'incidents'  only lockouts, suspicious sign-ins and "not me" reports;
+    'privileged' those, plus new devices on owner, IT, manager and accountant accounts (the default);
+    'all'        those, plus a new device on any account."""
+    level = policy(db, "security.owner_alerts", "privileged")
+    return level if level in ("incidents", "privileged", "all") else "privileged"
+
+
+SENSITIVE_FOR_OWNERS = ("owner", "it", "manager", "accountant")
+
+
 def two_step_required(db: Session, user: User) -> bool:
-    """Owners and the IT administrator must use two-step sign-in. The one
-    exception is test sign-in mode on a development machine, which already
-    shares one password."""
-    if user.role_id not in ("owner", "it"):
+    """Owners and the IT administrator must use two-step sign-in, and any role
+    the owners add. The one exception is test sign-in mode on a development
+    machine, which already shares one password."""
+    if user.role_id not in two_step_roles(db):
         return False
     from app.core.config import settings
     test_mode = db.get(Setting, "signin.fill_passwords")

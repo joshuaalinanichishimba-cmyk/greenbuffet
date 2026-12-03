@@ -1,5 +1,5 @@
 import { computed, ref } from 'vue'
-import { api, setToken, getToken, type LoginResult, type User } from '../services/api'
+import { COOKIE_SESSION, api, setToken, getToken, type LoginResult, type User } from '../services/api'
 
 const EXPIRY_KEY = 'gb-token-expires'
 
@@ -67,6 +67,43 @@ function keptMe(): { user: User; permissions: string[] } | null {
 let justTyped = ''
 
 /** The password just used to sign in, once, then forgotten. */
+
+// "Trust this device": a random secret the server gave after a full sign-in,
+// kept per account on this browser. It lets the emailed code be skipped on
+// this device until it expires; it never stands in for the password, and the
+// server stops honouring it after a password change or "not me".
+function trustKey(email: string) {
+  return `gb-trust:${email.trim().toLowerCase()}`
+}
+function trustedSecret(email: string): string | undefined {
+  try {
+    const raw = localStorage.getItem(trustKey(email))
+    if (!raw) return undefined
+    const kept = JSON.parse(raw) as { secret: string; until: string }
+    if (!kept.until || new Date(kept.until).getTime() < Date.now()) {
+      localStorage.removeItem(trustKey(email))
+      return undefined
+    }
+    return kept.secret
+  } catch {
+    return undefined
+  }
+}
+function keepTrust(email: string, secret: string, until: string) {
+  try {
+    localStorage.setItem(trustKey(email), JSON.stringify({ secret, until }))
+  } catch {
+    // Without storage the device is simply not remembered.
+  }
+}
+export function forgetTrust(email: string) {
+  try {
+    localStorage.removeItem(trustKey(email))
+  } catch {
+    // nothing kept
+  }
+}
+
 export function takeSignInPassword(): string {
   const value = justTyped
   justTyped = ''
@@ -93,7 +130,7 @@ export const session = {
   canAny: (...codes: string[]) => codes.some((c) => permissions.value.includes(c)),
 
   async signIn(email: string, password: string, roleId?: string) {
-    const result = await api.login(email, password, roleId)
+    const result = await api.login(email, password, roleId, trustedSecret(email))
     // Held in memory only, for one use: when a temporary password must be
     // changed straight away, the "current password" box is already filled.
     justTyped = result.user.must_change_password ? password : ''
@@ -103,8 +140,9 @@ export const session = {
     return result
   },
 
-  async signInCode(ticket: string, code: string) {
-    const result = await api.loginCode(ticket, code)
+  async signInCode(ticket: string, code: string, trust = false, email = '') {
+    const result = await api.loginCode(ticket, code, trust)
+    if (result.trust_token && email) keepTrust(email, result.trust_token, result.trust_until ?? '')
     session.accept(result)
     return result
   },
@@ -114,7 +152,7 @@ export const session = {
     offline.value = false
     offlineUntil.value = null
     needsOfflineUnlock.value = false
-    setToken(result.token)
+    setToken(result.cookie_session ? COOKIE_SESSION : result.token)
     writeExpiry(result.expires_at)
     user.value = result.user
     permissions.value = result.permissions

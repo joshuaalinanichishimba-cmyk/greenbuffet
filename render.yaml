@@ -65,8 +65,17 @@ services:
         sync: false
       # Email for sign-in codes and reset links (see EMAIL-CONFIGURATION in
       # documentation/CLOUD-DEPLOYMENT-GUIDE.md).
+      # Render's free plan blocks SMTP; brevo sends over HTTPS instead.
+      # EMAIL_TEST_MODE and EMAIL_TEST_RECIPIENT are never set here: the
+      # server refuses them in production.
       - key: EMAIL_MODE
         value: smtp
+      - key: BREVO_API_KEY
+        sync: false
+      # The visitor's real address, set by Render's Cloudflare edge on every
+      # request (X-Forwarded-For can be typed in by the visitor).
+      - key: CLIENT_IP_HEADER
+        value: cf-connecting-ip
       - key: SMTP_HOST
         sync: false
       - key: SMTP_PORT

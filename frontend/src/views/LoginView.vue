@@ -114,23 +114,51 @@ function startResendClock() {
 async function resend() {
   error.value = ''
   try {
-    const r = await api.post<{ ticket: string; sent_to: string }>('/auth/login/resend', { ticket: ticket.value })
+    const r = await api.post<{ ticket: string; sent_to: string; code_seconds?: number }>('/auth/login/resend', { ticket: ticket.value })
     ticket.value = r.ticket
     sentTo.value = r.sent_to
     code.value = ''
     startResendClock()
+    startCodeClock(r.code_seconds ?? 300)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not send a new code.'
   }
 }
 const code = ref('')
 const codeBox = ref<HTMLInputElement | null>(null)
+// "Trust this device": off unless ticked, and only offered to accounts the
+// owners allow it for (never owners or IT).
+const mayTrust = ref(false)
+const trust = ref(false)
+// The emailed code's own clock, so the person sees when it runs out.
+const codeLeft = ref(0)
+let codeTimer: number | undefined
+function startCodeClock(seconds: number) {
+  codeLeft.value = seconds
+  window.clearInterval(codeTimer)
+  if (!seconds) return
+  codeTimer = window.setInterval(() => {
+    codeLeft.value = Math.max(0, codeLeft.value - 1)
+    if (!codeLeft.value) window.clearInterval(codeTimer)
+  }, 1000)
+}
+const codeClock = computed(() => `${Math.floor(codeLeft.value / 60)}:${String(codeLeft.value % 60).padStart(2, '0')}`)
+// Pasting "123 456" or "Your code is 123456" keeps only the digits.
+function pasted(e: ClipboardEvent) {
+  const text = e.clipboardData?.getData('text') ?? ''
+  const digits = text.replace(/\D/g, '')
+  if (digits.length === 6) {
+    e.preventDefault()
+    code.value = digits
+  }
+}
 
 async function submitCode() {
   error.value = ''
   busy.value = true
   try {
-    const result = await session.signInCode(ticket.value, code.value.trim())
+    const typed = code.value.replace(/\s/g, '')
+    const result = await session.signInCode(ticket.value, typed, mayTrust.value && trust.value, email.value)
     remember(result.user.role_id)
     ticket.value = ''
     router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
@@ -155,9 +183,14 @@ async function submit() {
     const result = await session.signIn(email.value, password.value, roleId.value || undefined)
     if (result.needs_code) {
       ticket.value = result.ticket ?? ''
-      codeBy.value = (result as { code_by?: string }).code_by === 'email' ? 'email' : 'app'
-      sentTo.value = (result as { sent_to?: string }).sent_to ?? ''
-      if (codeBy.value === 'email') startResendClock()
+      codeBy.value = result.code_by === 'email' ? 'email' : 'app'
+      sentTo.value = result.sent_to ?? ''
+      mayTrust.value = !!result.may_trust
+      trust.value = false
+      if (codeBy.value === 'email') {
+        startResendClock()
+        startCodeClock(result.code_seconds ?? 300)
+      }
       code.value = ''
       busy.value = false
       await nextTick()
@@ -196,17 +229,32 @@ async function submit() {
 
       <template v-if="ticket">
         <p class="as">Two-step sign-in for <b>{{ email }}</b></p>
-        <p v-if="codeBy === 'email'" class="hint">We emailed a six-digit code to <b>{{ sentTo }}</b>. It works for 5 minutes.
+        <p v-if="codeBy === 'email'" class="hint">We emailed a six-digit code to <b>{{ sentTo }}</b>.
           Nobody at the restaurant will ever ask you for it.</p>
         <label for="code">{{ codeBy === 'email' ? 'Code from the email' : 'Code from your authenticator app' }}</label>
         <input id="code" ref="codeBox" v-model="code" inputmode="numeric" autocomplete="one-time-code"
-               maxlength="9" placeholder="123456" required class="code" />
-        <p class="hint">{{ codeBy === 'email' ? 'No email? Check spam, or type one of your recovery codes.' : 'Lost your phone? Type one of your recovery codes instead.' }}</p>
+               maxlength="11" placeholder="123456" required class="code" @paste="pasted" />
+        <p v-if="codeBy === 'email'" class="hint" aria-live="polite">
+          <template v-if="codeLeft > 0">This code works for another <b>{{ codeClock }}</b>.</template>
+          <template v-else><b>This code has run out.</b> Send a new one below.</template>
+        </p>
+        <details v-if="codeBy === 'email'" class="help">
+          <summary>The email has not come</summary>
+          <p>Emails can take a minute. Look in Spam or Promotions, and check the address above is yours.
+            Then press "Send a new code": only the newest code works. Still nothing? Type one of your recovery
+            codes, or ask an owner or IT to reset your sign-in.</p>
+        </details>
+        <p v-else class="hint">Lost your phone? Type one of your recovery codes instead.</p>
+        <label v-if="mayTrust" class="trust">
+          <input v-model="trust" type="checkbox" />
+          <span>Trust this device (up to 7 days)<small>Only on your own phone or computer, never on a shared till.
+            You will still need your password.</small></span>
+        </label>
         <button v-if="codeBy === 'email'" type="button" class="change" :disabled="resendIn > 0" @click="resend">
           {{ resendIn > 0 ? `Send a new code in ${resendIn} s` : 'Send a new code' }}
         </button>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button class="go" :disabled="busy || code.trim().length < 6">{{ busy ? 'Checking…' : 'Sign in' }}</button>
+        <button class="go" :disabled="busy || code.replace(/\s/g, '').length < 6">{{ busy ? 'Checking…' : 'Sign in' }}</button>
         <button type="button" class="change" @click="ticket = ''; code = ''; error = ''">Back</button>
       </template>
       <template v-else>
@@ -343,6 +391,12 @@ hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 .4rem; width: 
 
 .error { background: color-mix(in srgb, var(--danger) 12%, var(--paper)); color: var(--danger); padding: 0.6rem 0.8rem; border-radius: 10px; font-size: 0.92rem; margin: 0; }
 .hint { font-size: 0.85rem; color: var(--muted); margin: 0.3rem 0 0; }
+.help { font-size: 0.85rem; color: var(--muted); margin: 0.4rem 0 0; }
+.help summary { cursor: pointer; color: var(--text); min-height: 32px; display: flex; align-items: center; }
+.help p { margin: 0.2rem 0 0; }
+.trust { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.8rem 0 0; font-weight: 500; }
+.trust input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
+.trust small { display: block; font-weight: 400; color: var(--muted); font-size: 0.8rem; margin-top: 0.15rem; }
 .code { letter-spacing: .3em; font-weight: 800; font-size: 1.3rem; text-align: center; }
 .offline-way { border-color: var(--warn) !important; color: var(--warn) !important; }
 .install { display: flex; align-items: center; justify-content: center; gap: .45rem; margin-top: .4rem; min-height: 44px;

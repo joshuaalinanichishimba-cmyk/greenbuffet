@@ -10,7 +10,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref } from 'vue'
 import { useRoute } from 'vue-router'
-import { APP_VERSION, ApiError, api, getToken, lastError } from '../services/api'
+import { APP_VERSION, ApiError, api, getToken, lastError, authHeaders } from '../services/api'
 
 const emit = defineEmits<{ close: [] }>()
 const route = useRoute()
@@ -47,7 +47,7 @@ async function upload(ticketId: string, file: File) {
   form.append('file', file)
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
   const r = await fetch(`${base}/tickets/${ticketId}/screenshots`, {
-    method: 'POST', body: form, headers: { Authorization: `Bearer ${getToken()}` },
+    method: 'POST', body: form, headers: authHeaders(),
   })
   if (!r.ok) {
     let detail = 'A picture could not be added.'

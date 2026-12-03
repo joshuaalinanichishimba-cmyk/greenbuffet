@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { api, ApiError } from '../services/api'
+import { api, ApiError, COOKIE_SESSION } from '../services/api'
 import { session, takeSignInPassword } from '../stores/session'
 import logo from '../assets/logo-full.png'
 
@@ -34,7 +34,7 @@ async function submit() {
     const result = await api.changePassword(current.value, next.value)
     // Changing the password ends every other session; this one carries on
     // with the fresh token.
-    session.adoptToken(result.token, result.expires_at)
+    session.adoptToken(result.cookie_session ? COOKIE_SESSION : result.token, result.expires_at)
     if (session.user.value) session.user.value.must_change_password = false
     router.replace('/')
   } catch (e) {

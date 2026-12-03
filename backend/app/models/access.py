@@ -96,6 +96,32 @@ class User(Base, TimestampMixin):
     role: Mapped[Role] = relationship(back_populates="users", lazy="selectin")
 
 
+class TrustedDevice(Base):
+    """A device a person chose to trust after a full sign-in (password and
+    emailed code), so for a few days it asks only for the password.
+
+    Only a hash of the device's secret is kept. It never stands in for the
+    password, never for a suspended account, and never for owners or IT.
+    It stops working when it expires, when it is revoked, or when the
+    account's sign-ins are reset (a password change, a reset link, the
+    "not me" link), because the account's token version is stored with it."""
+
+    __tablename__ = "trusted_devices"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    secret_hash: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
+    device: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    browser: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    ip: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    revoked_why: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+
+
 class UserSession(Base):
     """One sign-in on one device, from sign-in until it ends.
 

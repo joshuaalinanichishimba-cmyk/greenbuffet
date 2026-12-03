@@ -8,7 +8,8 @@ from datetime import datetime, timedelta, timezone
 
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHashError
-from jose import JWTError, jwt
+import jwt
+from jwt import PyJWTError as JWTError
 
 from app.core.config import settings
 
@@ -41,7 +42,9 @@ def create_access_token(
 
 def decode_token(token: str) -> dict | None:
     try:
-        return jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM])
+        # One algorithm, fixed: a token naming any other is refused.
+        return jwt.decode(token, settings.JWT_SECRET, algorithms=[settings.JWT_ALGORITHM],
+                          options={"require": ["exp"]})
     except JWTError:
         return None
 
@@ -67,6 +70,15 @@ def create_ticket(user_id: str, version: int, minutes: int = 5, challenge: str =
     if challenge:
         # The emailed code this ticket waits for; a resend issues a new ticket.
         payload["cid"] = challenge
+    return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
+
+
+def create_not_me_token(user_id: str, version: int, session_id: str, hours: int = 48) -> str:
+    """The "This was not me" link in a new-device email. It can do one thing:
+    end that person's sessions and ask for a new password. It works once,
+    because using it changes the account's token version."""
+    expires = datetime.now(timezone.utc) + timedelta(hours=hours)
+    payload = {"sub": user_id, "purpose": "not_me", "exp": expires, "v": version, "sid": session_id}
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
 

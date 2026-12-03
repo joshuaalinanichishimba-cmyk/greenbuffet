@@ -964,3 +964,24 @@ def email_test(db: Session = Depends(get_db), user: User = Depends(can_view)) ->
     record(db, user.name, "it", "Test email", result["detail"])
     db.commit()
     return result
+
+
+# The proxy headers worth seeing when checking how the server learns a
+# visitor's address. Only this request's own headers are shown, to IT.
+_ADDRESS_HEADERS = ("cf-connecting-ip", "true-client-ip", "x-forwarded-for", "x-real-ip", "cf-ipcountry",
+                    "cf-ipcity", "x-vercel-ip-country", "x-vercel-ip-city", "x-forwarded-proto")
+
+
+@router.get("/it/connection")
+def my_connection(request: Request, _: User = Depends(can_view)) -> dict:
+    """How the server sees the person asking: their address as recorded for
+    sign-ins and limits, where it thinks that is, and the proxy headers that
+    came with this request. For setting CLIENT_IP_HEADER correctly."""
+    from app.core.net import approximate_location, client_ip
+    return {
+        "recorded_address": client_ip(request),
+        "connection_address": request.client.host if request.client else "",
+        "client_ip_header": settings.CLIENT_IP_HEADER,
+        "approximate_location": approximate_location(request),
+        "headers": {h: request.headers.get(h) for h in _ADDRESS_HEADERS if request.headers.get(h)},
+    }

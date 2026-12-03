@@ -10,7 +10,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.33.0'
+export const APP_VERSION = '1.34.1'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -56,12 +56,36 @@ export function getToken(): string | null {
   return token
 }
 
+// When the app and the API share one address (the counter computer, or one
+// hosted domain), the server keeps the sign-in in an HttpOnly cookie that no
+// script on the page can read; the page only remembers that it is signed in,
+// as the marker 'cookie'. Across two addresses (the staging set-up) the
+// browser would not send such a cookie, so a bearer token is used there.
+export const COOKIE_SESSION = 'cookie'
+const SAME_ORIGIN = (() => {
+  try {
+    return new URL(BASE, location.href).origin === location.origin
+  } catch {
+    return false
+  }
+})()
+
+/** The headers that identify this device's sign-in on a request. */
+export function authHeaders(): Record<string, string> {
+  const out: Record<string, string> = {}
+  // Asks for (and allows) the cookie. Pages on other sites cannot add it
+  // without the server's permission, which is what stops them borrowing it.
+  if (SAME_ORIGIN) out['X-GB-Cookie'] = '1'
+  if (token && token !== COOKIE_SESSION) out.Authorization = `Bearer ${token}`
+  return out
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) ?? {}),
   }
-  if (token) headers.Authorization = `Bearer ${token}`
+  Object.assign(headers, authHeaders())
   // A retried write must never charge twice; the server keys on this.
   // A caller that may send the same thing again (a payment retried after a
   // dropped connection) passes its own key, kept until it succeeds.
@@ -162,6 +186,14 @@ export interface LoginResult {
   needs_code?: boolean
   ticket?: string
   session_id?: string
+  code_by?: string
+  sent_to?: string
+  code_seconds?: number
+  may_trust?: boolean
+  trust_token?: string
+  trust_until?: string
+  trusted_device?: boolean
+  cookie_session?: boolean
 }
 
 export interface Role {
@@ -767,15 +799,18 @@ export interface BackupFile {
 
 export const api = {
   health: () => request<{ status: string; database: string; environment: string }>('/health'),
-  login: (email: string, password: string, role_id?: string) =>
-    request<LoginResult>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password, role_id: role_id || null }) }),
+  login: (email: string, password: string, role_id?: string, device_trust?: string) =>
+    request<LoginResult>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, role_id: role_id || null, device_trust: device_trust || null }),
+    }),
   signInRoles: () => request<{ id: string; label: string; sees: string; accounts: { name: string; email: string }[] }[]>('/auth/roles'),
   me: () => request<LoginResult>('/auth/me'),
-  loginCode: (ticket: string, code: string) =>
-    request<LoginResult>('/auth/login/code', { method: 'POST', body: JSON.stringify({ ticket, code }) }),
+  loginCode: (ticket: string, code: string, trust = false) =>
+    request<LoginResult>('/auth/login/code', { method: 'POST', body: JSON.stringify({ ticket, code, trust }) }),
   logout: (sw = false) => request<{ ok: boolean }>('/auth/logout', { method: 'POST', body: JSON.stringify({ switch: sw }) }),
   changePassword: (current_password: string, new_password: string) =>
-    request<{ ok: boolean; token: string; expires_at: string }>('/auth/change-password', {
+    request<{ ok: boolean; token: string; expires_at: string; cookie_session?: boolean }>('/auth/change-password', {
       method: 'POST',
       body: JSON.stringify({ current_password, new_password }),
     }),
@@ -1040,7 +1075,7 @@ export const api = {
     form.append('file', file)
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
     const response = await fetch(`${base}/profile/me/photo`, {
-      method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form,
+      method: 'POST', headers: authHeaders(), body: form,
     })
     if (!response.ok) {
       let detail = 'The photograph could not be stored.'
@@ -1061,7 +1096,7 @@ export const api = {
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
     const response = await fetch(`${base}/settings/files`, {
       method: 'POST',
-      headers: { Authorization: `Bearer ${getToken()}` },
+      headers: authHeaders(),
       body: form,
     })
     if (!response.ok) {
@@ -1098,7 +1133,7 @@ export const api = {
     form.append('file', file)
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
     const response = await fetch(`${base}${path}`, {
-      method: 'POST', headers: { Authorization: `Bearer ${getToken()}` }, body: form,
+      method: 'POST', headers: authHeaders(), body: form,
     })
     if (!response.ok) {
       let detail = 'The file could not be read.'
