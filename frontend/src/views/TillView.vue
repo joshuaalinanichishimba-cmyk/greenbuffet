@@ -10,6 +10,7 @@ import { fileUrl } from '../services/files'
 import { kwacha, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
+import ThermalReceipt from '../components/ThermalReceipt.vue'
 import {
   keepMenu, keepReady, keepReceiptHeader, keptMenu, keptReady, keptReceiptHeader, reachable, sent,
   setAside, syncNow, takeOfflineSale, tryAgain, waiting, type OfflineSale,
@@ -136,6 +137,7 @@ function change(o: Order) {
   placed.value = null
 }
 const receipt = ref<Receipt | null>(null)
+const receiptPrinter = ref<InstanceType<typeof ThermalReceipt> | null>(null)
 
 const shown = computed(() => {
   const term = search.value.trim().toLowerCase()
@@ -665,7 +667,7 @@ async function pay() {
 }
 
 function printReceipt() {
-  window.print()
+  receiptPrinter.value?.print()
 }
 
 function startNextOrder() {
@@ -1092,48 +1094,7 @@ function startNextOrder() {
       @cancel="approval.retry = null"
     />
 
-    <div v-if="receipt" class="print-only receipt">
-      <h2>{{ receipt.business }}</h2>
-      <p>{{ receipt.address }}<br />{{ receipt.phone }}<template v-if="receipt.tpin"><br />TPIN {{ receipt.tpin }}</template></p>
-      <p>
-        {{ receipt.number }}<br />
-        {{ receipt.at }}<br />
-        {{ receipt.order_type }}<template v-if="receipt.customer"> · {{ receipt.customer }}</template><br />
-        Served by {{ receipt.served_by }}
-      </p>
-      <table>
-        <tbody>
-          <tr v-for="(line, i) in receipt.lines" :key="i">
-            <td>
-              {{ line.quantity }} × {{ line.name }}
-              <small v-if="line.options.length"><br />{{ line.options.join(', ') }}</small>
-              <small v-if="line.note"><br />{{ line.note }}</small>
-            </td>
-            <td class="r">{{ kwacha(line.total_ngwee, false) }}</td>
-          </tr>
-        </tbody>
-      </table>
-      <table class="sums">
-        <tbody>
-          <tr v-if="receipt.discount_ngwee">
-            <td>Subtotal</td><td class="r">{{ kwacha(receipt.subtotal_ngwee, false) }}</td>
-          </tr>
-          <tr v-if="receipt.discount_ngwee">
-            <td>Discount</td><td class="r">−{{ kwacha(receipt.discount_ngwee, false) }}</td>
-          </tr>
-          <tr class="grand"><td>TOTAL</td><td class="r">{{ kwacha(receipt.total_ngwee, false) }}</td></tr>
-          <tr v-for="(p, i) in receipt.payments" :key="i">
-            <td>{{ p.is_refund ? 'Refund' : p.label }}<small v-if="p.reference"><br />{{ p.reference }}</small></td>
-            <td class="r">{{ kwacha(p.amount_ngwee, false) }}</td>
-          </tr>
-          <tr v-if="receipt.change_ngwee">
-            <td>Change</td><td class="r">{{ kwacha(receipt.change_ngwee, false) }}</td>
-          </tr>
-          <tr v-if="receipt.vat_ngwee"><td>VAT included</td><td class="r">{{ kwacha(receipt.vat_ngwee, false) }}</td></tr>
-        </tbody>
-      </table>
-      <p class="footer">{{ receipt.footer }}</p>
-    </div>
+    <ThermalReceipt v-if="receipt" ref="receiptPrinter" :receipt="receipt" />
   </AppShell>
 </template>
 
@@ -1208,28 +1169,11 @@ function startNextOrder() {
 .builder > footer { display: flex; justify-content: space-between; align-items: center; margin-top: 1rem; }
 .builder > footer b { font-size: 1.2rem; }
 
-.print-only { display: none; }
 
 @media (min-width: 960px) {
   .till { grid-template-columns: 1fr 340px; }
 }
 
-/* The receipt fits an 80 mm till roll; on A4 it prints at the top left. */
-@page { margin: 4mm; }
-@media print {
-  .screen-only { display: none !important; }
-  .print-only { display: block; font-family: 'Courier New', monospace; width: 72mm; color: #000; background: #fff; }
-  .print-only * { color: #000 !important; }
-  .receipt h2 { text-align: center; margin: 0 0 0.3rem; font-size: 1.1rem; }
-  .receipt p { margin: 0.3rem 0; font-size: 0.78rem; text-align: center; }
-  .receipt table { width: 100%; border-collapse: collapse; font-size: 0.78rem; margin-top: 0.4rem; }
-  .receipt td { padding: 0.12rem 0; vertical-align: top; border: 0; }
-  .receipt .r { text-align: right; white-space: nowrap; }
-  .receipt .sums { border-top: 1px dashed #000; margin-top: 0.4rem; padding-top: 0.3rem; }
-  .receipt .grand td { font-weight: 700; font-size: 0.92rem; padding-top: 0.2rem; }
-  .receipt small { font-size: 0.68rem; }
-  .receipt .footer { margin-top: 0.6rem; border-top: 1px dashed #000; padding-top: 0.3rem; }
-}
 .bar-actions { display: flex; gap: .5rem; flex-wrap: wrap; }
 .held ul { list-style: none; margin: .5rem 0 0; padding: 0; display: grid; gap: .4rem; }
 .held li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap; }
