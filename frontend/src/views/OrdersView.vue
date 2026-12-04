@@ -19,6 +19,7 @@ import { ApiError, api, type Receipt } from '../services/api'
 import { kwacha, kwachaShort, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
+import ThermalReceipt from '../components/ThermalReceipt.vue'
 
 interface Row {
   id: string; number: string; placed: string; customer: string; phone: string
@@ -244,36 +245,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </table>
     </div>
 
-    <!-- the receipt -->
-    <div v-if="receipt" class="sheet-back" @click.self="receipt = null">
-      <section class="sheet slip">
-        <div class="sheet-head">
-          <div>
-            <h2>{{ receipt.number }}</h2>
-            <p class="muted">{{ receipt.at }} · {{ receipt.order_type }} · served by {{ receipt.served_by }}</p>
-          </div>
-          <button class="btn-quiet btn-small" @click="receipt = null">Close</button>
-        </div>
-        <ul class="slip-lines">
-          <li v-for="(line, i) in receipt.lines" :key="i">
-            <span>{{ line.quantity }} × {{ line.name }}
-              <small v-if="line.options.length">{{ line.options.join(', ') }}</small>
-            </span>
-            <b>{{ kwacha(line.total_ngwee) }}</b>
-          </li>
-        </ul>
-        <dl class="totals">
-          <div v-if="receipt.discount_ngwee"><dt>Discount</dt><dd>−{{ kwacha(receipt.discount_ngwee) }}</dd></div>
-          <div class="grand"><dt>Total</dt><dd>{{ kwacha(receipt.total_ngwee) }}</dd></div>
-          <div v-for="(p, i) in receipt.payments" :key="i">
-            <dt>{{ p.is_refund ? 'Refund' : p.label }}<small v-if="p.reference"> {{ p.reference }}</small></dt>
-            <dd>{{ kwacha(p.amount_ngwee) }}</dd>
-          </div>
-          <div v-if="receipt.change_ngwee"><dt>Change</dt><dd>{{ kwacha(receipt.change_ngwee) }}</dd></div>
-          <div v-if="receipt.vat_ngwee"><dt>VAT included</dt><dd>{{ kwacha(receipt.vat_ngwee) }}</dd></div>
-        </dl>
-      </section>
-    </div>
+    <!-- Shared 58/80 mm thermal receipt for reprints. -->
+    <ThermalReceipt v-if="receipt" :receipt="receipt" preview @close="receipt = null" />
 
     <!-- cancel or refund -->
     <div v-if="acting" class="sheet-back" @click.self="acting = null">
