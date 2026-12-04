@@ -154,6 +154,7 @@ class Doc {
 export function receiptBytes(r: Receipt): Uint8Array {
   const d = new Doc(settings().columns)
   d.raw(CENTRE).raw(BOLD_ON).raw(DOUBLE).line(r.business).raw(NORMAL).raw(BOLD_OFF)
+  d.raw(BOLD_ON).wrap('ORDER # ' + r.number).raw(BOLD_OFF)
   if (r.address) d.wrap(r.address)
   if (r.phone) d.line(r.phone)
   if (r.tpin) d.line(`TPIN ${r.tpin}`)
@@ -174,6 +175,7 @@ export function receiptBytes(r: Receipt): Uint8Array {
   if (r.vat_ngwee) d.pair('Includes VAT', money(r.vat_ngwee))
   d.rule()
   if (r.footer) d.raw(CENTRE).wrap(r.footer).raw(LEFT)
+  d.raw(CENTRE).raw(BOLD_ON).wrap('ORDER # ' + r.number).raw(BOLD_OFF).raw(LEFT)
   d.line().raw(CUT)
   return new Uint8Array(d.bytes)
 }
