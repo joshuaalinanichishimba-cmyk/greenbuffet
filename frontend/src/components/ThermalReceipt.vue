@@ -58,15 +58,15 @@ defineExpose({ print })
           <div class="thermal-info">
             <div><span>Receipt reference:</span><b>{{ receipt.number }}</b></div>
             <div><span>Date:</span><b>{{ receipt.at }}</b></div>
-            <div><span>Order:</span><b>{{ receipt.order_type }}</b></div>
+            <div><span>Order type:</span><b>{{ receipt.order_type }}</b></div>
             <div v-if="receipt.customer"><span>Customer:</span><b>{{ receipt.customer }}</b></div>
-            <div v-if="receipt.served_by"><span>Cashier:</span><b>{{ receipt.served_by }}</b></div>
             <div v-if="receipt.status !== 'paid'"><span>Status:</span><b>{{ receipt.status.toUpperCase() }}</b></div>
           </div>
           <div class="thermal-divider"></div>
           <div class="thermal-row thermal-small"><b>QTY / ITEM</b><b>AMOUNT</b></div>
           <div v-for="(line, i) in receipt.lines" :key="i" class="thermal-line">
             <div class="thermal-row"><strong>{{ line.quantity }} × {{ line.name }}</strong><b>{{ kwacha(line.total_ngwee) }}</b></div>
+            <p class="thermal-option">{{ line.quantity }} × {{ kwacha(line.each_ngwee) }} each</p>
             <p v-for="(option, j) in line.options" :key="j" class="thermal-option">+ {{ option }}</p>
             <p v-if="line.note" class="thermal-option">Note: {{ line.note }}</p>
           </div>
@@ -77,7 +77,6 @@ defineExpose({ print })
           <div class="thermal-divider"></div>
           <div v-for="(payment, i) in receipt.payments" :key="i">
             <div class="thermal-row"><span>{{ payment.is_refund ? 'Refund — ' + payment.label : payment.label }}</span><span>{{ kwacha(tendered(payment)) }}</span></div>
-            <p v-if="payment.reference" class="thermal-option">Ref: {{ payment.reference }}</p>
           </div>
           <div v-if="receipt.change_ngwee" class="thermal-row"><strong>CHANGE</strong><strong>{{ kwacha(receipt.change_ngwee) }}</strong></div>
           <div v-if="receipt.vat_ngwee > 0">
@@ -89,8 +88,8 @@ defineExpose({ print })
           <div class="thermal-divider"></div>
           <footer class="thermal-center">
             <p v-if="offline"><b>OFFLINE CASH RECEIPT — SYNC PENDING</b></p>
-            <p>{{ receipt.footer || 'Thank you for dining with Green Buffet.' }}</p>
-            <p>Thank you for visiting Green Buffet.<br />Please come again!</p>
+            <p v-if="receipt.served_by">Served by: {{ receipt.served_by }}</p>
+            <p>{{ receipt.footer || 'Thank you for dining with Green Buffet. Please visit us again!' }}</p>
             <p class="thermal-order-repeat">ORDER # {{ receipt.number }}</p>
           </footer>
         </article>
@@ -130,7 +129,7 @@ defineExpose({ print })
 .thermal-total { margin-top:7px; font-size:1.3em; }
 @page { margin:0; }
 @media print {
-  :global(body > #app) { display:none!important; }
+  :global(body:has(.thermal-root) > #app) { display:none!important; }
   :global(html),:global(body) { padding:0!important; margin:0!important; background:white!important; }
   .thermal-root { display:block!important; position:static!important; padding:0!important; margin:0!important; background:white!important; overflow:visible!important; }
   .thermal-stage { padding:0!important; margin:0!important; box-shadow:none!important; border-radius:0!important; background:white!important; }
