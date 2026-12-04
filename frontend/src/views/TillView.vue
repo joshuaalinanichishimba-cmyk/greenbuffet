@@ -17,6 +17,7 @@ import {
 } from '../services/offline'
 import { busy as saleOpenForUpdates } from '../services/appUpdate'
 import { myPass } from '../services/offlineDevice'
+import { saveThermalReceipt } from '../services/receiptPdf'
 import { printDirect, receiptBytes, ticketBytes, thermalNote } from '../services/thermal'
 
 type CartLine = {
@@ -636,6 +637,8 @@ async function printOffline(sale: OfflineSale, what: 'receipt' | 'ticket') {
     // Straight to a connected receipt printer when there is one; the print
     // window otherwise, so printing never simply fails.
     if (await printDirect(receiptBytes(receipt.value))) return
+    saveThermalReceipt(receipt.value)
+    return
   } else {
     ticket.value = { sale, reprint: before > 0 }
     printMode.value = 'ticket'
