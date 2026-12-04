@@ -334,6 +334,7 @@ export interface Receipt {
   address: string
   phone: string
   tpin?: string
+  vat_number?: string
   vat_registered?: boolean
   number: string
   at: string
