@@ -47,6 +47,7 @@ defineExpose({ print })
           <header class="thermal-center">
             <img :src="logo" alt="" class="thermal-logo" />
             <h2>{{ receipt.business }}</h2>
+            <p class="thermal-order-number">ORDER # {{ receipt.number }}</p>
             <p v-if="receipt.address">{{ receipt.address }}</p>
             <p v-if="receipt.phone">Tel: {{ receipt.phone }}</p>
             <p v-if="receipt.tpin">TPIN: {{ receipt.tpin }}</p>
@@ -55,7 +56,7 @@ defineExpose({ print })
           <div class="thermal-divider"></div>
           <h3 class="thermal-title">SALES RECEIPT</h3>
           <div class="thermal-info">
-            <div><span>Receipt:</span><b>{{ receipt.number }}</b></div>
+            <div><span>Receipt reference:</span><b>{{ receipt.number }}</b></div>
             <div><span>Date:</span><b>{{ receipt.at }}</b></div>
             <div><span>Order:</span><b>{{ receipt.order_type }}</b></div>
             <div v-if="receipt.customer"><span>Customer:</span><b>{{ receipt.customer }}</b></div>
@@ -90,6 +91,7 @@ defineExpose({ print })
             <p v-if="offline"><b>OFFLINE CASH RECEIPT — SYNC PENDING</b></p>
             <p>{{ receipt.footer || 'Thank you for dining with Green Buffet.' }}</p>
             <p>Thank you for visiting Green Buffet.<br />Please come again!</p>
+            <p class="thermal-order-repeat">ORDER # {{ receipt.number }}</p>
           </footer>
         </article>
       </section>
@@ -113,6 +115,9 @@ defineExpose({ print })
 .thermal-center p { margin:3px 0; }
 .thermal-logo { display:block; width:20mm; max-height:16mm; object-fit:contain; filter:grayscale(1) contrast(1.6); margin:0 auto 2mm; }
 .thermal-center h2 { font:bold 14px/1.2 "Courier New",monospace; margin:3px 0; }
+.thermal-order-number { font:bold 18px/1.2 "Courier New",monospace; margin:8px 0!important; overflow-wrap:anywhere; }
+.thermal-order-repeat { font-weight:bold; margin-top:8px!important; }
+.thermal-paper[data-paper="58"] .thermal-order-number { font-size:14px; }
 .thermal-title { font:bold 12px/1.2 "Courier New",monospace; text-align:center; margin:5px 0; }
 .thermal-divider { border-top:1px dashed black; margin:7px 0; }
 .thermal-info > div,.thermal-row { display:flex; gap:5px; justify-content:space-between; align-items:baseline; margin:3px 0; }
