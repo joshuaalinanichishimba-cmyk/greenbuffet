@@ -57,7 +57,7 @@ ALLOWED = {
 
 BUSINESS_KEYS = {
     "business_name": "The Green Buffet",
-    "business_address": "Liberty Mall, Kitwe",
+    "business_address": "Liberty Mall, Lusaka",
     "business_phone": "0960554543 / 0972699005",
     "business_email": "",
     "business_tpin": "",
