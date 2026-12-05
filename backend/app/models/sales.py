@@ -144,8 +144,9 @@ class Order(Base, TimestampMixin):
 
     @property
     def paid_ngwee(self) -> int:
-        # A payment that failed to arrive never paid anything.
-        return sum(p.amount_ngwee for p in self.payments if not p.is_refund and p.status != "failed")
+        # Pending/failed electronic payments are not money received.
+        # Only backend-verified or authorized-reconciled payments count.
+        return sum(p.amount_ngwee for p in self.payments if not p.is_refund and p.status == "confirmed")
 
     @property
     def refunded_ngwee(self) -> int:
