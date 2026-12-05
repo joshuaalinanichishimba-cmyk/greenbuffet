@@ -5,6 +5,7 @@ what was ordered; the server decides what it costs, whether the choices were
 allowed, and whether the money adds up.
 """
 import re
+from contextvars import ContextVar
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
@@ -50,6 +51,11 @@ can_view = requires("pos.use", "orders.view", "reports.view", "books.view")
 can_cancel = requires("orders.cancel")
 can_refund = requires("orders.cancel", "refunds.request")
 ELECTRONIC = ("airtel", "mtn", "zamtel", "card")
+MOBILE_MONEY = ("airtel", "mtn", "zamtel")
+
+# Idempotency-Key is supplied by browsers: its "lenco:" prefix is never proof
+# of a provider-verified payment. Only the private posting helper sets this.
+_TRUSTED_LENCO_POSTING: ContextVar[bool] = ContextVar("greenbuffet_trusted_lenco_posting", default=False)
 
 # Lusaka is UTC+2 with no daylight saving, so a trading day is a fixed window.
 LUSAKA = timezone(timedelta(hours=2))
@@ -634,6 +640,13 @@ def take_payment(
     order_id: str, body: PaymentIn, db: Session = Depends(get_db), user: User = Depends(can_sell),
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
 ):
+    trusted_lenco = _TRUSTED_LENCO_POSTING.get()
+    if (idempotency_key or "").startswith("lenco:") and not trusted_lenco:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Provider payment references are reserved.")
+    if body.method in MOBILE_MONEY and settings.lenco_enabled and not trusted_lenco:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Use the verified Lenco mobile money request when integration is enabled.")
+
     repeated = _seen_before(db, idempotency_key, "payment")
     if repeated:
         taken = db.get(Payment, repeated)
@@ -650,8 +663,8 @@ def take_payment(
         raise HTTPException(status.HTTP_409_CONFLICT, "That order was cancelled.")
     # While the customer's phone is being asked to pay, no other money is
     # taken on the order: if they approved it after paying another way, they
-    # would have paid twice. Lenco's own payment passes (its key says so).
-    if not (idempotency_key or "").startswith("lenco:"):
+    # would have paid twice. Only a server-verified Lenco settlement passes.
+    if not trusted_lenco:
         from app.models.lenco import WAITING_STATES, LencoCollection
         waiting = db.scalar(select(LencoCollection).where(
             LencoCollection.order_id == found.id, LencoCollection.status.in_(WAITING_STATES)))
@@ -798,6 +811,22 @@ def take_payment(
         announce("new", {"order_number": found.number})
     db.refresh(found)
     return _order_out(found)
+
+
+def settle_verified_lenco_payment(order_id: str, body: PaymentIn, *, db: Session,
+                                  user: User, idempotency_key: str) -> OrderOut:
+    """Internal-only posting after the server has verified Lenco status.
+
+    This helper is NOT a FastAPI endpoint; a browser cannot set the private
+    ContextVar merely by inventing an Idempotency-Key starting with lenco:.
+    """
+    if not idempotency_key.startswith("lenco:") or body.method not in MOBILE_MONEY:
+        raise ValueError("Verified Lenco posting requires a mobile-money method and reserved key.")
+    token = _TRUSTED_LENCO_POSTING.set(True)
+    try:
+        return take_payment(order_id, body, db=db, user=user, idempotency_key=idempotency_key)
+    finally:
+        _TRUSTED_LENCO_POSTING.reset(token)
 
 
 def _post_books(db: Session, order: Order, when: date | None = None) -> None:
@@ -1110,6 +1139,9 @@ def confirm_payment(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment not found.")
     if p.status != "pending":
         raise HTTPException(status.HTTP_409_CONFLICT, f"That payment is already {p.status}.")
+    if p.method in MOBILE_MONEY and settings.lenco_enabled:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Verify mobile money through Lenco while the integration is enabled.")
     order = db.get(Order, p.order_id)
     p.status = "confirmed" if body.ok else "failed"
     p.confirmed_by = user.name
