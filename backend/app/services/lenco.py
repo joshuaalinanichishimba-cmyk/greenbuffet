@@ -159,7 +159,7 @@ def apply(db: Session, collection_id: str, data: dict) -> LencoCollection:
     number of times, from the webhook and from the till at once: the row is
     locked, a final state is never changed, and the payment is written under
     an idempotency key of its own."""
-    from app.api.v1.sales import take_payment
+    from app.api.v1.sales import settle_verified_lenco_payment
     from app.schemas.sales import PaymentIn
 
     col = db.scalar(select(LencoCollection).where(LencoCollection.id == collection_id).with_for_update())
@@ -201,7 +201,8 @@ def apply(db: Session, collection_id: str, data: dict) -> LencoCollection:
         return col
 
     amount = to_ngwee(data.get("amount"))
-    currency = str(data.get("currency") or "ZMW").upper()
+    # A missing currency is not proof of ZMW, even for a successful status.
+    currency = str(data.get("currency") or "").upper()
     if amount != col.amount_ngwee or currency != "ZMW":
         _attention(db, col, f"Lenco reports {data.get('amount')} {currency}; the request was "
                             f"K{kwacha_text(col.amount_ngwee)}. Not applied to the order.")
@@ -214,7 +215,7 @@ def apply(db: Session, collection_id: str, data: dict) -> LencoCollection:
     col.status = "applying"
     db.commit()  # keep what Lenco said even if the payment below is refused
     try:
-        take_payment(order_id, PaymentIn(method=operator, amount_ngwee=amount_ngwee, reference=reference,
+        settle_verified_lenco_payment(order_id, PaymentIn(method=operator, amount_ngwee=amount_ngwee, reference=reference,
                                          note=f"Lenco {col.reference}", confirmed=True),
                      db=db, user=cashier, idempotency_key=f"lenco:{collection_id}")
     except HTTPException as refused:
