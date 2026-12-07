@@ -227,6 +227,7 @@ def test_the_sign_in_screen_lists_kinds_of_account_but_no_people():
     rows = api("GET", "/auth/roles").json()
     assert rows and {"id", "label", "sees"} <= set(rows[0])
     assert all("@" not in (r["label"] + r["sees"]) for r in rows)
+    assert all(r.get("accounts") == [] for r in rows), "Public login must not expose staff accounts in test mode"
 
 
 def test_signing_in_as_the_wrong_kind_of_account_is_refused():
