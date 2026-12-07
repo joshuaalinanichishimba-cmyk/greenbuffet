@@ -292,7 +292,7 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     # network, where everyone already knows who works there; the owner can
     # still switch it off in Settings, and the password is always typed.
     setting = db.get(Setting, "signin.show_accounts")
-    show = (setting.value if setting else "true") != "false"
+    show = settings.ENVIRONMENT == "demo" and (setting.value if setting else "true") != "false"
     # Test mode (scripts\test-sign-in.ps1): the shared test password rides
     # along so a tap and Enter signs in, like the demo. Never in production,
     # whatever the switch says.
@@ -304,6 +304,8 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     by_role: dict[str, list[dict]] = {}
     if show:
         for u in users:
+            if u.created_by != "demo":
+                continue
             entry = {"name": u.name, "email": u.email}
             # On the public demo only the invented staff share the test
             # password; a real account (the owner's own) keeps its own and is
