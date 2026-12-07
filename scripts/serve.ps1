@@ -35,7 +35,8 @@ if (-not $SkipBuild) {
     Write-Host '  Building the front end (about a minute)...' -ForegroundColor DarkGray
     Push-Location $frontend
     try {
-        npm run build
+        if (-not $env:VITE_API_BASE_URL) { $env:VITE_API_BASE_URL = '/api/v1' }  # served by the API itself
+    npm run build
         if ($LASTEXITCODE -ne 0) { throw 'The front end did not build. Run .\scripts\update.ps1 and try again.' }
     } finally {
         Pop-Location

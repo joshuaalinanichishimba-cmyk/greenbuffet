@@ -76,8 +76,36 @@ function pagePolicy(apiBase: string): Plugin {
   }
 }
 
-export default defineConfig(({ mode }) => ({
-  plugins: [vue(), offlineFileList(), pagePolicy(loadEnv(mode, __dirname, 'VITE_').VITE_API_BASE_URL ?? '/api/v1')],
+/**
+ * Where the built screens send their requests. A build with no address falls
+ * back to http://localhost:8000, which only exists on a developer's computer, so
+ * every phone says "Cannot reach the server" (the 7 December staging outage).
+ * A real build therefore stops here instead of going live broken.
+ *   - missing            -> stop: set VITE_API_BASE_URL (Vercel project settings,
+ *                           .env.production, or the build scripts, which use /api/v1)
+ *   - points at localhost -> stop, unless the build is for this computer only
+ *                           (GB_LOCAL_BUILD=1, used by the browser tests)
+ *   - anything else      -> must be /path (same address as the screens) or https://
+ */
+function apiAddress(command: string, mode: string): string {
+  const value = (loadEnv(mode, __dirname, 'VITE_').VITE_API_BASE_URL ?? '').trim()
+  if (command !== 'build') return value || '/api/v1'
+  const stop = (why: string) => {
+    throw new Error(`\n\n  The screens were NOT built: ${why}\n` +
+      `  Set VITE_API_BASE_URL. Normally /api/v1 (Vercel relay, or the restaurant computer).\n` +
+      `  Vercel: Project > Settings > Environment Variables. Locally: frontend/.env.production.\n`)
+  }
+  if (!value) stop('VITE_API_BASE_URL is missing, so phones would try to reach localhost.')
+  if (/\/\/(localhost|127\.0\.0\.1|\[::1\])/i.test(value) && process.env.GB_LOCAL_BUILD !== '1')
+    stop(`VITE_API_BASE_URL is ${value}, which only works on this computer.`)
+  if (!value.startsWith('/') && !value.startsWith('https://') && process.env.GB_LOCAL_BUILD !== '1')
+    stop(`VITE_API_BASE_URL is ${value}; it must start with / or https://.`)
+  console.log(`  Screens will talk to the server at: ${value}`)
+  return value
+}
+
+export default defineConfig(({ command, mode }) => ({
+  plugins: [vue(), offlineFileList(), pagePolicy(apiAddress(command, mode))],
   server: {
     port: 5173,
     strictPort: true,

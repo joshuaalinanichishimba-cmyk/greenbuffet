@@ -6,6 +6,8 @@ WORKDIR /build
 COPY frontend/package*.json ./
 RUN npm ci
 COPY frontend/ ./
+# The image serves the screens and the API together, so the API is alongside them.
+ENV VITE_API_BASE_URL=/api/v1
 RUN npm run build
 
 FROM python:3.12-slim AS app

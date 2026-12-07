@@ -24,6 +24,6 @@ Version 1.35.0. Which deployment to use and where its steps are. Nothing here cr
 ## The hosted test system (staging) today
 
 - Render service `greenbuffet-staging-api-mzae` (free plan, Frankfurt), Vercel `greenbuffet-staging.vercel.app`.
-- Deployed by the developer from the `analytics` branch: `scripts\push-to-github.ps1 -Branch analytics`, then a Render deploy, then `npx vercel deploy --prod --build-env VITE_API_BASE_URL=https://greenbuffet-staging-api-mzae.onrender.com/api/v1` from `frontend`.
+- Deployed by the developer from the `analytics` branch: `scripts\push-to-github.ps1 -Branch analytics`, then a Render deploy, then `npx vercel deploy --prod` from `D:\The Green Buffet`. The server address (`VITE_API_BASE_URL=/api/v1`, relayed to Render by `frontend/vercel.json`) is saved in the Vercel project, never typed into the command. Since 1.35.3 a build with no address, or one pointing at localhost, stops with "The screens were NOT built" instead of going live broken.
 - Render does not always deploy by itself on push; start a manual deploy from the dashboard.
 - It sends every email to one test inbox, marked `[SANDBOX TEST for ...]`.

@@ -114,6 +114,7 @@ try {
 Step 'Building the screens'
 Push-Location $frontend
 try {
+    if (-not $env:VITE_API_BASE_URL) { $env:VITE_API_BASE_URL = '/api/v1' }  # served by the API itself
     npm run build --silent
     if ($LASTEXITCODE -ne 0) { Warn 'The screens did not build; the old ones are still being shown. Check the output above.' }
     else { Ok 'built' }
