@@ -30,6 +30,8 @@ const busy = ref(false)
 interface Account { name: string; email: string; password?: string }
 interface Kind { id: string; label: string; sees: string; accounts: Account[] }
 const roles = ref<Kind[]>([])
+const rolesLoading = ref(true)
+const rolesFailed = ref(false)
 const roleId = ref('')
 
 const chosen = computed(() => roles.value.find((r) => r.id === roleId.value) ?? null)
@@ -78,6 +80,12 @@ onMounted(async () => {
   // when the server cannot be reached.
   loadDevice().catch(() => undefined)
   api.get<{ environment?: string }>('/health').then((h) => { demo.value = h.environment === 'demo' }).catch(() => undefined)
+  await loadRoles()
+})
+
+async function loadRoles() {
+  rolesLoading.value = true
+  rolesFailed.value = false
   try {
     roles.value = await api.signInRoles()
     let saved = ''
@@ -87,15 +95,18 @@ onMounted(async () => {
       /* private window */
     }
     const kind = roles.value.find((r) => r.id === saved)
-    if (kind) {
+    if (kind && !roleId.value && !email.value && !password.value && !busy.value) {
       roleId.value = kind.id
       if (kind.accounts.length === 1) choosePerson(kind.accounts[0])
     }
   } catch {
     // Without the list, sign-in still works: the role is simply not checked.
     roles.value = []
+    rolesFailed.value = true
+  } finally {
+    rolesLoading.value = false
   }
-})
+}
 
 // Two-step sign-in: after the password, the six-digit code from the phone.
 const ticket = ref('')
@@ -273,6 +284,8 @@ async function submit() {
       <RouterLink to="/forgot-password" class="forgot">Forgot your password?</RouterLink>
       </template>
 
+      <p v-if="rolesLoading && !ticket" class="hint" role="status">Loading account types… You can enter your email and password now.</p>
+      <p v-if="rolesFailed && !ticket" class="hint" role="status">Account types could not load. You can still sign in. <button type="button" class="change" @click="loadRoles">Retry</button></p>
       <template v-if="roles.length && !ticket">
         <hr />
         <p class="label" id="kinds">I am signing in as</p>
@@ -290,7 +303,7 @@ async function submit() {
               <small v-if="r.accounts.length === 1" class="who">{{ r.accounts[0].name }} · {{ r.accounts[0].email }}</small>
               <small v-if="r.accounts.length === 1 && r.accounts[0].password" class="who test-pw">
                 Test password: <code>{{ r.accounts[0].password }}</code></small>
-              <small v-else-if="!r.accounts.length" class="who none">No account yet. Ask the owner to make one.</small>
+              <small v-else-if="!r.accounts.length" class="who none">Enter your account email to sign in.</small>
             </button>
             <div v-if="r.id === roleId && r.accounts.length > 1" class="people">
               <button
@@ -308,7 +321,7 @@ async function submit() {
           Tap a card and the email and test password are filled in, then press Sign in.
         </p>
         <p class="hint">
-          Tap your card and your email is filled in; type your password and sign in. Each kind of
+          Choose your account type, enter your email and password, and sign in. Each kind of
           account only sees what it is allowed to, and the server checks your account really is the
           kind you chose.
         </p>
