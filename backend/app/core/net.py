@@ -65,8 +65,10 @@ def approximate_location(request) -> str:
         pass
     if not settings.CLIENT_IP_HEADER.strip():
         return ""  # no trusted proxy: any location header could be made up
-    city = (request.headers.get("cf-ipcity") or request.headers.get("x-vercel-ip-city") or "").strip()
-    code = (request.headers.get("cf-ipcountry") or request.headers.get("x-vercel-ip-country") or "").strip().upper()
+    # Vercel's headers first: when the app relays the API through Vercel, the
+    # Cloudflare headers describe Vercel's own server, not the visitor.
+    city = (request.headers.get("x-vercel-ip-city") or request.headers.get("cf-ipcity") or "").strip()
+    code = (request.headers.get("x-vercel-ip-country") or request.headers.get("cf-ipcountry") or "").strip().upper()
     if code in ("", "XX", "T1"):
         code = ""
     country = COUNTRIES.get(code, code)

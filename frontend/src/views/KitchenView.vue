@@ -266,10 +266,17 @@ let poll: number | undefined
 let clock: number | undefined
 let lastPoll = 0
 
+// Behind Vercel's relay (the API on the app's own address, /api/v1) live
+// sockets cannot pass, so after a few failed tries the board stops trying and
+// relies on its poll, which keeps it at most a few seconds behind.
+let socketFailures = 0
+
 function connect() {
   const token = getToken()
-  if (!token) return
-  const base = (import.meta.env.VITE_API_BASE_URL ?? `${location.origin}/api/v1`).replace(/^http/, 'ws')
+  if (!token || socketFailures >= 3) return
+  let api = import.meta.env.VITE_API_BASE_URL ?? '/api/v1'
+  if (api.startsWith('/')) api = location.origin + api
+  const base = api.replace(/^http/, 'ws')
   try {
     // With the sign-in in an HttpOnly cookie, the browser sends it with the
     // socket itself; only a bearer token travels in the address.
@@ -278,7 +285,10 @@ function connect() {
   } catch {
     return
   }
-  socket.onopen = () => (live.value = true)
+  socket.onopen = () => {
+    live.value = true
+    socketFailures = 0
+  }
   socket.onmessage = (message) => {
     try {
       const data = JSON.parse(message.data)
@@ -291,6 +301,7 @@ function connect() {
     }
   }
   socket.onclose = () => {
+    if (!live.value) socketFailures += 1
     live.value = false
     socket = null
   }

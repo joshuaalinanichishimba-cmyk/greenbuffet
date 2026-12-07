@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.models.ops import ErrorRecord, FeatureControl, SecurityEvent
 
-APP_VERSION = "1.35.1"
+APP_VERSION = "1.35.2"
 
 # key: (default, label, what it means for the restaurant)
 CONTROLS = {

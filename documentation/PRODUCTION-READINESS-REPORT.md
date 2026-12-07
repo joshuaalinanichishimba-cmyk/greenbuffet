@@ -94,6 +94,7 @@ Severity: Critical, High, Medium, Low. All found or confirmed in this work unles
 | ISS-15 | Bearer token in browser storage on two-domain hosting | Medium | front end | XSS exposure | — | CSP; Option B removes it | Mitigated | — | — |
 | ISS-16 | Email inside the request | Low | `email.py` | slow provider slows that request | — | — | Open (roadmap) | — | — |
 | ISS-17 | Kitchen live updates per process | Low | `kitchen.py` | with 2 workers, up to 10 s delay | — | poll fallback | Accepted | — | — |
+| ISS-19 | Airtel Zambia refuses connections to Render's addresses | High (launch) | hosting | staff on Airtel cannot reach a server on Render directly, with or without a custom domain | `Test-NetConnection 216.24.57.18 -Port 443` on Airtel: refused | 1.35.2 relays the API through the app's Vercel address | Fixed for staging | stand-in relay test; to confirm on Airtel | production must keep a relay (Vercel Pro) or host where Airtel connects; test MTN and Zamtel too |
 | ISS-18 | Real email delivery unconfirmed | High (launch) | staging config | no codes, no sign-in for owners | owner reported no codes | Brevo key set by owner; sends accepted (201) | Open | owner to check Brevo logs and Spam | — |
 
 ## Checkpoint (directive section 73)
