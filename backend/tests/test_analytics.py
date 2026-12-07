@@ -269,17 +269,19 @@ def test_who_sees_what():
 
 def test_targets_keep_history_and_never_reach_back():
     owner = login(**OWNER)
-    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    business_today = datetime.now(LUSAKA).date()
+    yesterday = (business_today - timedelta(days=1)).isoformat()
     past = api("POST", "/analytics/targets", owner, json={"metric": "average_order", "value": 9000,
                                                           "effective_from": yesterday, "reason": "Back-dating"})
     assert past.status_code == 422
     first = api("POST", "/analytics/targets", owner, json={"metric": "average_order", "value": 9000,
-                                                           "effective_from": date.today().isoformat(),
+                                                           "effective_from": business_today.isoformat(),
                                                            "reason": "Owners' plan for the month"})
     second = api("POST", "/analytics/targets", owner, json={"metric": "average_order", "value": 9500,
-                                                            "effective_from": date.today().isoformat(),
+                                                            "effective_from": business_today.isoformat(),
                                                             "reason": "Raised after review"})
-    assert first.status_code == second.status_code == 201
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
     t = section(owner, "targets", period="today")
     assert [c["value"] for c in t["changes"] if c["metric"] == "average_order"][:2] == [9500, 9000]
     row = next(r for r in t["progress"] if r["metric"] == "average_order")
