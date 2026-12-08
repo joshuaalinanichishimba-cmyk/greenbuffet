@@ -3,7 +3,7 @@
 
   The server gives the same answer whether or not the address has an
   account (so this page cannot be used to find out who works here), and a
-  link only goes to a confirmed address of an active account. So this page
+  link only goes to the address saved on an active account. So this page
   never says a link exists and never counts one down: the only clock is the
   wait before another request may be made, which is the same for everyone
   and comes from the server.
@@ -101,7 +101,7 @@ function changeEmail() {
     <details class="help">
       <summary>Can't use your email?</summary>
       <ul>
-        <li>The link only goes to the email address registered and confirmed on your account.</li>
+        <li>The link only goes to the email address saved on your account, never to another one.</li>
         <li>If you no longer have that mailbox, ask an owner. They will confirm who you are and give you a temporary
           password, which you replace when you next sign in.</li>
       </ul>

@@ -844,7 +844,12 @@ class ForgotIn(BaseModel):
 @router.post("/password/forgot")
 def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> dict:
     """Always the same answer, so it cannot be used to find out who has an
-    account. A link goes only to a confirmed address of an active account."""
+    account. A link goes to the address of an active account: the address
+    saved on that account, never one typed here that is not an account's.
+    Before 1.37.1 the address also had to be confirmed already, which left
+    people whose address was entered for them (by an owner, or at set-up)
+    with no way back in. Opening the link proves the mailbox, so a reset
+    made with it confirms the address."""
     email = body.email.strip().lower()
     # The same answer, and the same countdown, whether or not a link went out.
     # No countdown of a link here: one may not have been made. Only the
@@ -855,11 +860,11 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> d
               "resend_after_seconds": mail.RESEND_SECONDS,
               # Kept for clients older than 1.36.0; not a countdown of a real link.
               "expires_in_seconds": mail.RESET_MINUTES * 60}
-    user = db.scalar(select(User).where(User.email == email))
+    user = db.scalar(select(User).where(func.lower(User.email) == email))
     from app.services.ops import security_event
     security_event(db, "password_reset_asked", "low", "Reset link requested", account=email,
                    ip=client_ip(request), path=request.url.path, every_seconds=60)
-    if user and user.is_active and user.email_verified_at:
+    if user and user.is_active and user.email and "@" in user.email:
         try:
             _, token = mail.issue(db, user, "reset", user.email, link=True)
             mail.send_reset(db, user, token)
@@ -919,6 +924,9 @@ def reset(body: ResetIn, db: Session = Depends(get_db)) -> dict:
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
     user.token_version = (user.token_version or 0) + 1
+    if user.email_verified_at is None:
+        # The link reached this mailbox and was used: the address is confirmed.
+        user.email_verified_at = mail.now()
     end_sessions(db, user, "password", "password reset")
     mail.cancel_all(db, user)
     db.query(LoginAttempt).filter(LoginAttempt.email == user.email, LoginAttempt.succeeded.is_(False)).delete()

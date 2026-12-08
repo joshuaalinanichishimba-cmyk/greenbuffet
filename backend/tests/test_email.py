@@ -216,6 +216,26 @@ def test_reset_link_works_once_and_ends_every_session(owner):
     assert login(u["email"], new_pw)["token"]
 
 
+def test_an_unconfirmed_address_gets_its_link_and_using_it_confirms_the_address(owner):
+    """1.37.1: an address entered for someone (by an owner, or at set-up) gets
+    the reset link before it is confirmed; using the link confirms it. A typed
+    address that is not an account's still gets nothing."""
+    u = make_user(owner)
+    with SessionLocal() as db:
+        assert db.get(User, u["id"]).email_verified_at is None
+    stranger = f"nobody-{uuid.uuid4().hex[:5]}@test.zm"
+    api("POST", "/auth/password/forgot", json={"email": stranger})
+    with pytest.raises(AssertionError):
+        last_mail(stranger)
+    api("POST", "/auth/password/forgot", json={"email": u["email"]})
+    token = re.search(r"token=([\w-]+)", last_mail(u["email"])[1]).group(1)
+    new_pw = "Kp-" + uuid.uuid4().hex[:12]
+    assert api("POST", "/auth/password/reset", json={"token": token, "new_password": new_pw}).status_code == 200
+    with SessionLocal() as db:
+        assert db.get(User, u["id"]).email_verified_at is not None
+    assert login(u["email"], new_pw)["token"]
+
+
 def test_expired_reset_link_is_refused(owner):
     u = make_user(owner)
     confirm_address(u)
@@ -275,14 +295,17 @@ def test_a_newer_link_replaces_the_older_one(owner):
     assert api("POST", "/auth/password/reset", json={"token": new, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 200
 
 
-def test_no_link_goes_to_an_unconfirmed_address_and_the_answer_is_the_same(owner):
+def test_an_unconfirmed_address_gets_the_same_answer_and_its_own_link_only(owner):
+    """Since 1.37.1 the account's own address gets the link even unconfirmed;
+    the answer is still the same as for an address with no account."""
     u = make_user(owner)  # address never confirmed
+    stranger = f"nobody-{uuid.uuid4().hex[:5]}@test.zm"
     before = len(list(MAIL.glob("*.eml")))
     a = api("POST", "/auth/password/forgot", json={"email": u["email"]}).json()
-    b = api("POST", "/auth/password/forgot", json={"email": f"nobody-{uuid.uuid4().hex[:5]}@test.zm"}).json()
+    b = api("POST", "/auth/password/forgot", json={"email": stranger}).json()
     assert a == b
-    assert not any(email.message_from_bytes(p.read_bytes())["To"] == u["email"]
-                   for p in sorted(MAIL.glob("*.eml"))[before:])
+    sent_to = [email.message_from_bytes(p.read_bytes())["To"] for p in sorted(MAIL.glob("*.eml"))[before:]]
+    assert u["email"] in sent_to and stranger not in sent_to
 
 
 def test_a_suspended_account_cannot_use_a_link(owner):

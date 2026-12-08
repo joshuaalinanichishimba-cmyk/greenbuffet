@@ -115,15 +115,13 @@ def test_only_an_owner_recovers_a_lost_email_and_the_new_address_is_not_trusted(
         assert t.email == new and t.email_verified_at is None
     # Every session of the account ended.
     assert api("GET", "/auth/me", u["token"]).status_code == 401
-    # No reset link goes to the unconfirmed address.
+    # Since 1.37.1 a reset link goes to the account's own address even before
+    # it is confirmed (opening it proves the mailbox); still only that address.
+    api("POST", "/auth/password/forgot", json={"email": new.upper()})
     with SessionLocal() as db:
-        before = db.scalar(select(EmailChallenge.id).where(EmailChallenge.user_id == u["id"],
-                                                           EmailChallenge.purpose == "reset"))
-    api("POST", "/auth/password/forgot", json={"email": new})
-    with SessionLocal() as db:
-        after = db.scalar(select(EmailChallenge.id).where(EmailChallenge.user_id == u["id"],
-                                                          EmailChallenge.purpose == "reset"))
-    assert before == after
+        links = db.scalars(select(EmailChallenge).where(EmailChallenge.user_id == u["id"],
+                                                        EmailChallenge.purpose == "reset")).all()
+    assert len(links) == 1 and links[0].email == new
 
 
 def test_one_owner_cannot_move_the_other_owners_email_alone():
