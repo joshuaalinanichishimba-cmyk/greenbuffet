@@ -8,11 +8,14 @@
 # 4. Starts the server, then tops up the made-up trade in the background.
 set -e
 python -m app.migrate
+# Owner locked out and no command line here: OWNER_RECOVERY_PASSWORD in the
+# hosting settings (see app/recover_owner.py). Does nothing when it is not set.
 python -m app.recover_owner || true
 # The shared test password is never filled in on a hosted copy, and staging
 # refuses to start while that switch is on: make sure it is off (harmless
 # when it already is; it changes no password).
 python -m app.test_sign_in --off > /dev/null || true
+# The shared test password is in the code: no made-up account keeps it here.
 python -m app.rotate_shared_password || true
 python -m app.retire_authenticator || true
 python -m app.bootstrap_owner || true

@@ -45,7 +45,7 @@ def main() -> int:
             print("Test sign-in is off. Everyone types their password again.")
             print("Before real use, give each person their own password under Staff & roles.")
             print("Owners: two-step sign-in is now required. At your next sign-in you will be asked")
-            print("to set it up with an authenticator app on your phone. Have it ready.")
+            print("to confirm your email address and turn on email codes.")
             return 0
         if not settings.test_sign_in_allowed:
             print(f"Refused: this computer is set to {settings.ENVIRONMENT}. Test sign-in is only for trying the system out.")
