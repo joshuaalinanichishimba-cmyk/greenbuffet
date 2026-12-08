@@ -12,6 +12,29 @@ export const updateReady = ref(false)
 export const workerState = ref<'none' | 'registering' | 'active' | 'unsupported' | 'failed'>('none')
 export const busy = ref(false)
 let registration: ServiceWorkerRegistration | null = null
+let checking = false
+
+/** Mobile browsers suspend background timers; check when installed PWAs resume.
+ * Never clear local records or force a reload while an order is open. */
+async function checkForUpdates() {
+  if (checking || !navigator.onLine || !registration) return
+  checking = true
+  try {
+    await registration.update()
+    if (registration.waiting && navigator.serviceWorker.controller) updateReady.value = true
+  } catch {
+    // Keep the current offline app usable when the network is unavailable.
+  } finally {
+    checking = false
+  }
+}
+
+function onAppVisible() {
+  if (document.visibilityState === 'visible') void checkForUpdates()
+}
+function onNetworkBack() {
+  void checkForUpdates()
+}
 
 function watchFor(reg: ServiceWorkerRegistration) {
   registration = reg
@@ -34,8 +57,12 @@ export function registerWorker() {
     navigator.serviceWorker.register('/sw.js').then((reg) => {
       workerState.value = 'active'
       watchFor(reg)
-      // Looks for a new version every half hour while the app stays open.
-      window.setInterval(() => reg.update().catch(() => undefined), 30 * 60_000)
+      void checkForUpdates()
+      // Installed mobile PWAs may remain open across many suspended sessions.
+      document.addEventListener('visibilitychange', onAppVisible)
+      window.addEventListener('focus', onNetworkBack)
+      window.addEventListener('online', onNetworkBack)
+      window.setInterval(() => void checkForUpdates(), 30 * 60_000)
     }, () => (workerState.value = 'failed'))
     let reloading = false
     navigator.serviceWorker.addEventListener('controllerchange', () => {
