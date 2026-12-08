@@ -249,8 +249,12 @@ tr.chosen td { background: var(--leaf-soft); }
 .payslip { display: none; }
 @media (min-width: 760px) { .grid { grid-template-columns: repeat(4, 1fr); } .span2 { grid-column: span 2; grid-row: span 2; } }
 @media print {
+  /* The signed-in layout lives outside this scoped view; hide all other content. */
+  :global(.shell .page > :not(.payslip)) { display: none !important; }
+  :global(.shell .page > .payslip) { display: block !important; }
+  :global(.shell .top), :global(.shell .side), :global(.shell .scrim) { display: none !important; }
   .screen-only, :global(header), :global(nav), :global(.expiry) { display: none !important; }
-  .payslip { display: block; max-width: 140mm; font-size: 11pt; color: #000; }
+  .payslip { display: block !important; max-width: 140mm; font-size: 11pt; color: #000; }
   .payslip h2 { margin: 0; }
   .payslip table { width: 100%; border: 0; border-collapse: collapse; margin-top: 0.6rem; background: none; }
   .payslip td { border: 0; padding: 0.15rem 0; }
