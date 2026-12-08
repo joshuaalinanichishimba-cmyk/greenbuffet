@@ -38,7 +38,26 @@ interface DemoAccount { name: string; email: string; password?: string }
 interface Kind { id: string; label: string; accounts: DemoAccount[] }
 const demo = ref(false)
 const demoKinds = ref<Kind[]>([])
+// The hosted test system's made-up accounts and their password, shown on
+// this page when the server is set to (DEMO_PUBLIC_PASSWORD). Never a real
+// person's account: the server decides which are listed.
+const shown = ref<{ password: string; accounts: { name: string; email: string; role_label: string }[] } | null>(null)
+async function loadShown() {
+  try {
+    const r = await api.get<{ password: string; accounts: { name: string; email: string; role_label: string }[] }>('/auth/demo/public')
+    shown.value = r.accounts.length ? r : null
+  } catch {
+    shown.value = null
+  }
+}
+function signInAs(a: { email: string }) {
+  if (!shown.value || busy.value) return
+  email.value = a.email
+  password.value = shown.value.password
+  submit()
+}
 async function loadDemo() {
+  loadShown()
   try {
     const h = await api.get<{ environment?: string }>('/health')
     demo.value = h.environment === 'demo'
@@ -204,6 +223,20 @@ async function submit() {
       <RouterLink to="/forgot-password" class="forgot">Forgot your password?</RouterLink>
     </form>
 
+    <section v-if="shown" class="shown" aria-labelledby="shown-title">
+      <h2 id="shown-title">Demo accounts</h2>
+      <p class="muted-note">Made-up staff and data for trying the system. Every account below uses the password
+        <code class="pw">{{ shown.password }}</code>. Tap one to sign in.</p>
+      <ul class="shown-list">
+        <li v-for="a in shown.accounts" :key="a.email">
+          <button type="button" class="shown-account" :disabled="busy" @click="signInAs(a)">
+            <span class="shown-role">{{ a.role_label }}</span>
+            <span class="shown-email">{{ a.email }}</span>
+          </button>
+        </li>
+      </ul>
+    </section>
+
     <details v-if="demo && demoKinds.length" class="help">
       <summary>Demonstration accounts</summary>
       <p class="muted-note">Made-up staff for trying the system. Pick one to fill in its email.</p>
@@ -270,6 +303,19 @@ async function submit() {
 </template>
 
 <style scoped>
+.shown { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line, #e3e8e1); }
+.shown h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
+.shown .pw { font-weight: 700; padding: 0.1rem 0.35rem; border-radius: 6px; background: var(--chip, #eef4ec); user-select: all; }
+.shown-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.45rem; }
+.shown-account {
+  width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; text-align: left;
+  min-height: 44px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid var(--line, #d9e3d6);
+  background: var(--card, #fff); color: inherit; cursor: pointer;
+}
+.shown-account:hover:not(:disabled), .shown-account:focus-visible { border-color: var(--green, #2e7d32); }
+.shown-role { font-weight: 700; }
+.shown-email { color: var(--muted, #5b6b58); font-size: 0.9rem; overflow-wrap: anywhere; text-align: right; }
+
 .forgot { justify-self: center; color: var(--green-deep); font-weight: 600; font-size: .92rem; min-height: 40px; display: inline-flex; align-items: center; }
 .code { letter-spacing: .35em; font-weight: 800; font-size: 1.35rem; text-align: center; }
 .trust { display: flex; gap: .6rem; align-items: flex-start; font-weight: 500; font-size: .92rem; }

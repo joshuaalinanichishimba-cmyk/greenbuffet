@@ -238,7 +238,11 @@ function signOut() {
 // A made-up account opened from the private demo link: back to the list.
 const isDemo = computed(() => !!session.user.value?.demo)
 function switchDemo() {
-  askSignOut(() => router.replace('/demo'))
+  // Back to the private link's list if that is how they came; otherwise to
+  // the sign-in page, which lists the demo accounts when the server shows them.
+  let viaLink = false
+  try { viaLink = !!sessionStorage.getItem('gb-demo-key') } catch { /* no storage */ }
+  askSignOut(() => router.replace(viaLink ? '/demo' : '/login'))
 }
 
 // Back: the previous page in this app, or the home page when there is none

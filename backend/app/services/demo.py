@@ -7,9 +7,13 @@ it sits after "#" so it never reaches a server log, and wrong keys are
 counted and slowed down.
 
 Only made-up accounts are offered: created by the demo, seed or starter
-scripts, on a made-up email domain (EMAIL_TEST_DOMAINS), and never confirmed
-by email. An account added by a person on the Team screen never is, and nor
-is a script's account whose address was later changed to a real mailbox. A real person's account, including
+scripts and on a made-up email domain (EMAIL_TEST_DOMAINS, e.g. greenbuffet.zm,
+where nobody has a mailbox). An account added by a person on the Team screen
+never is, and nor is a script's account whose address was later changed to a
+real mailbox. (The demo script may mark its made-up addresses as confirmed
+for the emailed-code demo; that does not make them real, so it is not a test.)
+Accounts that must choose a new password first are not offered: a demo
+account may not change a password, so it would be stuck. A real person's account, including
 the owner's, is never listed and can never be signed in to this way.
 
 A demo account can look at everything its role can and use the day-to-day
@@ -49,7 +53,7 @@ _SAFE = ("GET", "HEAD", "OPTIONS")
 def is_demo_account(db: Session, user: User) -> bool:
     """Made by a script, never by a person. Only counts while the demo link is
     switched on, so nothing changes for anyone on a system without one."""
-    if not settings.demo_link_on or user.created_by not in MADE_BY_SCRIPTS or user.email_verified_at is not None:
+    if not settings.demo_on or user.created_by not in MADE_BY_SCRIPTS:
         return False
     domain = (user.email or "").strip().lower().rpartition("@")[2]
     listed = {d.strip().lower() for d in settings.EMAIL_TEST_DOMAINS.split(",") if d.strip()}
@@ -93,7 +97,8 @@ ROLE_ORDER = ("owner", "manager", "cashier", "kitchen", "accountant", "analyst",
 
 
 def accounts(db: Session) -> list[User]:
-    people = [u for u in db.scalars(select(User).where(User.is_active.is_(True))).all() if is_demo_account(db, u)]
+    people = [u for u in db.scalars(select(User).where(User.is_active.is_(True), User.must_change_password.is_(False))).all()
+              if is_demo_account(db, u)]
     rank = {r: i for i, r in enumerate(ROLE_ORDER)}
     people.sort(key=lambda u: (rank.get(u.role_id, 99), u.name))
     return people

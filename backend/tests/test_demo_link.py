@@ -6,9 +6,8 @@ a demo key; the usual one on 18000 has none. Same test database.
 What these prove:
 - without the right key nothing is listed, wrong keys are slowed down, and a
   server with no key has no demo link at all;
-- only accounts made by the scripts, on a made-up domain and never confirmed
-  are listed or can be opened; an account a person added, or one with a
-  confirmed (real) address, never;
+- only accounts made by the scripts and on a made-up domain are listed or
+  can be opened; an account a person added, or one on a real domain, never;
 - a demo account signs in with one tap, its screens work, and the server
   refuses it every change to accounts, passwords, email, settings, owner
   approvals and IT controls;
@@ -65,12 +64,13 @@ def _owner_token():
     return r.json()["token"]
 
 
-def _demo_user(email_domain="greenbuffet.zm", created_by="demo", confirmed=False, role="cashier") -> str:
+def _demo_user(email_domain="greenbuffet.zm", created_by="demo", confirmed=False, role="cashier",
+               must_change=False) -> str:
     with SessionLocal() as db:
         from app.core.security import hash_password
         u = User(name=f"Demo {role} {uuid.uuid4().hex[:4]}", email=f"demo-{uuid.uuid4().hex[:8]}@{email_domain}",
                  password_hash=hash_password(secrets.token_urlsafe(16)), role_id=role, is_active=True,
-                 must_change_password=False, created_by=created_by,
+                 must_change_password=must_change, created_by=created_by,
                  email_verified_at=datetime.now(timezone.utc) if confirmed else None)
         db.add(u)
         db.commit()
@@ -85,17 +85,19 @@ def test_no_key_no_link(demo_server):
 def test_only_made_up_accounts_are_listed(demo_server):
     made_up = _demo_user()
     real_domain = _demo_user(email_domain="gmail.com")
-    confirmed = _demo_user(confirmed=True)
+    real_confirmed = _demo_user(email_domain="gmail.com", confirmed=True)
+    made_up_confirmed = _demo_user(confirmed=True)     # the demo script does this for the emailed-code demo
     by_a_person = _demo_user(created_by="Owner")
     owner_role = _demo_user(role="owner")
+    stuck = _demo_user(must_change=True)
     r = requests.post(demo_server + "/auth/demo/accounts", json={"key": KEY}, timeout=20)
     assert r.status_code == 200, r.text
     ids = {a["id"] for a in r.json()["accounts"]}
-    assert made_up in ids and owner_role in ids
-    assert not ids & {real_domain, confirmed, by_a_person}
+    assert made_up in ids and owner_role in ids and made_up_confirmed in ids
+    assert not ids & {real_domain, real_confirmed, by_a_person, stuck}
     assert all(set(a) == {"id", "name", "role_id", "role_label"} for a in r.json()["accounts"]), "more than a name shown"
     # A real account cannot be opened from the link even by its id.
-    for other in (real_domain, confirmed, by_a_person):
+    for other in (real_domain, real_confirmed, by_a_person):
         s = requests.post(demo_server + "/auth/demo/sign-in", json={"key": KEY, "user_id": other}, timeout=20)
         assert s.status_code == 403
 
@@ -144,3 +146,57 @@ def test_wrong_keys_are_slowed_down(demo_server):
     assert codes[-1] == 429
     # Even the right key waits once the limit is reached from that address.
     assert requests.post(demo_server + "/auth/demo/accounts", json={"key": KEY}, timeout=10).status_code == 429
+
+
+# ---- accounts and password shown on the sign-in page (DEMO_PUBLIC_PASSWORD) -----------
+
+PUBLIC_BASE = "http://127.0.0.1:18002/api/v1"
+SHOWN = "Demo-" + secrets.token_hex(6)
+
+
+@pytest.fixture(scope="module")
+def public_server():
+    env = dict(os.environ, DEMO_PUBLIC_PASSWORD=SHOWN)
+    backend = Path(__file__).resolve().parents[1]
+    proc = subprocess.Popen([sys.executable, "-m", "uvicorn", "app.main:app", "--host", "127.0.0.1", "--port", "18002"],
+                            cwd=backend, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        for _ in range(60):
+            try:
+                if requests.get(PUBLIC_BASE + "/health", timeout=2).status_code == 200:
+                    break
+            except requests.RequestException:
+                time.sleep(0.5)
+        else:
+            pytest.fail("the shown-accounts test server did not start")
+        yield PUBLIC_BASE, env, backend
+    finally:
+        proc.terminate()
+        proc.wait(timeout=20)
+
+
+def test_the_sign_in_page_shows_made_up_accounts_with_a_password_that_works(public_server):
+    base, env, backend = public_server
+    made_up = _demo_user(role="manager", must_change=True)     # a starter account, still to change its password
+    real = _demo_user(email_domain="gmail.com", role="manager")
+    by_a_person = _demo_user(created_by="Owner")
+    done = subprocess.run([sys.executable, "-m", "app.demo_public"], cwd=backend, env=env, capture_output=True,
+                          text=True, timeout=600)
+    assert done.returncode == 0, done.stderr
+    assert requests.get(BASE + "/auth/demo/public", timeout=10).status_code == 404   # not shown without the setting
+    body = requests.get(base + "/auth/demo/public", timeout=20).json()
+    assert body["password"] == SHOWN
+    by_id = {a["email"] for a in body["accounts"]}
+    with SessionLocal() as db:
+        emails = {i: db.get(User, i).email for i in (made_up, real, by_a_person)}
+    assert emails[made_up] in by_id and emails[real] not in by_id and emails[by_a_person] not in by_id
+    r = requests.post(base + "/auth/login", json={"email": emails[made_up], "password": SHOWN}, timeout=30)
+    assert r.status_code == 200, r.text
+    assert r.json()["user"]["must_change_password"] is False and r.json()["user"]["demo"] is True
+    h = {"Authorization": f"Bearer {r.json()['token']}"}
+    cp = requests.post(base + "/auth/change-password", headers=h,
+                       json={"current_password": SHOWN, "new_password": "Kp-" + uuid.uuid4().hex}, timeout=20)
+    assert cp.status_code == 403, "a visitor could lock the others out"
+    # The real account was not given the shown password.
+    assert requests.post(base + "/auth/login", json={"email": emails[real], "password": SHOWN},
+                         timeout=30).status_code == 401

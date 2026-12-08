@@ -23,7 +23,7 @@
  * offline sales separately and sends them itself. Nothing personal or secret
  * is ever put in this cache.
  */
-const VERSION = 'gb-1.38.0'
+const VERSION = 'gb-1.39.0'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-192.png',
   '/icons/maskable-512.png', '/icons/apple-touch-icon.png']
 // How long a page load waits for the network before opening the kept copy.

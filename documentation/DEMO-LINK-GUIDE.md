@@ -30,9 +30,10 @@ restaurant's domain.
 
 ## Which accounts are listed
 
-Only accounts that are all three: made by the demo, seed or starter scripts; on a made-up email domain
-(`EMAIL_TEST_DOMAINS`, e.g. greenbuffet.zm); never confirmed by email. Anyone added on the Team screen,
-and any script account whose address was changed to a real one and confirmed, is never listed.
+Only accounts that are both: made by the demo, seed or starter scripts, and on a made-up email domain
+(`EMAIL_TEST_DOMAINS`, e.g. greenbuffet.zm, where nobody has a mailbox). Anyone added on the Team
+screen, and any script account whose address was changed to a real one, is never listed. Accounts that
+must choose a new password at first sign-in are left off, because a demo account cannot change one.
 
 ## Technical
 
@@ -41,3 +42,12 @@ and any script account whose address was changed to a real one and confirmed, is
 `core/permissions.current_user`, two-step not asked of demo accounts in `services/accounts.two_step_required`,
 `DemoView.vue`, the strip in `AppShell.vue`. Tests: `tests/test_demo_link.py` (5),
 `tests/browser/demo_link.py` (8 checks), both against a second test server on port 18001.
+
+## Showing the accounts and password on the sign-in page (1.39.0)
+
+Set `DEMO_PUBLIC_PASSWORD` (at least 10 characters) on Render. At each start the made-up demo accounts
+are given that password, and the normal sign-in page lists them (role and email) with the password; a
+tap signs in. Anyone who opens the site can use them. The same limits apply: no changes to accounts,
+passwords, email, settings or IT controls, so nobody can lock the others out or reach a real account,
+and their sign-ins send no emails. Delete the setting to hide them again (their passwords stay until the
+next demo data run replaces them with random ones). Refused in production.

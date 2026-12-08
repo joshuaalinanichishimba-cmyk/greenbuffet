@@ -17,6 +17,9 @@ python -m app.recover_owner || true
 python -m app.test_sign_in --off > /dev/null || true
 # The shared test password is in the code: no made-up account keeps it here.
 python -m app.rotate_shared_password || true
+# Made-up demo accounts get the password shown on the sign-in page, when
+# DEMO_PUBLIC_PASSWORD is set (never a real person's account).
+python -m app.demo_public || true
 python -m app.retire_authenticator || true
 python -m app.bootstrap_owner || true
 python -m app.seed_menu || true

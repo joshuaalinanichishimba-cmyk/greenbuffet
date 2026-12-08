@@ -123,6 +123,11 @@ class Settings(BaseSettings):
     # and use everything a role can, but cannot change accounts, security,
     # settings or IT controls, or send email to anyone (services/demo.py).
     DEMO_LINK_KEY: str = ""
+    # Shown on the sign-in page with the made-up demo accounts' email
+    # addresses, and given to those accounts at start-up (app/demo_public.py).
+    # Empty = nothing shown. At least 10 characters; refused in production.
+    # Real people's accounts are never listed and never given it.
+    DEMO_PUBLIC_PASSWORD: str = ""
     # The longest one database statement may run for a request from a
     # screen, in milliseconds (0 = no limit). A report asked for over years
     # of data stops here instead of holding a connection the till needs.
@@ -177,6 +182,10 @@ class Settings(BaseSettings):
             problems.append("EMAIL_MODE=file is for development and tests only")
         if self.EMAIL_MODE.strip().lower() not in ("off", "smtp", "brevo", "file", ""):
             problems.append("EMAIL_MODE must be off, smtp or brevo")
+        if env == "production" and self.DEMO_PUBLIC_PASSWORD.strip():
+            problems.append("DEMO_PUBLIC_PASSWORD is for the hosted test system only")
+        if self.DEMO_PUBLIC_PASSWORD.strip() and len(self.DEMO_PUBLIC_PASSWORD.strip()) < 10:
+            problems.append("DEMO_PUBLIC_PASSWORD must be at least 10 characters")
         if env == "production" and self.DEMO_LINK_KEY.strip():
             problems.append("DEMO_LINK_KEY is for the hosted test system only")
         if self.DEMO_LINK_KEY.strip() and len(self.DEMO_LINK_KEY.strip()) < 24:
@@ -260,6 +269,15 @@ class Settings(BaseSettings):
     @property
     def demo_link_on(self) -> bool:
         return len(self.DEMO_LINK_KEY.strip()) >= 24 and self.ENVIRONMENT != "production"
+
+    @property
+    def demo_public_on(self) -> bool:
+        return len(self.DEMO_PUBLIC_PASSWORD.strip()) >= 10 and self.ENVIRONMENT != "production"
+
+    @property
+    def demo_on(self) -> bool:
+        """Either kind of demo is switched on: made-up accounts are then demo accounts."""
+        return self.demo_link_on or self.demo_public_on
 
     @property
     def two_step_paused(self) -> bool:

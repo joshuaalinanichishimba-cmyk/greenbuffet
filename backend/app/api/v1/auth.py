@@ -154,7 +154,7 @@ def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
     user.last_login_at = moment
     record(db, user.name, "security", "Signed in",
            f"{user.role.label} · {device}, {browser}" + (" · trusted device" if trusted_device else ""))
-    if failures >= SUSPICIOUS_AFTER:
+    if failures >= SUSPICIOUS_AFTER and not _demo.is_demo_account(db, user):
         _suspicious(db, user, device, browser, ip, failures, session.id, approximate_location(request))
     out = LoginOut(token=token, expires_at=expires.isoformat(), user=_user_out(user, db),
                    permissions=user.role.permission_codes, session_id=session.id, trusted_device=trusted_device)
@@ -1156,3 +1156,14 @@ def demo_sign_in(body: DemoSignInIn, request: Request, response: Response,
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the demo accounts can be opened from the demo link.")
     record(db, user.name, "security", "Signed in with the demo link", user.role.label, user.id)
     return _signed_in(db, user, request)
+
+
+@router.get("/demo/public")
+def demo_public(db: Session = Depends(get_db)) -> dict:
+    """The demo accounts and their password, for the sign-in page, when the
+    hosted test system shows them (DEMO_PUBLIC_PASSWORD). Made-up accounts only."""
+    if not settings.demo_public_on:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No demo accounts are shown on this system.")
+    return {"password": settings.DEMO_PUBLIC_PASSWORD.strip(),
+            "accounts": [{"name": u.name, "email": u.email, "role_id": u.role_id, "role_label": u.role.label}
+                         for u in _demo.accounts(db)]}

@@ -48,6 +48,11 @@ import secrets as _secrets
 # random one, used only inside this run.
 PASSWORD = _secrets.token_urlsafe(24) if _os.environ.get("ENVIRONMENT", "").strip().lower() == "staging" \
     else "greenbuffet2026"
+# When the hosted test system shows its demo accounts on the sign-in page
+# (DEMO_PUBLIC_PASSWORD), they keep that password (see app/demo_public.py).
+if len(_os.environ.get("DEMO_PUBLIC_PASSWORD", "").strip()) >= 10 \
+        and _os.environ.get("ENVIRONMENT", "").strip().lower() != "production":
+    PASSWORD = _os.environ["DEMO_PUBLIC_PASSWORD"].strip()
 MARK = "demo.loaded_through"
 
 # Invented people. None of them is a real member of staff.
