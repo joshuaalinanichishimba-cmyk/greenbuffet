@@ -12,6 +12,7 @@ python -m app.migrate
 # refuses to start while that switch is on: make sure it is off (harmless
 # when it already is; it changes no password).
 python -m app.test_sign_in --off > /dev/null || true
+python -m app.rotate_shared_password || true
 python -m app.retire_authenticator || true
 python -m app.bootstrap_owner || true
 python -m app.seed_menu || true
