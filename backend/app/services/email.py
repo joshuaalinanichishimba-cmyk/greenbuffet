@@ -459,16 +459,94 @@ def send_reset(db: Session, user: User, token: str) -> None:
         "If you did not ask for this, ignore this email; your password has not changed."), "reset")
 
 
+# ---- security notices off the request path -------------------------------------------
+# A notice (password changed, new device, ...) is told to the person but the
+# action never waits on it: with Brevo a send takes 0.5–2 s, which was most of
+# a sign-in's time on the free server. Notices are queued on the request's
+# database session and handed, only once that session commits, to one
+# background worker that sends them in order with its own session. If the
+# request rolls back, its notices are dropped (nothing happened to tell).
+# In "file" mode (tests and local work) they are sent inline as before, so
+# tests can read them straight away.
+import queue as _queue  # noqa: E402
+import threading as _threading  # noqa: E402
+
+_outbox: "_queue.Queue[tuple[str, str, str, str]]" = _queue.Queue(maxsize=500)
+_worker: _threading.Thread | None = None
+_worker_lock = _threading.Lock()
+
+
+def _background() -> bool:
+    return settings.EMAIL_MODE.lower() in ("brevo", "smtp")
+
+
+def _run_outbox() -> None:
+    from app.core.database import SessionLocal
+    while True:
+        to, subject, text, purpose = _outbox.get()
+        db = SessionLocal()
+        try:
+            send(db, to, subject, text, purpose)
+            db.commit()
+        except EmailNotSent:
+            db.commit()          # keep the logged failure for IT
+        except Exception:        # never let one message stop the worker
+            db.rollback()
+        finally:
+            db.close()
+            _outbox.task_done()
+
+
+def _start_worker() -> None:
+    global _worker
+    with _worker_lock:
+        if _worker is None or not _worker.is_alive():
+            _worker = _threading.Thread(target=_run_outbox, name="email-outbox", daemon=True)
+            _worker.start()
+
+
+def _flush_pending(session: Session) -> None:
+    pending = session.info.pop("gb_outbox", [])
+    if not pending:
+        return
+    _start_worker()
+    for item in pending:
+        try:
+            _outbox.put_nowait(item)
+        except _queue.Full:
+            pass
+
+
+def _drop_pending(session: Session) -> None:
+    session.info.pop("gb_outbox", None)
+
+
+def _notify(db: Session, to: str, subject: str, text: str) -> None:
+    """Sends a security notice: after the commit, in the background, when a
+    real provider is set up; straight away otherwise. Never fails the caller."""
+    if not _background():
+        try:
+            send(db, to, subject, text, "alert")
+        except EmailNotSent:
+            pass
+        return
+    from sqlalchemy import event
+    if "gb_outbox" not in db.info:
+        db.info["gb_outbox"] = []
+        if not db.info.get("gb_outbox_hooked"):
+            db.info["gb_outbox_hooked"] = True
+            event.listen(db, "after_commit", _flush_pending)
+            event.listen(db, "after_rollback", _drop_pending)
+    db.info["gb_outbox"].append((to, subject, text, "alert"))
+
+
 def send_alert(db: Session, user: User, title: str, body: str) -> None:
     """A security notice by email, if the person has a confirmed address. Never fails the caller."""
     if not user.email_verified_at or not configured():
         return
-    try:
-        send(db, user.email, f"Security notice: {title}",
-             f"Hello {user.name.split()[0]},\n\n{title}.\n{body}\n\n"
-             "If this was not you, change your password and tell an owner straight away.", "alert")
-    except EmailNotSent:
-        pass
+    _notify(db, user.email, f"Security notice: {title}",
+            f"Hello {user.name.split()[0]},\n\n{title}.\n{body}\n\n"
+            "If this was not you, change your password and tell an owner straight away.")
 
 
 def _where(where: str) -> str:
@@ -482,19 +560,16 @@ def send_new_device(db: Session, user: User, device: str, browser: str, when: st
     if not user.email_verified_at or not configured():
         return
     link = f"{settings.APP_URL.rstrip('/')}/not-me#token={token}"
-    try:
-        send(db, user.email, "New sign-in to your Green Buffet account", (
-            f"Hello {user.name.split()[0]},\n\nYour account was just signed in to from a device it has not used before:\n\n"
-            f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
-            f"  Approximate location: {_where(where)}\n"
-            "  Result: signed in\n  Why you are told: this device has not signed in to your account before\n\n"
-            "If this was you, there is nothing to do.\n\n"
-            f"If it was NOT you, open this link. It signs out every device at once, including that one, "
-            f"and asks for a new password (it works once, for 48 hours):\n{link}\n\n"
-            + ("The owners have been told about this sign-in as well." if owners_told else
-               "Never share your password or sign-in codes. Green Buffet staff will never ask for them.")), "alert")
-    except EmailNotSent:
-        pass
+    _notify(db, user.email, "New sign-in to your Green Buffet account", (
+        f"Hello {user.name.split()[0]},\n\nYour account was just signed in to from a device it has not used before:\n\n"
+        f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
+        f"  Approximate location: {_where(where)}\n"
+        "  Result: signed in\n  Why you are told: this device has not signed in to your account before\n\n"
+        "If this was you, there is nothing to do.\n\n"
+        f"If it was NOT you, open this link. It signs out every device at once, including that one, "
+        f"and asks for a new password (it works once, for 48 hours):\n{link}\n\n"
+        + ("The owners have been told about this sign-in as well." if owners_told else
+           "Never share your password or sign-in codes. Green Buffet staff will never ask for them.")))
 
 
 def send_sign_in_notice(db: Session, user: User, device: str, browser: str, when: str, ip: str,
@@ -504,26 +579,20 @@ def send_sign_in_notice(db: Session, user: User, device: str, browser: str, when
     if not user.email_verified_at or not configured():
         return
     link = f"{settings.APP_URL.rstrip('/')}/not-me#token={token}"
-    try:
-        send(db, user.email, "Sign-in to your Green Buffet account", (
-            f"Hello {user.name.split()[0]},\n\nYour account was just signed in to.\n\n"
-            f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
-            f"  Approximate location: {_where(where)}\n"
-            f"  Result: {result}\n  Why you are told: {why}\n\n"
-            "If this was you, there is nothing to do.\n\n"
-            f"If it was NOT you, open this link. It signs out every device at once and asks for a new password "
-            f"(it works once, for 48 hours):\n{link}"), "alert")
-    except EmailNotSent:
-        pass
+    _notify(db, user.email, "Sign-in to your Green Buffet account", (
+        f"Hello {user.name.split()[0]},\n\nYour account was just signed in to.\n\n"
+        f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
+        f"  Approximate location: {_where(where)}\n"
+        f"  Result: {result}\n  Why you are told: {why}\n\n"
+        "If this was you, there is nothing to do.\n\n"
+        f"If it was NOT you, open this link. It signs out every device at once and asks for a new password "
+        f"(it works once, for 48 hours):\n{link}"))
 
 
 def send_owner_alert(db: Session, owner: User, title: str, body: str) -> None:
     """A security notice about someone else's account, to an owner. Never fails the caller."""
     if not owner.email_verified_at or not configured():
         return
-    try:
-        send(db, owner.email, f"Security notice: {title}",
-             f"Hello {owner.name.split()[0]},\n\n{title}.\n{body}\n\n"
-             "You can see every account's sign-ins under Team, and end a person's sessions from there.", "alert")
-    except EmailNotSent:
-        pass
+    _notify(db, owner.email, f"Security notice: {title}",
+            f"Hello {owner.name.split()[0]},\n\n{title}.\n{body}\n\n"
+            "You can see every account's sign-ins under Team, and end a person's sessions from there.")

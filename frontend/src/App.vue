@@ -20,6 +20,23 @@ function onSessionEnded() {
   session.signOut()
   if (router.currentRoute.value.path !== '/login') router.replace('/login')
 }
+// The background check of a kept sign-in came back different (signed out,
+// server out of reach, permissions or a required step changed): the page on
+// view is checked again by the router, which sends the person where they
+// belong.
+function onSessionChecked() {
+  const here = router.currentRoute.value
+  if (session.offline.value) return
+  if (session.needsOfflineUnlock.value && !session.signedIn.value) {
+    if (here.path !== '/offline-unlock') router.replace('/offline-unlock')
+    return
+  }
+  if (!session.signedIn.value) {
+    if (!here.meta.public) router.replace('/login')
+    return
+  }
+  router.replace({ path: here.path, query: here.query, hash: here.hash, force: true }).catch(() => undefined)
+}
 // The server says this screen is locked (another tab locked it, or the
 // inactivity timer ran out while a request was on its way).
 function onLocked() {
@@ -94,6 +111,7 @@ onMounted(() => {
   window.addEventListener('gb-session-ended', onSessionEnded)
   window.addEventListener('gb-locked', onLocked)
   window.addEventListener('gb-two-step', onTwoStep)
+  window.addEventListener('gb-session-checked', onSessionChecked)
 })
 onUnmounted(() => {
   window.clearInterval(idleTimer)
@@ -101,6 +119,7 @@ onUnmounted(() => {
   window.removeEventListener('gb-session-ended', onSessionEnded)
   window.removeEventListener('gb-locked', onLocked)
   window.removeEventListener('gb-two-step', onTwoStep)
+  window.removeEventListener('gb-session-checked', onSessionChecked)
   stopPresence()
 })
 </script>

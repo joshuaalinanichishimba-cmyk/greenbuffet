@@ -12,11 +12,16 @@
   On a phone the sidebar slides in from the left behind a menu button, as the
   demo's does.
 -->
+<script lang="ts">
+// Shared by every page's header (see loadWait).
+const waitCache: { at: number; minutes: number | null } = { at: 0, minutes: null }
+</script>
+
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { session } from '../stores/session'
-import { api } from '../services/api'
+import { api, serverWaking } from '../services/api'
 import Icon from './Icon.vue'
 import AccountMenu from './AccountMenu.vue'
 import Avatar from './Avatar.vue'
@@ -42,6 +47,7 @@ const down = computed(() => !session.connected.value || !reachable.value)
 const link = computed(() => {
   if (session.offline.value && reachable.value) return { word: 'Sign in online to send', tone: 'warn' }
   if (session.offline.value || down.value) return { word: 'Offline', tone: 'bad' }
+  if (serverWaking.value) return { word: 'Server starting', tone: 'busy' }
   if (mineProblems.value) return { word: 'Action needed', tone: 'warn' }
   if (syncing.value) return { word: 'Sending', tone: 'busy' }
   if (lastSyncError.value && mineWaiting.value) return { word: 'Send failed, retrying', tone: 'warn' }
@@ -144,14 +150,31 @@ const today = new Date().toLocaleDateString('en-GB', { weekday: 'long', day: 'nu
 
 // The wait a customer at the counter is told: the base preparation time
 // plus two minutes for every order already in the kitchen, as in the demo.
-const waitMinutes = ref<number | null>(null)
-async function loadWait() {
+// The header is part of every page, so it is rebuilt on each page change.
+// The figure is kept for the whole app (not per page) for 30 seconds, so
+// moving between pages does not ask the server again; it is only asked for
+// by roles the server would answer (others got a refusal every 30 seconds
+// before 1.37.0), and not while the app is hidden.
+const WAIT_PERMS = ['pos.use', 'orders.view', 'reports.view', 'books.view', 'kitchen.view']
+const waitMinutes = ref<number | null>(waitCache.minutes)
+const showsWait = computed(() => session.canAny(...WAIT_PERMS) && !session.offline.value)
+async function loadWait(force = false) {
+  if (!showsWait.value || document.visibilityState === 'hidden') return
+  if (!force && Date.now() - waitCache.at < 25_000) {
+    waitMinutes.value = waitCache.minutes
+    return
+  }
+  waitCache.at = Date.now()
   try {
     const status = await api.get<{ wait_minutes: number }>('/dashboard/service')
-    waitMinutes.value = status.wait_minutes
+    waitCache.minutes = status.wait_minutes
   } catch {
-    waitMinutes.value = null
+    waitCache.minutes = null
   }
+  waitMinutes.value = waitCache.minutes
+}
+function onVisible() {
+  if (document.visibilityState === 'visible') loadWait()
 }
 
 const query = ref('')
@@ -190,8 +213,12 @@ onMounted(() => {
     tick()
     loadWait()
   }, 30000)
+  document.addEventListener('visibilitychange', onVisible)
 })
-onUnmounted(() => window.clearInterval(timer))
+onUnmounted(() => {
+  window.clearInterval(timer)
+  document.removeEventListener('visibilitychange', onVisible)
+})
 
 // The full search hint does not fit a phone's top bar; a short one does.
 const narrowQuery = window.matchMedia('(max-width: 600px)')

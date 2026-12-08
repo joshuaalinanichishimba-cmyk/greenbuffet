@@ -987,6 +987,34 @@ def resources(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dic
 
 
 
+@router.get("/it/performance")
+def performance(minutes: int = Query(60, ge=5, le=1440), db: Session = Depends(get_db),
+                _: User = Depends(can_view)) -> dict:
+    """Response times from the server's own memory (no extra load), one timed
+    database round trip, and how long email took to hand to the provider."""
+    from app.models.access import EmailMessage
+    from app.services import perf
+    out = perf.summary(minutes)
+    started = time.perf_counter()
+    db.execute(text("SELECT 1"))
+    out["database_ms"] = round((time.perf_counter() - started) * 1000, 1)
+    out["database_connections"] = db.scalar(text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database()"))
+    since = datetime.now(timezone.utc) - timedelta(days=1)
+    mails = db.scalars(select(EmailMessage.ms).where(EmailMessage.at >= since, EmailMessage.ms > 0)).all()
+    out["email_provider_avg_ms"] = round(sum(mails) / len(mails)) if mails else None
+    out["email_sent_24h"] = len(mails)
+    try:
+        import resource
+        out["server_memory_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024, 1)
+    except Exception:
+        out["server_memory_mb"] = None
+    out["plan_note"] = ("On Render's free plan the server sleeps after 15 minutes without requests and needs up to a "
+                        "minute to wake, and it has a tenth of a CPU, so password checks take about 1.5 s. A paid "
+                        "plan (Starter) removes both.")
+    return out
+
+
 # ---- email ----------------------------------------------------------------------------
 
 @router.get("/it/email")

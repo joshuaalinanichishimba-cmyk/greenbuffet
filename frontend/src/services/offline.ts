@@ -299,25 +299,70 @@ async function outageEnded() {
   }
 }
 
-// While offline, the server is asked once every 15 seconds whether it is
-// back. A cheap request with no sign-in, so it works even if the session
-// ended in the meantime.
+// While offline, the server is asked whether it is back: soon at first, then
+// less and less often (5 s, 10 s, 20 s, 40 s, then every minute), one check at
+// a time. Before 1.37.0 it was a fixed 15 seconds, and a slow answer could
+// leave several checks waiting at once on a weak line. The phone saying its
+// network is back, or the app being opened again, asks straight away.
+// A cheap request with no sign-in, so it works even if the session ended in
+// the meantime. Nothing is sent just to keep the server awake.
+const FIRST_CHECK_MS = 5_000
+const MOST_CHECK_MS = 60_000
 let watcher: number | null = null
-function startWatching() {
-  if (watcher !== null) return
-  watcher = window.setInterval(async () => {
-    try {
-      await api.health()
-      stopWatching()
-      markReachable(true)
-    } catch {
-      /* still down */
+let watching = false
+let nextGap = FIRST_CHECK_MS
+let checking = false
+
+async function checkNow() {
+  if (!watching || checking) return
+  checking = true
+  try {
+    await api.health()
+    stopWatching()
+    markReachable(true)
+  } catch {
+    nextGap = Math.min(nextGap * 2, MOST_CHECK_MS)
+    schedule()
+  } finally {
+    checking = false
+  }
+}
+function schedule() {
+  if (!watching) return
+  if (watcher !== null) window.clearTimeout(watcher)
+  watcher = window.setTimeout(() => {
+    watcher = null
+    if (document.visibilityState === 'hidden') {
+      schedule()           // asked again when the app is opened
+      return
     }
-  }, 15_000)
+    void checkNow()
+  }, nextGap)
+}
+function askSoon() {
+  if (!watching) return
+  nextGap = FIRST_CHECK_MS
+  if (watcher !== null) window.clearTimeout(watcher)
+  watcher = null
+  void checkNow()
+}
+function onVisible() {
+  if (document.visibilityState === 'visible') askSoon()
+}
+function startWatching() {
+  if (watching) return
+  watching = true
+  nextGap = FIRST_CHECK_MS
+  window.addEventListener('online', askSoon)
+  document.addEventListener('visibilitychange', onVisible)
+  schedule()
 }
 function stopWatching() {
-  if (watcher !== null) window.clearInterval(watcher)
+  watching = false
+  if (watcher !== null) window.clearTimeout(watcher)
   watcher = null
+  window.removeEventListener('online', askSoon)
+  document.removeEventListener('visibilitychange', onVisible)
 }
 
 // ---- the menu and the open till, kept for when the network drops -----------

@@ -35,7 +35,7 @@ const caseId = computed(() => (route.params.id as string) || '')
 const SECTIONS = [
   ['health', 'Health'], ['repairs', 'Repairs'], ['controls', 'Controls'], ['incidents', 'Incidents'],
   ['tickets', 'Tickets'], ['errors', 'Errors'], ['security', 'Security'], ['email', 'Email'], ['audit', 'Audit'],
-  ['resources', 'Resources'],
+  ['performance', 'Performance'], ['resources', 'Resources'],
 ] as const
 
 const STATUS_LABEL: Record<Status, string> = {
@@ -79,10 +79,15 @@ async function load() {
     if (s === 'audit') data.value.audit = await api.get('/it/audit')
     if (s === 'email') data.value.email = await api.get('/it/email')
     if (s === 'resources') data.value.resources = await api.get('/it/resources')
+    if (s === 'performance') data.value.performance = await api.get(`/it/performance?minutes=${perfMinutes.value}`)
   } catch (e) {
     fail(e, 'Could not load this section.')
   }
 }
+
+// ---- performance ----
+const perfMinutes = ref(60)
+const ms = (v: number | null | undefined) => (v === null || v === undefined ? '—' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`)
 
 // ---- health ----
 const diagnostics = ref<{ ran_at: string; seconds: number; results: Check[] } | null>(null)
@@ -659,6 +664,40 @@ onBeforeUnmount(() => window.clearInterval(timer))
         </table>
       </div>
     </section>
+
+    <!-- ================= performance ================= -->
+    <template v-if="section === 'performance' && data.performance">
+      <section class="card">
+        <div class="card-head"><h3>Response times</h3>
+          <select v-model.number="perfMinutes" aria-label="Period" @change="load">
+            <option :value="15">Last 15 minutes</option><option :value="60">Last hour</option>
+            <option :value="360">Last 6 hours</option><option :value="1440">Last day</option>
+          </select>
+        </div>
+        <p class="muted small">Measured by the server for every request it answered since it last started
+          ({{ data.performance.uptime_minutes }} min ago). Time spent on the phone's network is not included.</p>
+      </section>
+      <div class="kpis">
+        <div class="kpi"><span class="kpi-label">Typical (p50)</span><span class="kpi-value">{{ ms(data.performance.p50_ms) }}</span><span class="kpi-sub">{{ data.performance.requests }} requests</span></div>
+        <div class="kpi"><span class="kpi-label">Slow (p95)</span><span class="kpi-value">{{ ms(data.performance.p95_ms) }}</span><span class="kpi-sub">p99 {{ ms(data.performance.p99_ms) }}</span></div>
+        <div class="kpi"><span class="kpi-label">Database round trip</span><span class="kpi-value">{{ ms(data.performance.database_ms) }}</span><span class="kpi-sub">{{ data.performance.database_connections }} connections</span></div>
+        <div class="kpi"><span class="kpi-label">Last start-up</span><span class="kpi-value">{{ data.performance.cold_start_seconds ?? '—' }} s</span><span class="kpi-sub">to the first answer</span></div>
+        <div class="kpi"><span class="kpi-label">Email hand-over</span><span class="kpi-value">{{ ms(data.performance.email_provider_avg_ms) }}</span><span class="kpi-sub">{{ data.performance.email_sent_24h }} sent in 24 h</span></div>
+        <div class="kpi"><span class="kpi-label">Errors / refused</span><span class="kpi-value">{{ data.performance.server_errors }} / {{ data.performance.refused }}</span><span class="kpi-sub">server errors / not allowed</span></div>
+      </div>
+      <section class="card">
+        <div class="card-head"><h3>Slowest endpoints</h3></div>
+        <table v-if="data.performance.slowest.length" class="table">
+          <thead><tr><th>Endpoint</th><th class="num">Requests</th><th class="num">Average</th><th class="num">p95</th><th class="num">Slowest</th><th class="num">Errors</th></tr></thead>
+          <tbody><tr v-for="e in data.performance.slowest" :key="e.endpoint">
+            <td class="mono">{{ e.endpoint }}</td><td class="num">{{ e.count }}</td><td class="num">{{ ms(e.avg_ms) }}</td>
+            <td class="num">{{ ms(e.p95_ms) }}</td><td class="num">{{ ms(e.max_ms) }}</td><td class="num">{{ e.errors + e.refused }}</td>
+          </tr></tbody>
+        </table>
+        <p v-else class="muted">No requests in this period yet.</p>
+        <p class="muted small note">{{ data.performance.plan_note }}</p>
+      </section>
+    </template>
 
     <!-- ================= resources ================= -->
     <template v-if="section === 'resources' && data.resources">

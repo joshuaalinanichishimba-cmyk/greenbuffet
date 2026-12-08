@@ -171,28 +171,72 @@ export const session = {
       ready.value = true
       return
     }
+    // Opening the app with a sign-in that has not expired: the screens open
+    // at once from what this device kept (name and permissions only, never a
+    // password or a code), and the server confirms the sign-in in the
+    // background. Before 1.37.0 nothing appeared until the server answered,
+    // which on the free hosted server could be most of a minute after it slept.
+    // Nothing is shown that the server has not sent: every page still asks
+    // the server for its data, and the server checks the sign-in each time.
+    // With the device offline the old order stands: the offline sign-in
+    // (pass and PIN) is needed, and a kept sign-in opens nothing by itself.
+    const kept = keptMe()
+    const online = typeof navigator === 'undefined' || navigator.onLine !== false
+    if (kept && online) {
+      user.value = kept.user
+      permissions.value = kept.permissions
+      expiresAt.value = expiry
+      ready.value = true
+      void session.confirm()
+      return
+    }
+    try {
+      await session.confirm(true)
+    } finally {
+      ready.value = true
+    }
+  },
+
+  /**
+   * Asks the server whether this device's sign-in is still good, and takes
+   * its latest name and permissions. A refusal signs out; no answer at all
+   * leads to the offline sign-in. Screens are told either way, so the page
+   * on view is checked again (a permission taken away closes it).
+   */
+  async confirm(waiting = false) {
     try {
       const result = await api.me()
+      const before = JSON.stringify([user.value?.must_change_password, user.value?.two_step_required, permissions.value])
       user.value = result.user
       permissions.value = result.permissions
-      expiresAt.value = expiry
+      expiresAt.value = readExpiry()
       keepMe(result.user, result.permissions)
+      const after = JSON.stringify([result.user.must_change_password, result.user.two_step_required, result.permissions])
+      if (!waiting && before !== after) window.dispatchEvent(new CustomEvent('gb-session-checked'))
     } catch (e) {
+      const status = (e as { status?: number }).status
       // The server could not be reached at all (status 0). Opening the app
       // like this needs the offline sign-in (pass and PIN): the saved sign-in
       // is kept for when the server is back, but it does not open anything
       // by itself. Any other answer (wrong, expired, stopped account) means
       // the sign-in is no longer good, and never leads to offline access.
-      if ((e as { status?: number }).status === 0 && keptMe()) {
+      if (status === 0 && keptMe()) {
+        if (!offline.value) {
+          user.value = null
+          permissions.value = []
+        }
         connected.value = false
         needsOfflineUnlock.value = true
-      } else {
+        if (!waiting) window.dispatchEvent(new CustomEvent('gb-session-checked'))
+      } else if (status === 401 || status === 403 || status === 0 || waiting) {
         setToken(null)
         writeExpiry(null)
         keepMe(null, [])
+        user.value = null
+        permissions.value = []
+        if (!waiting) window.dispatchEvent(new CustomEvent('gb-session-checked'))
       }
-    } finally {
-      ready.value = true
+      // 423 (locked) and 428 (two-step) are handled by their own events.
     }
   },
 

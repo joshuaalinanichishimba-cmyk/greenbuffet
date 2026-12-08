@@ -4,13 +4,15 @@
  * Every call goes through request(), so the token, error handling and the
  * idempotency key are applied in one place.
  */
+import { ref } from 'vue'
+
 const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 
 /** The last error the server sent back, for the "Report a problem" form. */
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.36.0'
+export const APP_VERSION = '1.37.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -80,7 +82,47 @@ export function authHeaders(): Record<string, string> {
   return out
 }
 
+// ---- waiting on a sleeping server ------------------------------------------
+// The hosted test server sleeps after 15 quiet minutes and needs up to a
+// minute to wake. Rather than a spinner that says nothing, any request still
+// waiting after a few seconds sets `serverWaking`, and the screens say the
+// server is starting. It clears on the next answer.
+export const serverWaking = ref(false)
+const WAKING_AFTER_MS = 4_000
+let waiting = 0
+let wakingTimer: number | undefined
+function startWaiting() {
+  waiting += 1
+  if (wakingTimer === undefined) wakingTimer = window.setTimeout(() => (serverWaking.value = waiting > 0), WAKING_AFTER_MS)
+}
+function stopWaiting(answered: boolean) {
+  waiting = Math.max(0, waiting - 1)
+  if (answered) serverWaking.value = false
+  if (waiting === 0) {
+    window.clearTimeout(wakingTimer)
+    wakingTimer = undefined
+    serverWaking.value = false
+  }
+}
+
+// Two screens asking for the same thing at once (the header and the page,
+// or a page opened twice quickly) share one request instead of sending two.
+// Only reads, only while the first is still on its way, and only for the
+// same sign-in: nothing is kept afterwards.
+const inFlight = new Map<string, Promise<unknown>>()
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const method = (options.method ?? 'GET').toUpperCase()
+  if (method !== 'GET' || options.signal || options.body) return send<T>(path, options)
+  const key = `${token ?? ''}|${path}`
+  const pending = inFlight.get(key)
+  if (pending) return pending as Promise<T>
+  const promise = send<T>(path, options).finally(() => inFlight.delete(key))
+  inFlight.set(key, promise)
+  return promise
+}
+
+async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) ?? {}),
@@ -100,14 +142,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const controller = new AbortController()
   const limit = window.setTimeout(() => controller.abort(), options.method && options.method !== 'GET' ? 60_000 : 45_000)
   let response: Response
+  startWaiting()
   try {
     response = await fetch(`${BASE}${path}`, { ...options, headers, signal: options.signal ?? controller.signal })
   } catch {
+    stopWaiting(false)
     reached(false)
     throw new ApiError(0, 'Cannot reach the server. Check the network, or that the system is running.')
   } finally {
     window.clearTimeout(limit)
   }
+  stopWaiting(true)
   reached(true)
 
   // A 401 on the login form means the details were wrong; a 401 anywhere else

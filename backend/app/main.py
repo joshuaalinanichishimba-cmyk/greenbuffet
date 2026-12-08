@@ -91,6 +91,12 @@ app = FastAPI(
     openapi_url="/openapi.json" if settings.ENVIRONMENT == "development" else None,
 )
 
+# Answers larger than about a kilobyte are compressed for browsers that ask
+# (every one does): menus, reports and lists reach a phone on a weak signal
+# several times faster. Small answers are left as they are.
+from fastapi.middleware.gzip import GZipMiddleware  # noqa: E402
+app.add_middleware(GZipMiddleware, minimum_size=1024, compresslevel=5)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_list,
@@ -277,6 +283,8 @@ async def security_headers(request, call_next):
     started = time.perf_counter()
     response = await call_next(request)
     took = round((time.perf_counter() - started) * 1000)
+    from app.services import perf
+    perf.record(request.method, request.url.path, response.status_code, took)
     response.headers["X-Request-ID"] = request.state.request_id
     if took >= SLOW_REQUEST_MS and request.url.path.startswith("/api/"):
         log.warning("slow request id=%s method=%s path=%s status=%s ms=%s", request.state.request_id,

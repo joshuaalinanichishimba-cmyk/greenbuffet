@@ -2,9 +2,11 @@
  * The Green Buffet service worker: lets the screens open with no network.
  *
  * What it keeps, and how:
- * - The page itself (index.html): fetched fresh every time the network is
- *   up, so an update shows at once; the kept copy is used only when the
- *   server cannot be reached.
+ * - The page itself (index.html): fetched fresh when the network answers
+ *   within a couple of seconds, so an update shows at once; on a slow or
+ *   dead line the kept copy opens straight away instead (and the fresh one,
+ *   if it does arrive, is kept for next time). Before 1.37.0 a weak signal
+ *   could leave a white screen for as long as the network took.
  * - The built scripts, styles, fonts and pictures under /assets/: their names
  *   change with every build, so a kept copy is always the right one and is
  *   served straight from the device.
@@ -21,9 +23,11 @@
  * offline sales separately and sends them itself. Nothing personal or secret
  * is ever put in this cache.
  */
-const VERSION = 'gb-1.36.0'
+const VERSION = 'gb-1.37.0'
 const SHELL = ['/', '/manifest.webmanifest', '/icons/icon-192.png', '/icons/icon-512.png', '/icons/maskable-192.png',
   '/icons/maskable-512.png', '/icons/apple-touch-icon.png']
+// How long a page load waits for the network before opening the kept copy.
+const NAVIGATION_WAIT_MS = 2500
 // Filled in by the build (vite.config.ts) with every built file.
 const BUILT = []
 
@@ -71,18 +75,23 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return
   if (url.pathname.startsWith('/api/')) return
 
-  // A page: the network first, the kept page if the network fails.
+  // A page: the network first, but never waited on for more than a couple of
+  // seconds when a copy is kept; the kept page if the network is slow or fails.
   if (request.mode === 'navigate') {
+    const fresh = fetch(request).then((response) => {
+      if (response.ok) {
+        const copy = response.clone()
+        caches.open(VERSION).then((cache) => cache.put('/', copy))
+      }
+      return response
+    })
+    event.waitUntil(fresh.catch(() => undefined))
     event.respondWith(
-      fetch(request)
-        .then((response) => {
-          if (response.ok) {
-            const copy = response.clone()
-            caches.open(VERSION).then((cache) => cache.put('/', copy))
-          }
-          return response
-        })
-        .catch(() => caches.match('/', { ignoreVary: true }).then((kept) => kept || Response.error())),
+      caches.match('/', { ignoreVary: true }).then((kept) => {
+        if (!kept) return fresh.catch(() => Response.error())
+        const slow = new Promise((resolve) => setTimeout(() => resolve(kept), NAVIGATION_WAIT_MS))
+        return Promise.race([fresh.catch(() => kept), slow])
+      }),
     )
     return
   }

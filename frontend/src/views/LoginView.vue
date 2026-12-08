@@ -17,7 +17,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { session } from '../stores/session'
 import { landingPage } from '../services/preferences'
-import { api, ApiError } from '../services/api'
+import { api, ApiError, serverWaking } from '../services/api'
 import Icon from '../components/Icon.vue'
 import AuthLayout from '../components/auth/AuthLayout.vue'
 import PasswordInput from '../components/auth/PasswordInput.vue'
@@ -199,6 +199,8 @@ async function submit() {
       <button class="primary" :disabled="busy || !email || !password">
         <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? 'Signing in…' : 'Sign in' }}
       </button>
+      <p v-if="busy && serverWaking" class="alert info" role="status"><Icon name="info" :size="18" />
+        <span>The server is starting after a quiet spell. This can take up to a minute; keep this page open.</span></p>
       <RouterLink to="/forgot-password" class="forgot">Forgot your password?</RouterLink>
     </form>
 
