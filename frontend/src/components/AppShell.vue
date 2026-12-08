@@ -213,10 +213,28 @@ function signOut() {
 // (a page opened from a link or a notice). The installed app has no browser
 // back button, so this is the way back on a phone or tablet.
 const route = useRoute()
-const showBack = computed(() => route.path !== '/')
+// Not on the main screens the side menu itself leads to (the menu is the
+// way between those); on every other page (a tab, a detail, a sub-page, the
+// profile) it is there.
+const segments = computed(() => route.path.split('/').filter(Boolean))
+const menuPages = computed(() => new Set(groups.value.flatMap((g) => g.links.map((l) => l.to))))
+const showBack = computed(() => route.path !== '/' && (!!route.meta.back || !menuPages.value.has(route.path)))
+// Where Back goes with no history to return to: the page one level up, if
+// there is one this person may open; otherwise home. Never a loop.
+function parentPath(): string {
+  const parts = [...segments.value]
+  while (parts.length > 1) {
+    parts.pop()
+    const path = '/' + parts.join('/')
+    const found = router.resolve(path)
+    if (found.matched.length && !found.matched.some((m) => m.path.includes(':pathMatch')) && found.path !== route.path) return path
+  }
+  return '/'
+}
 function goBack() {
-  if (window.history.state?.back) router.back()
-  else router.push('/')
+  const prev = window.history.state?.back
+  if (typeof prev === 'string' && prev.startsWith('/') && prev !== route.fullPath && !prev.startsWith('/login')) router.back()
+  else router.push(parentPath())
 }
 </script>
 

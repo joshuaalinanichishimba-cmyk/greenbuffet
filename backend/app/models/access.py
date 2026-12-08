@@ -256,3 +256,15 @@ class EmailMessage(Base):
     error: Mapped[str] = mapped_column(String(300), default="", nullable=False)
     provider: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     ms: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Delivery evidence (1.36.0). "sent" above only ever meant the provider
+    # took the message; these say what is actually known:
+    #   queued -> accepted (provider said yes, message id kept) -> delivered,
+    #   or bounced / blocked / spam / deferred / failed / redirected.
+    delivery: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    message_id: Mapped[str] = mapped_column(String(160), default="", nullable=False, index=True)
+    correlation_id: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    failure: Mapped[str] = mapped_column(String(24), default="", nullable=False)   # category, never the body
+    attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Sandbox only: the message went to the test inbox, not to `to`.
+    redirected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)

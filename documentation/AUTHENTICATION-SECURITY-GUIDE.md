@@ -8,11 +8,33 @@ Version 1.35.0. The first half explains how signing in is protected in plain wor
 
 ### Signing in
 
-1. Type your email and password.
+1. Type your email and password. You do not choose a role: the system knows your role from your account and opens your screens.
 2. If your account uses two-step sign-in, a six-digit code is emailed to you. Type it in, or paste it. The screen shows how long the code still works (5 minutes).
 3. If the email has not come, check Spam, then press "Send a new code". Only the newest code works. You can ask for a new code once a minute, three times in 15 minutes.
 
 Nobody at The Green Buffet will ever ask you for your password or a code. Not an owner, not IT. If someone asks, say no and tell an owner.
+
+### Forgot your password
+
+1. On the sign-in page press **Forgot your password?** and type your registered email.
+2. The next page always says the same thing ("If the email address is registered and eligible for recovery, you will receive a secure password reset link"), so nobody can use it to find out who works here.
+3. The link works once, for 5 minutes. Requesting another one replaces it. You can ask again after a minute.
+4. The link opens a page that asks only for your new password (twice); never the one you forgot. Every device is signed out and you get an email saying your password was reset.
+5. A link only goes to a **confirmed** address of an active account. If you cannot open that mailbox any more, ask an owner (see below).
+
+### A temporary password from an owner
+
+The first time you sign in with it, you must choose your own before anything else opens. "Sign out" is the only way back from that page.
+
+### Changing your email address
+
+**Profile > Security > Email address > Change email address.** Type the new address twice and your password. A code goes to the new address and one to your current address (if it is confirmed). Each code has its own timer and Resend button. Your address changes only when both codes are right; Cancel stops the change. Both addresses are then told, and your other devices are signed out.
+
+**Lost access to your old mailbox?** Ask an owner. They check who you are (in person, or on a call they started), then replace the address under Team > the person > Security. The new address must still be confirmed by you before any code or reset link goes to it. An owner's own address can only be replaced with the other owner's approval.
+
+### Authenticator apps (retired in 1.36.0)
+
+Two-step sign-in uses codes sent by email. Accounts that used an authenticator app move to email codes by themselves at their next sign-in, if their email is confirmed; until then the app still works, so nobody is locked out. Recovery codes keep working.
 
 ### Who must use two-step sign-in
 
@@ -142,6 +164,24 @@ Sign-in emails say roughly where the address is, without sending it to any outsi
 
 - Password checks (argon2, 64 MB and about 0.15 s each) run at most two at a time per server process (`PASSWORD_CHECKS_AT_ONCE`). A burst of sign-ins queues for a fraction of a second each instead of using more memory than a small server has.
 - The rate-limit and emergency-control checks run on worker threads, never on the event loop. Before 1.35.0 a burst of sign-ins could freeze the server (SECURITY-AUDIT.md SEC-01).
+
+### Email delivery (1.36.0)
+
+| State | Meaning | Set by |
+|---|---|---|
+| queued | being sent | the server |
+| accepted | Brevo took it and gave a message id | Brevo's 201 answer |
+| delivered | Brevo reports it reached the receiving server | Brevo's events (IT, Email, Check delivery) |
+| bounced / blocked / spam / invalid / deferred | what Brevo reports | Brevo's events |
+| failed | not sent; with a failure category | the server |
+| skipped | email is off on this server | the server |
+
+- `email_messages` keeps who, why, delivery state, Brevo message id, correlation id (also sent as `X-Correlation-ID`), failure category, attempts and last check. Never the body, a code, a link or the key.
+- A network failure or a Brevo 5xx is tried once more. Refusals are categorised: `provider_auth`, `sender_not_valid`, `rate_limited`, `account_limit`, `provider_rejected`, `provider_error`, `network`.
+- Codes are never in the subject (subjects are kept in Brevo's logs).
+- `EMAIL_TEST_MODE` + `EMAIL_TEST_RECIPIENT` (never in production) redirect only made-up addresses (`EMAIL_TEST_DOMAINS`, default `greenbuffet.zm,example.com,example.org,test`, and demo accounts). A real person's address is never redirected. A "confirmed" flag is not proof that a mailbox exists: the demo accounts are confirmed by the demo loader, not by a person.
+- IT, Email: provider check (key and sender, sends nothing), delivery check, 7-day summary, per-message state and failure in words, and a test email (own confirmed address only, 3 in 10 minutes, no code or link).
+- Root cause of the December 2026 missing emails: until 4 Dec the sender was a Gmail address, which Brevo rejected; reset requests were made for addresses that are not a confirmed account address. Sender is now `noreply@thegreenbuffet.com` (domain authenticated in Brevo).
 
 ### Known limitations
 

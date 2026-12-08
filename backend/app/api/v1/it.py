@@ -991,26 +991,89 @@ def resources(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dic
 
 @router.get("/it/email")
 def email_overview(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict:
-    """Delivery records without bodies: no code or link is ever shown here."""
+    """Delivery records without bodies: no code or link is ever shown here.
+    "accepted" means Brevo took the message; only Brevo's own events make it
+    "delivered"."""
     from app.services import email as mail
     from app.models.access import EmailMessage
     rows = db.scalars(select(EmailMessage).order_by(EmailMessage.at.desc()).limit(100)).all()
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    week = [m for m in rows if m.at >= since]
+
+    def failures(*purposes: str) -> int:
+        return sum(1 for m in week if m.purpose in purposes and m.delivery in
+                   ("failed", "bounced", "blocked", "spam", "invalid", "skipped"))
     return {"status": mail.status(),
-            "messages": [{"at": m.at.isoformat(), "to": mail.mask(m.to), "purpose": m.purpose, "subject": m.subject
-                          if m.purpose == "alert" or m.purpose == "test" else m.purpose.replace("_", " "),
-                          "status": m.status, "error": m.error, "ms": m.ms} for m in rows]}
+            "summary": {
+                "sent_7d": sum(1 for m in week if m.status == "sent"),
+                "delivered_7d": sum(1 for m in week if m.delivery == "delivered"),
+                "awaiting_7d": sum(1 for m in week if m.delivery in ("accepted", "deferred", "queued")),
+                "failed_7d": sum(1 for m in week if m.delivery in ("failed", "bounced", "blocked", "spam",
+                                                                    "invalid", "skipped")),
+                "reset_failures": failures("reset"), "code_failures": failures("sign_in"),
+                "verify_failures": failures("verify"), "change_failures": failures("change_old", "change_new"),
+            },
+            "messages": [{"id": m.id, "at": m.at.isoformat(), "to": mail.mask(m.to), "purpose": m.purpose,
+                          "subject": m.subject if m.purpose in ("alert", "test", "reset", "notice")
+                          else m.purpose.replace("_", " "),
+                          "status": m.status, "delivery": m.delivery or ("accepted" if m.status == "sent" else m.status),
+                          "failure": m.failure, "error": m.error, "ms": m.ms, "attempts": m.attempts,
+                          "message_id": (m.message_id[:12] + "…") if m.message_id else "",
+                          "correlation_id": m.correlation_id, "redirected": m.redirected,
+                          "checked_at": m.checked_at.isoformat() if m.checked_at else None} for m in rows]}
+
+
+@router.post("/it/email/provider-check")
+def email_provider_check(db: Session = Depends(get_db), user: User = Depends(can_view)) -> dict:
+    """Is the key accepted and the sender set up? Sends nothing."""
+    from app.services import email as mail
+    result = mail.provider_check()
+    record(db, user.name, "it", "Email provider check", result["detail"][:200])
+    db.commit()
+    return result
+
+
+@router.post("/it/email/check-delivery")
+def email_check_delivery(db: Session = Depends(get_db), user: User = Depends(can_view)) -> dict:
+    """Asks Brevo for the outcome of recent messages still waiting for one."""
+    from app.services import email as mail
+    from app.models.access import EmailMessage
+    since = datetime.now(timezone.utc) - timedelta(days=3)
+    waiting = db.scalars(select(EmailMessage).where(
+        EmailMessage.at >= since, EmailMessage.message_id != "",
+        EmailMessage.delivery.in_(("accepted", "deferred", "queued", ""))).order_by(
+        EmailMessage.at.desc()).limit(20)).all()
+    changed = 0
+    for m in waiting:
+        before = m.delivery
+        mail.check_delivery(db, m)
+        changed += int(m.delivery != before)
+    db.commit()
+    return {"checked": len(waiting), "changed": changed}
+
+
+_test_sends: dict[str, list[float]] = {}
 
 
 @router.post("/it/email/test")
 def email_test(db: Session = Depends(get_db), user: User = Depends(can_view)) -> dict:
-    """A test message to the IT person's own confirmed address, nobody else's."""
+    """A test message to the IT person's own confirmed address, nobody else's.
+    It carries no code, link or account detail. At most 3 in 10 minutes."""
+    import time as _time
     from app.services import email as mail
     if not user.email_verified_at:
         raise HTTPException(status.HTTP_409_CONFLICT, "Confirm your own email address first (Profile, Security).")
+    recent = [t for t in _test_sends.get(user.id, []) if _time.monotonic() - t < 600]
+    if len(recent) >= mail.TEST_EMAILS_PER_10_MIN:
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Three test emails in ten minutes is the limit. "
+                                                                 "Wait a few minutes.")
+    _test_sends[user.id] = recent + [_time.monotonic()]
     try:
         mail.send(db, user.email, "Green Buffet test email", f"Sent from the IT workspace by {user.name}. "
-                  "If you can read this, email from the system works.", "test")
-        result = {"ok": True, "detail": f"Sent to {mail.mask(user.email)}. Check that it arrived."}
+                  "If you can read this, email from the system works. This message contains no code or link.",
+                  "test")
+        result = {"ok": True, "detail": f"Brevo accepted a test email to {mail.mask(user.email)}. "
+                  "Use Check delivery in a minute to see whether it was delivered."}
     except mail.EmailNotSent as exc:
         result = {"ok": False, "detail": str(exc)}
     record(db, user.name, "it", "Test email", result["detail"])

@@ -8,6 +8,7 @@
 # 4. Starts the server, then tops up the made-up trade in the background.
 set -e
 python -m app.migrate
+python -m app.retire_authenticator || true
 python -m app.bootstrap_owner || true
 python -m app.seed_menu || true
 ( sleep 40; python -m app.demo_data > /tmp/demo-data.log 2>&1 || tail -n 20 /tmp/demo-data.log ) &

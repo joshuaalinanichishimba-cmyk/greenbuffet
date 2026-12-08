@@ -292,7 +292,7 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     # network, where everyone already knows who works there; the owner can
     # still switch it off in Settings, and the password is always typed.
     setting = db.get(Setting, "signin.show_accounts")
-    show = (setting.value if setting else "true") != "false"
+    show = settings.ENVIRONMENT == "demo" and (setting.value if setting else "true") != "false"
     # Test mode (scripts\test-sign-in.ps1): the shared test password rides
     # along so a tap and Enter signs in, like the demo. Never in production,
     # whatever the switch says.
@@ -304,6 +304,8 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
     by_role: dict[str, list[dict]] = {}
     if show:
         for u in users:
+            if u.created_by != "demo":
+                continue
             entry = {"name": u.name, "email": u.email}
             # On the public demo only the invented staff share the test
             # password; a real account (the owner's own) keeps its own and is
@@ -366,13 +368,33 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     if has_two_step(user) and _trusted(db, user, body.device_trust, request):
         return _signed_in(db, user, request, trusted_device=True)
     if user.totp_enabled:
-        # Right password; now the code from the phone.
+        # The authenticator app is retired (1.36.0): emailed codes replace it.
+        # An account still on the app moves to email codes here, at its next
+        # sign-in, if its address is confirmed and email works. If not, the
+        # app keeps working for now, so nobody is locked out; the person is
+        # asked to confirm their email under Security.
+        if user.email_verified_at and mail.configured():
+            _retire_app(db, user)
+            return _email_sign_in_code(db, user)
         return LoginOut(token="", expires_at="", user=_user_out(user, db), permissions=[],
                         needs_code=True, code_by="app", ticket=create_ticket(user.id, user.token_version or 0),
                         may_trust=trust_days(db, user) > 0)
     if user.two_step_method == "email" and user.email_verified_at:
         return _email_sign_in_code(db, user)
     return _signed_in(db, user, request)
+
+
+def _retire_app(db: Session, user: User) -> None:
+    """Moves one account from the authenticator app to emailed codes. The
+    app's secret is kept (unused) and nothing in the history is removed;
+    recovery codes stay valid."""
+    user.totp_enabled = False
+    user.two_step_method = "email"
+    record(db, user.name, "security", "Two-step moved from the authenticator app to email codes",
+           mail.mask(user.email), user.id)
+    notify(db, [user], "security", "Sign-in codes now come by email",
+           "The authenticator app is no longer used. Your codes now arrive at your confirmed email address; "
+           "your recovery codes still work.", "/profile/security", optional=False)
 
 
 def _email_sign_in_code(db: Session, user: User) -> LoginOut:
@@ -386,8 +408,8 @@ def _email_sign_in_code(db: Session, user: User) -> LoginOut:
     except mail.EmailNotSent as exc:
         db.commit()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            f"{exc} If you have recovery codes, ask IT to switch you to the app, "
-                            "or use reset-owner on the server computer.")
+                            f"{exc} You can type one of your recovery codes instead, or ask an owner to "
+                            "reset your sign-in.")
     record(db, user.name, "security", "Sign-in code emailed", mail.mask(user.email))
     db.commit()
     return LoginOut(token="", expires_at="", user=_user_out(user, db), permissions=[], needs_code=True,
@@ -420,7 +442,8 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
                 _failed(db, user.email, request, "email codes")
                 db.commit()
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
-    elif twostep.check_code(user.totp_secret, body.code):
+    elif user.totp_enabled and twostep.check_code(user.totp_secret, body.code):
+        # Only an account not yet moved to email codes (see _retire_app).
         return _signed_in(db, user, request, trust=body.trust)
     remaining = twostep.use_recovery_code(user.recovery_codes, body.code)
     if remaining is not None:
@@ -521,6 +544,7 @@ def change_password(
     weak = password_problem(body.new_password, user.email, user.name)
     if weak:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, weak)
+    was_temporary = bool(user.must_change_password)
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
     # Sessions on other devices end; this one gets a fresh token.
@@ -530,6 +554,12 @@ def change_password(
     record(db, user.name, "security", "Password changed", f"{user.email}; {ended} other device(s) signed out")
     notify(db, [user], "security", "Your password was changed",
            "If this was not you, tell an owner straight away.", "/profile/security", optional=False)
+    # A first-time change from a temporary password is expected; any later
+    # change is also told by email, in case it was not the account's owner.
+    if not was_temporary:
+        mail.send_alert(db, user, "Your Green Buffet password was changed",
+                        f"Other devices were signed out ({ended}). If this was not you, use "
+                        "Forgot your password on the sign-in page and tell an owner straight away.")
     if user.role_id == "owner":
         notify_owners(db, "security_changed", f"{user.name} changed their password", "", f"/team/{user.id}",
                       exclude=user.id)
@@ -547,39 +577,19 @@ def change_password(
 
 @router.post("/two-step/start")
 def two_step_start(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    """A new secret for the authenticator app. Not in use until a code confirms it."""
-    if user.totp_enabled:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on.")
-    user.totp_secret = twostep.new_secret()
-    db.commit()
-    # Shown once, to this person, to put into their app. Never logged.
-    return {"secret": user.totp_secret, "uri": twostep.setup_uri(user.totp_secret, user.email)}
+    """Retired in 1.36.0: the authenticator app is no longer offered."""
+    raise HTTPException(status.HTTP_410_GONE, "The authenticator app is no longer offered. Two-step sign-in uses "
+                        "codes sent to your confirmed email address (Profile, Security).")
 
 
 @router.post("/two-step/confirm")
 def two_step_confirm(body: TwoStepConfirmIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    if user.totp_enabled:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Two-step sign-in is already on.")
-    if not twostep.check_code(user.totp_secret, body.code):
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "That code is not right. Check the time on your phone and try the newest code.")
-    codes, stored = twostep.new_recovery_codes()
-    user.totp_enabled = True
-    user.recovery_codes = stored
-    record(db, user.name, "security", "Two-step sign-in turned on", user.email)
-    notify(db, [user], "security", "Two-step sign-in is on",
-           "Each sign-in now needs a code from your phone.", "/profile/security", optional=False)
-    if user.role_id != "owner":
-        notify_owners(db, "security_changed", f"{user.name} turned on two-step sign-in", "", f"/team/{user.id}")
-    else:
-        notify_owners(db, "security_changed", f"{user.name} turned on two-step sign-in", "", f"/team/{user.id}",
-                      exclude=user.id)
-    db.commit()
-    return {"ok": True, "recovery_codes": codes}
+    raise HTTPException(status.HTTP_410_GONE, "The authenticator app is no longer offered. Use email codes.")
 
 
 @router.post("/two-step/recovery-codes")
 def new_recovery(body: PasswordIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
-    if not user.totp_enabled:
+    if not has_two_step(user):
         raise HTTPException(status.HTTP_409_CONFLICT, "Turn on two-step sign-in first.")
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That password is not right.")
@@ -683,8 +693,10 @@ def choose_method(body: MethodIn, user: User = Depends(current_user), db: Sessio
             raise HTTPException(status.HTTP_409_CONFLICT, "Confirm your email address first.")
         if not mail.configured():
             raise HTTPException(status.HTTP_409_CONFLICT, "Email is not set up on this server yet. Ask IT.")
-    elif not user.totp_enabled:
-        raise HTTPException(status.HTTP_409_CONFLICT, "Set up the authenticator app first.")
+    else:
+        raise HTTPException(status.HTTP_410_GONE, "The authenticator app is no longer offered. Use email codes.")
+    if user.totp_enabled:
+        _retire_app(db, user)
     user.two_step_method = body.method
     codes = []
     if not json.loads(user.recovery_codes or "[]"):
@@ -731,7 +743,54 @@ def change_email_start(body: EmailChangeIn, user: User = Depends(current_user), 
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
     record(db, user.name, "security", "Email change started", f"{mail.mask(user.email)} to {mail.mask(new_email)}")
     db.commit()
-    return {"group": group, "needs_old": needs_old, "old": mail.mask(user.email), "new": mail.mask(new_email)}
+    return {"group": group, "needs_old": needs_old, "old": mail.mask(user.email), "new": mail.mask(new_email),
+            "code_seconds": mail.CODE_MINUTES * 60, "resend_after_seconds": mail.RESEND_SECONDS,
+            "max_tries": mail.MAX_TRIES}
+
+
+class EmailChangeGroupIn(BaseModel):
+    group: str = Field(min_length=10, max_length=40)
+    which: str = Field(default="new", pattern="^(old|new)$")
+
+
+@router.post("/email/change/resend")
+def change_email_resend(body: EmailChangeGroupIn, user: User = Depends(current_user),
+                        db: Session = Depends(get_db)) -> dict:
+    """A fresh code to one side of an email change. The older code for that
+    side stops working; the usual wait and limits apply."""
+    purpose = "change_old" if body.which == "old" else "change_new"
+    current = db.scalar(select(EmailChallenge).where(
+        EmailChallenge.user_id == user.id, EmailChallenge.group_id == body.group, EmailChallenge.purpose == purpose,
+        EmailChallenge.used_at.is_(None), EmailChallenge.cancelled_at.is_(None)))
+    if not current:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That email change is no longer open. Start it again.")
+    try:
+        _, code = mail.issue(db, user, purpose, current.email, group_id=body.group, resend=True)
+        mail.send_code(db, user, purpose, current.email, code)
+    except mail.TooSoon as exc:
+        db.commit()
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc))
+    except mail.EmailNotSent as exc:
+        db.commit()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    db.commit()
+    return {"sent_to": mail.mask(current.email), "code_seconds": mail.CODE_MINUTES * 60,
+            "resend_after_seconds": mail.RESEND_SECONDS}
+
+
+@router.post("/email/change/cancel")
+def change_email_cancel(body: EmailChangeGroupIn, user: User = Depends(current_user),
+                        db: Session = Depends(get_db)) -> dict:
+    """Stops an email change: both codes stop working, nothing is changed."""
+    rows = db.scalars(select(EmailChallenge).where(
+        EmailChallenge.user_id == user.id, EmailChallenge.group_id == body.group,
+        EmailChallenge.used_at.is_(None), EmailChallenge.cancelled_at.is_(None))).all()
+    for c in rows:
+        c.cancelled_at = mail.now()
+    if rows:
+        record(db, user.name, "security", "Email change cancelled", mail.mask(user.email))
+    db.commit()
+    return {"cancelled": len(rows)}
 
 
 class EmailChangeConfirmIn(BaseModel):
@@ -788,10 +847,13 @@ def forgot(body: ForgotIn, request: Request, db: Session = Depends(get_db)) -> d
     account. A link goes only to a confirmed address of an active account."""
     email = body.email.strip().lower()
     # The same answer, and the same countdown, whether or not a link went out.
-    answer = {"message": "If that address belongs to an account with a confirmed email, a reset link is on its way. "
-                         f"It works once, for {mail.RESET_MINUTES} minutes. If nothing arrives in a minute or two, "
-                         "check the spam folder; if it is still not there, the address may not be confirmed yet: "
-                         "ask an owner to give you a temporary password.",
+    # No countdown of a link here: one may not have been made. Only the
+    # wait before another request, which is the same for everyone.
+    answer = {"message": "If the email address is registered and eligible for recovery, you will receive a secure "
+                         "password reset link.",
+              "link_minutes": mail.RESET_MINUTES,
+              "resend_after_seconds": mail.RESEND_SECONDS,
+              # Kept for clients older than 1.36.0; not a countdown of a real link.
               "expires_in_seconds": mail.RESET_MINUTES * 60}
     user = db.scalar(select(User).where(User.email == email))
     from app.services.ops import security_event
@@ -863,6 +925,10 @@ def reset(body: ResetIn, db: Session = Depends(get_db)) -> dict:
     record(db, user.name, "security", "Password reset by email link", mail.mask(user.email), user.id)
     notify(db, [user], "security", "Your password was reset", "Every device was signed out.", "/profile/security",
            "warn", optional=False)
+    # And by email, so a reset the person did not make is noticed even if
+    # someone else now holds the account.
+    mail.send_alert(db, user, "Your Green Buffet password was reset",
+                    "It was reset with a link sent to this address, and every device was signed out.")
     if user.role_id in ("owner", "it"):
         notify_owners(db, "security_changed", f"{user.name} reset their password by email", "", f"/team/{user.id}",
                       exclude=user.id)

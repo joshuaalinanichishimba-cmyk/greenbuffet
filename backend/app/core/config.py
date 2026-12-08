@@ -100,6 +100,10 @@ class Settings(BaseSettings):
     # active when both are set.
     EMAIL_TEST_MODE: bool = False
     EMAIL_TEST_RECIPIENT: str = ""
+    # In sandbox testing, only mail for these made-up domains (and for the
+    # demo accounts) goes to EMAIL_TEST_RECIPIENT. A real person's address is
+    # never redirected to the developer's inbox.
+    EMAIL_TEST_DOMAINS: str = "greenbuffet.zm,example.com,example.org,test"
     # The header a proxy in front of the server sets to the visitor's real
     # address (cf-connecting-ip on Render). Empty on the counter computer.
     CLIENT_IP_HEADER: str = ""

@@ -7,6 +7,7 @@ import {
 import { fileUrl, forgetFile } from '../services/files'
 import { kwacha, toNgwee } from '../services/money'
 import { entryUnit, fromMilli, toMilli } from '../services/quantities'
+import { confirmLeave, useUnsavedChanges } from '../services/unsaved'
 
 const props = defineProps<{
   product: MenuProduct | null
@@ -145,6 +146,14 @@ watch(
   { immediate: true },
 )
 
+const { dirty, markClean } = useUnsavedChanges(() => ({ form: { ...form }, groups: chosenGroups.value, lines: lines.value }))
+// The form is filled from the product above: that is the starting point.
+watch(() => props.product, () => markClean(), { flush: 'post' })
+function close() {
+  if (dirty.value && !confirmLeave()) return
+  emit('close')
+}
+
 function toggleGroup(id: string) {
   const at = chosenGroups.value.indexOf(id)
   if (at === -1) chosenGroups.value.push(id)
@@ -220,6 +229,7 @@ async function save() {
         note: line.note.trim(),
       })),
     )
+    markClean()
     emit('saved', saved)
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not save the item.'
@@ -233,7 +243,7 @@ async function save() {
   <section class="editor panel">
     <header>
       <b>{{ isNew ? 'New menu item' : form.name || 'Menu item' }}</b>
-      <button class="btn-quiet btn-small" @click="emit('close')">Close</button>
+      <button class="btn-quiet btn-small" @click="close">Close</button>
     </header>
 
     <p v-if="error" class="error">{{ error }}</p>

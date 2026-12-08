@@ -11,11 +11,12 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import QRCode from 'qrcode'
 import AppShell from '../components/AppShell.vue'
 import Avatar from '../components/Avatar.vue'
 import Icon from '../components/Icon.vue'
 import ReportProblem from '../components/ReportProblem.vue'
+import EmailChange from '../components/auth/EmailChange.vue'
+import { useUnsavedChanges } from '../services/unsaved'
 import { securedImage } from '../services/files'
 import { START_PAGES, chime, noticeSound, startPage, textSize, theme } from '../services/preferences'
 import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
@@ -286,41 +287,10 @@ async function revoke(s?: DeviceSession, everything = false) {
   }
 }
 
-// ---- two-step sign-in ----
-const setup = ref<{ secret: string; uri: string; qr: string } | null>(null)
-const code = ref('')
+// ---- two-step sign-in (emailed codes; the authenticator app is retired) ----
 const recovery = ref<string[]>([])
-const offForm = ref({ open: false, password: '', code: '' })
 const newCodesPw = ref('')
 
-async function startTwoStep() {
-  busy.value = true
-  error.value = ''
-  try {
-    const s = await api.post<{ secret: string; uri: string }>('/auth/two-step/start')
-    setup.value = { ...s, qr: await QRCode.toDataURL(s.uri, { margin: 1, width: 220 }) }
-  } catch (e) {
-    fail(e, 'Could not start two-step sign-in.')
-  } finally {
-    busy.value = false
-  }
-}
-async function confirmTwoStep() {
-  busy.value = true
-  error.value = ''
-  try {
-    const r = await api.post<{ recovery_codes: string[] }>('/auth/two-step/confirm', { code: code.value })
-    recovery.value = r.recovery_codes
-    setup.value = null
-    code.value = ''
-    if (session.user.value) session.user.value = { ...session.user.value, totp_enabled: true, two_step_required: false }
-    await load()
-  } catch (e) {
-    fail(e, 'That code did not work.')
-  } finally {
-    busy.value = false
-  }
-}
 async function newRecoveryCodes() {
   busy.value = true
   try {
@@ -333,24 +303,20 @@ async function newRecoveryCodes() {
     busy.value = false
   }
 }
-async function turnOff() {
-  busy.value = true
-  try {
-    await api.post('/auth/two-step/off', { password: offForm.value.password, code: offForm.value.code })
-    offForm.value = { open: false, password: '', code: '' }
-    if (session.user.value) session.user.value = { ...session.user.value, totp_enabled: false }
-    await load()
-  } catch (e) {
-    fail(e, 'Could not turn it off.')
-  } finally {
-    busy.value = false
-  }
+
+// ---- lost access to a mailbox: an owner replaces it (other owner approves for an owner) ----
+const recoverForm = ref({ open: false, new_email: '', identity_check: '', reason: '' })
+useUnsavedChanges(() => (recoverForm.value.open ? [recoverForm.value.new_email, recoverForm.value.identity_check, recoverForm.value.reason].join('') : ''))
+async function recoverEmail() {
+  await act('email-recovery', { new_email: recoverForm.value.new_email.trim(),
+    identity_check: recoverForm.value.identity_check.trim(), reason: recoverForm.value.reason.trim() },
+  'Email address replaced. It is not confirmed yet: they confirm it under Security before any code or link goes there.')
+  if (!error.value) recoverForm.value = { open: false, new_email: '', identity_check: '', reason: '' }
 }
 
 // ---- email: confirm, change, use for two-step ----
-const emailStep = ref<'' | 'verify' | 'change' | 'change-codes'>('')
+const emailStep = ref<'' | 'verify'>('')
 const emailCode = ref('')
-const change = ref({ password: '', new_email: '', group: '', needs_old: false, old: '', new: '', old_code: '', new_code: '' })
 const emailMsg = ref('')
 
 async function emailCall(fn: () => Promise<void>, fallback: string) {
@@ -377,26 +343,11 @@ const confirmVerify = () => emailCall(async () => {
   if (session.user.value) session.user.value = { ...session.user.value, email_verified: true }
   await load()
 }, 'That code did not work.')
-const startChange = () => emailCall(async () => {
-  const r = await api.post<{ group: string; needs_old: boolean; old: string; new: string }>('/auth/email/change/start',
-    { password: change.value.password, new_email: change.value.new_email })
-  change.value = { ...change.value, ...r, password: '', old_code: '', new_code: '' }
-  emailStep.value = 'change-codes'
-  emailMsg.value = ''
-}, 'Could not start the change.')
-const confirmChange = () => emailCall(async () => {
-  const r = await api.post<{ email: string }>('/auth/email/change/confirm',
-    { group: change.value.group, old_code: change.value.old_code, new_code: change.value.new_code })
-  emailStep.value = ''
-  emailMsg.value = `Your email is now ${r.email}. Other devices were signed out.`
-  if (session.user.value) session.user.value = { ...session.user.value, email: r.email, email_verified: true }
-  await load()
-}, 'Those codes did not work.')
-const useMethod = (method: 'email' | 'app') => emailCall(async () => {
-  const r = await api.post<{ recovery_codes: string[] }>('/auth/email/two-step', { method })
+const useEmailCodes = () => emailCall(async () => {
+  const r = await api.post<{ recovery_codes: string[] }>('/auth/email/two-step', { method: 'email' })
   if (r.recovery_codes.length) recovery.value = r.recovery_codes
-  if (session.user.value) session.user.value = { ...session.user.value, two_step_required: false, two_step_method: method }
-  emailMsg.value = method === 'email' ? 'Signing in now asks for a code sent to your email.' : 'Signing in now asks for the code from the app.'
+  if (session.user.value) session.user.value = { ...session.user.value, two_step_required: false, two_step_method: 'email', totp_enabled: false }
+  emailMsg.value = 'Signing in now asks for a code sent to your email.'
   await load()
 }, 'Could not change it.')
 
@@ -504,7 +455,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <Icon name="shield" :size="22" />
         <div class="text">
           <b>Owner accounts must use two-step sign-in</b>
-          <span>Confirm your email and choose email codes, or set up an authenticator app, below. The rest of the system opens once one is on.</span>
+          <span>Confirm your email address and turn on email codes below. The rest of the system opens once they are on.</span>
         </div>
       </section>
 
@@ -893,100 +844,74 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <!-- ===== security ===== -->
       <section v-if="tab === 'security'" class="stack">
         <div class="card">
-          <div class="card-head"><h3>Email address</h3>
-            <span class="pill" :class="profile.email_verified ? '' : 'warn'">{{ profile.email_verified ? 'Confirmed' : 'Not confirmed' }}</span></div>
-          <p class="muted">{{ profile.email }}. {{ profile.email_verified
-            ? 'Sign-in codes, password reset links and security notices can go here.'
-            : 'Until it is confirmed, no codes, reset links or notices are sent to it.' }}</p>
+          <div class="card-head"><h3>Email address</h3></div>
           <p v-if="emailMsg && isMe" class="ok">{{ emailMsg }}</p>
           <template v-if="isMe">
-            <div class="row wrap">
-              <button v-if="!profile.email_verified && emailStep !== 'verify'" class="btn btn-primary btn-sm" :disabled="busy" @click="startVerify">Send me a code</button>
-              <button v-if="emailStep !== 'change' && emailStep !== 'change-codes'" class="btn btn-outline btn-sm" @click="emailStep = 'change'; emailMsg = ''">Change email address</button>
-            </div>
-            <form v-if="emailStep === 'verify'" class="row" @submit.prevent="confirmVerify">
-              <input v-model="emailCode" class="input inline code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Code" />
-              <button class="btn btn-primary btn-sm" :disabled="busy || emailCode.length !== 6">Confirm</button>
-              <button type="button" class="link small" :disabled="busy" @click="startVerify">Send again</button>
-            </form>
-            <form v-if="emailStep === 'change'" class="ask" @submit.prevent="startChange">
-              <p class="muted small">A code goes to the new address{{ profile.email_verified ? ' and one to your current address' : '' }}. Nothing changes until both are entered.</p>
-              <input v-model="change.new_email" class="input" type="email" placeholder="New email address" required />
-              <input v-model="change.password" class="input" type="password" placeholder="Your password" autocomplete="current-password" required />
-              <div class="row"><button class="btn btn-primary btn-sm" :disabled="busy">Send the codes</button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="emailStep = ''">Cancel</button></div>
-            </form>
-            <form v-if="emailStep === 'change-codes'" class="ask" @submit.prevent="confirmChange">
-              <label v-if="change.needs_old" class="field">Code sent to {{ change.old }}
-                <input v-model="change.old_code" class="input inline code" inputmode="numeric" maxlength="6" required /></label>
-              <label class="field">Code sent to {{ change.new }}
-                <input v-model="change.new_code" class="input inline code" inputmode="numeric" maxlength="6" required /></label>
-              <div class="row"><button class="btn btn-primary btn-sm" :disabled="busy">Change my email</button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="emailStep = ''">Cancel</button></div>
-            </form>
+            <EmailChange :email="profile.email" :verified="profile.email_verified" @changed="load" />
+            <template v-if="!profile.email_verified">
+              <div class="row wrap">
+                <button v-if="emailStep !== 'verify'" class="btn btn-primary btn-sm" :disabled="busy" @click="startVerify">Confirm this address</button>
+              </div>
+              <form v-if="emailStep === 'verify'" class="row" @submit.prevent="confirmVerify">
+                <label class="sr-only" for="verify-code">Code from the email</label>
+                <input id="verify-code" v-model="emailCode" class="input inline code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="Code" />
+                <button class="btn btn-primary btn-sm" :disabled="busy || emailCode.length !== 6">Confirm</button>
+                <button type="button" class="link small" :disabled="busy" @click="startVerify">Send again</button>
+              </form>
+            </template>
           </template>
-        </div>
-
-        <div v-if="isMe" class="card">
-          <div class="card-head"><h3>How the second step works</h3></div>
-          <p class="muted">After your password, sign-in asks for a six-digit code, from your email or from an authenticator app.
-            Email codes are only as safe as your email account, so protect that with its own two-step sign-in.</p>
-          <div class="row wrap">
-            <button class="btn btn-sm" :class="profile.two_step.method === 'email' ? 'btn-primary' : 'btn-outline'"
-                    :disabled="busy || !profile.email_verified || profile.two_step.method === 'email'" @click="useMethod('email')">
-              Email codes{{ profile.two_step.method === 'email' ? ' (in use)' : '' }}</button>
-            <button class="btn btn-sm" :class="profile.two_step.method === 'app' ? 'btn-primary' : 'btn-outline'"
-                    :disabled="busy || !profile.two_step.app || profile.two_step.method === 'app'" @click="useMethod('app')">
-              Authenticator app{{ profile.two_step.method === 'app' ? ' (in use)' : profile.two_step.app ? '' : ' (set up below first)' }}</button>
-          </div>
-          <p v-if="!profile.email_verified" class="muted small note">Confirm your email address above to use email codes.</p>
+          <template v-else>
+            <p class="muted">{{ profile.email }} <span class="pill" :class="profile.email_verified ? '' : 'warn'">{{ profile.email_verified ? 'Confirmed' : 'Not confirmed' }}</span></p>
+            <template v-if="session.user.value?.role_id === 'owner'">
+              <button v-if="!recoverForm.open" class="btn btn-outline btn-sm" @click="recoverForm.open = true">They lost access to this mailbox</button>
+              <form v-else class="ask" @submit.prevent="recoverEmail">
+                <p class="muted small">Only after you have checked who they are, in person or on a call you started. The new
+                  address gets no codes or reset links until they confirm it; their sessions end and the old address is told.
+                  {{ profile.role_id === 'owner' ? 'For an owner account the other owner must approve.' : '' }}</p>
+                <label class="field">New email address
+                  <input v-model="recoverForm.new_email" class="input" type="email" required /></label>
+                <label class="field">How you checked who they are
+                  <input v-model="recoverForm.identity_check" class="input" minlength="10" required
+                         placeholder="e.g. Seen in person with their NRC" /></label>
+                <label class="field">Reason
+                  <input v-model="recoverForm.reason" class="input" minlength="5" required placeholder="e.g. Old mailbox closed" /></label>
+                <div class="row"><button class="btn btn-primary btn-sm" :disabled="busy">Replace email address</button>
+                  <button type="button" class="btn btn-ghost btn-sm" @click="recoverForm.open = false">Cancel</button></div>
+              </form>
+            </template>
+          </template>
         </div>
 
         <div class="card">
-          <div class="card-head"><h3>Authenticator app</h3>
-            <span class="pill" :class="profile.two_step.app ? '' : profile.two_step.required && !profile.two_step.enabled ? 'danger' : 'neutral'">
-              {{ profile.two_step.app ? 'Set up' : profile.two_step.required && !profile.two_step.enabled ? 'Required, not set up' : 'Not set up' }}</span></div>
-          <p class="muted">A six-digit code from an authenticator app on {{ isMe ? 'your' : 'their' }} phone, as well as the password.
-            Google Authenticator, Microsoft Authenticator and Authy all work.{{ profile.two_step.required ? ' Required for this account by the business.' : '' }}</p>
-
+          <div class="card-head"><h3>Two-step sign-in</h3>
+            <span class="pill" :class="profile.two_step.enabled ? '' : profile.two_step.required ? 'danger' : 'neutral'">
+              {{ profile.two_step.enabled ? 'On · email codes' : profile.two_step.required ? 'Required, not on' : 'Off' }}</span></div>
+          <p class="muted">After the password, sign-in asks for a six-digit code sent to {{ isMe ? 'your' : 'their' }} confirmed
+            email address.{{ profile.two_step.required ? ' Required for this account by the business.' : '' }}
+            Protect that mailbox with its own two-step sign-in.</p>
           <template v-if="isMe">
+            <p v-if="profile.two_step.app" class="muted small note">This account still uses the retired authenticator app.
+              {{ profile.email_verified ? 'Switch to email codes now, or it switches at your next sign-in.' : 'Confirm your email address above to move to email codes.' }}</p>
+            <div class="row wrap">
+              <button v-if="profile.two_step.method !== 'email' || profile.two_step.app" class="btn btn-primary btn-sm"
+                      :disabled="busy || !profile.email_verified" @click="useEmailCodes">Use email codes</button>
+            </div>
+            <p v-if="!profile.email_verified" class="muted small note">Confirm your email address above to turn on email codes.</p>
             <div v-if="recovery.length" class="recovery">
               <b>Recovery codes: write these down now</b>
-              <p class="muted small">Each one signs you in once if you lose your phone. They are not shown again.</p>
+              <p class="muted small">Each one signs you in once if your email cannot be reached. They are not shown again.</p>
               <ul><li v-for="c in recovery" :key="c"><code>{{ c }}</code></li></ul>
               <button class="btn btn-primary btn-sm" @click="recovery = []">I have written them down</button>
             </div>
-            <template v-else-if="!profile.two_step.app">
-              <button v-if="!setup" class="btn btn-primary" :disabled="busy" @click="startTwoStep">Set up two-step sign-in</button>
-              <div v-else class="setup">
-                <img :src="setup.qr" alt="QR code for the authenticator app" width="220" height="220" />
-                <ol>
-                  <li>Open the authenticator app and add an account by scanning this code.</li>
-                  <li>No camera? Type this key instead: <code class="key">{{ setup.secret }}</code></li>
-                  <li>Type the six-digit code the app shows:</li>
-                </ol>
-                <form class="row" @submit.prevent="confirmTwoStep">
-                  <input v-model="code" class="input inline code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" />
-                  <button class="btn btn-primary btn-sm" :disabled="busy || code.length !== 6">Turn on</button>
-                </form>
-              </div>
-            </template>
-            <div v-else class="row wrap">
-              <form class="row" @submit.prevent="newRecoveryCodes">
-                <input v-model="newCodesPw" class="input inline" type="password" placeholder="Your password" autocomplete="current-password" />
-                <button class="btn btn-outline btn-sm" :disabled="busy || !newCodesPw">New recovery codes</button>
-              </form>
-              <button v-if="!profile.two_step.required" class="btn btn-ghost btn-sm" @click="offForm.open = !offForm.open">Turn off</button>
-            </div>
-            <form v-if="offForm.open" class="row wrap" @submit.prevent="turnOff">
-              <input v-model="offForm.password" class="input inline" type="password" placeholder="Your password" />
-              <input v-model="offForm.code" class="input inline code" inputmode="numeric" maxlength="6" placeholder="Code" />
-              <button class="btn btn-danger btn-sm" :disabled="busy">Turn off two-step</button>
+            <form v-else-if="profile.two_step.enabled" class="row" @submit.prevent="newRecoveryCodes">
+              <label class="sr-only" for="codes-pw">Your password</label>
+              <input id="codes-pw" v-model="newCodesPw" class="input inline" type="password" placeholder="Your password" autocomplete="current-password" />
+              <button class="btn btn-outline btn-sm" :disabled="busy || !newCodesPw">New recovery codes</button>
             </form>
           </template>
           <button v-else-if="profile.can.reset_two_step" class="btn btn-outline btn-sm" :disabled="busy"
-                  @click="act('two-step/reset', undefined, 'Two-step sign-in reset. They set it up again at their next sign-in.')">Reset for a lost phone</button>
-          <p v-else-if="!isMe && profile.role_id === 'owner'" class="muted small">For a lost owner phone, run scripts\reset-owner.ps1 on the server computer.</p>
+                  @click="act('two-step/reset', undefined, 'Two-step sign-in reset. They set it up again at their next sign-in.')">Reset two-step sign-in</button>
+          <p v-else-if="!isMe && profile.role_id === 'owner'" class="muted small">An owner's two-step reset needs the other owner's approval.</p>
         </div>
 
         <div class="card">
@@ -1241,4 +1166,5 @@ li.unread b { color: var(--green-deep); }
   .facts dd { margin-bottom: .55rem; }
   .who h1 { font-size: 1.35rem; }
 }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 </style>

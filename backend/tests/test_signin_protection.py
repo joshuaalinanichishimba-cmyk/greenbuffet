@@ -205,7 +205,9 @@ def test_brevo_sends_over_https_and_redirect_marks_the_real_recipient(monkeypatc
 
 def _code_from(address):
     for subject, body in _mails_to(address):
-        m = re.search(r"\b(\d{6})\b", subject)
+        # The code is only ever in the body (never the subject, since 1.36.0).
+        assert not re.search(r"\b\d{6}\b", subject), subject
+        m = re.search(r"Your code is: (\d{6})", body)
         if m:
             return m.group(1)
     raise AssertionError("no code emailed")

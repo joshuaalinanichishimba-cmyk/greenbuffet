@@ -80,6 +80,12 @@ class EmailNotSent(Exception):
 
 FOOTER = "\n\n-- \nThe Green Buffet\nThis is an automatic message from the restaurant's system.\n"
 
+# Delivery states, in the order a message moves through them. Only the
+# provider's own events can move a message past "accepted".
+FINAL = {"delivered", "bounced", "blocked", "spam", "failed", "invalid", "skipped", "written"}
+CHECK_EVERY_SECONDS = 20     # between two delivery checks of one message
+TEST_EMAILS_PER_10_MIN = 3
+
 
 def _html(text: str) -> str:
     """The same words as the plain text, in the restaurant's colours: a green
@@ -113,57 +119,116 @@ def _html(text: str) -> str:
     )
 
 
+def is_test_address(db: Session, address: str) -> bool:
+    """A made-up address that no person reads: a demo account's, or one on a
+    domain listed in EMAIL_TEST_DOMAINS. Only these are redirected in sandbox
+    testing; a "confirmed" flag in the database is not proof of a mailbox."""
+    address = address.strip().lower()
+    domain = address.rpartition("@")[2]
+    listed = {d.strip().lower() for d in settings.EMAIL_TEST_DOMAINS.split(",") if d.strip()}
+    if domain in listed or any(domain.endswith("." + d) for d in listed):
+        return True
+    owner = db.scalar(select(User).where(func.lower(User.email) == address))
+    return bool(owner and owner.created_by == "demo")
+
+
+def _category(status_code: int, body: str) -> str:
+    low = body.lower()
+    if status_code in (401, 403):
+        return "provider_auth"        # key wrong, disabled or not allowed to send
+    if status_code == 429:
+        return "rate_limited"
+    if status_code == 402 or "credit" in low:
+        return "account_limit"
+    if "sender" in low:
+        return "sender_not_valid"
+    if status_code >= 500:
+        return "provider_error"
+    return "provider_rejected"
+
+
 def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
-    """Sends one plain-text email and logs the attempt. Raises EmailNotSent."""
+    """Sends one email and logs the attempt with its evidence. Raises
+    EmailNotSent. The log keeps who, why and what the provider said: never the
+    body, a code, a link or the key."""
     started = time.perf_counter()
     mode = settings.EMAIL_MODE.lower()
-    # Subjects of code emails carry the code, so the log keeps a description instead.
-    logged = subject if purpose in ("alert", "test", "reset") else {
+    # Code emails never carry the code in the subject (subjects are kept by
+    # the provider's logs); the log keeps a description of every subject.
+    logged = subject if purpose in ("alert", "test", "reset", "notice") else {
         "sign_in": "Sign-in code", "verify": "Address confirmation code", "change_old": "Email change code (old address)",
         "change_new": "Email change code (new address)"}.get(purpose, purpose)
     entry = EmailMessage(at=now(), to=to[:160], purpose=purpose[:20], subject=logged[:160], status="failed",
-                         provider=mode)
+                         provider=mode, delivery="queued", correlation_id=secrets.token_hex(6), attempts=0)
     db.add(entry)
     if not configured():
-        entry.status, entry.error = "skipped", "Email is not set up on this server"
+        entry.status, entry.delivery, entry.failure = "skipped", "skipped", "not_configured"
+        entry.error = "Email is not set up on this server"
         db.flush()
         raise EmailNotSent("Email is not set up yet, so the code cannot be sent. Ask IT.")
     redirect = settings.email_test_recipient
-    if redirect:
-        # Sandbox testing: one inbox gets every account's mail, clearly marked
-        # with the account it was for, so nobody mistakes it for real mail.
-        owner_of = db.scalar(select(User).where(User.email == to))
+    if redirect and is_test_address(db, to):
+        # Sandbox testing: mail for made-up addresses goes to one test inbox,
+        # clearly marked with the account it was for. Real addresses are not
+        # touched.
+        owner_of = db.scalar(select(User).where(func.lower(User.email) == to.lower()))
         who = f"{owner_of.name} ({owner_of.role.label})" if owner_of else to
         subject = f"[SANDBOX TEST for {to}] {subject}"
         text = (f"SANDBOX TEST EMAIL\nThis message was meant for {who}, {to}.\n"
-                f"Event: {purpose.replace('_', ' ')}. It came to this inbox because the sandbox sends every "
-                f"account's email to one test address.\n\n" + text)
+                f"Event: {purpose.replace('_', ' ')}. It came to this inbox because {to} is a made-up "
+                f"test address that nobody reads.\n\n" + text)
         to = redirect
+        entry.redirected = True
     message = Mime()
     message["From"] = formataddr((settings.EMAIL_FROM_NAME, from_address()))
     message["To"] = to
     message["Subject"] = subject
     message["Message-ID"] = make_msgid(domain=from_address().partition("@")[2] or "greenbuffet.local")
+    message["X-Correlation-ID"] = entry.correlation_id
     message.set_content(text + FOOTER)
     message.add_alternative(_html(text), subtype="html")
     try:
         if mode == "brevo":
             import httpx
-            r = httpx.post(
-                BREVO_URL, timeout=20,
-                headers={"api-key": settings.BREVO_API_KEY.strip(), "accept": "application/json",
-                         "content-type": "application/json"},
-                json={"sender": {"name": settings.EMAIL_FROM_NAME, "email": from_address()},
-                      "to": [{"email": to}], "subject": subject, "htmlContent": _html(text)},
-            )
-            if r.status_code >= 300:
+            payload = {"sender": {"name": settings.EMAIL_FROM_NAME, "email": from_address()},
+                       "to": [{"email": to}], "subject": subject, "htmlContent": _html(text),
+                       "textContent": text + FOOTER,
+                       "headers": {"X-Correlation-ID": entry.correlation_id},
+                       "tags": [f"gb-{purpose[:20]}"]}
+            r = None
+            for attempt in (1, 2):
+                entry.attempts = attempt
+                try:
+                    r = httpx.post(BREVO_URL, timeout=20, headers=_brevo_headers(), json=payload)
+                except httpx.TransportError as exc:
+                    # A network failure: once more, then give up (a person can ask again).
+                    if attempt == 2:
+                        entry.failure = "network"
+                        raise RuntimeError(f"Could not reach Brevo: {type(exc).__name__}") from exc
+                    time.sleep(1)
+                    continue
+                if r.status_code >= 500 and attempt == 1:
+                    time.sleep(1)
+                    continue
+                break
+            if r is None or r.status_code >= 300:
+                code, body = (r.status_code, r.text) if r is not None else (0, "")
+                entry.failure = _category(code, body)
                 # Brevo's own words help IT; the key is never in them.
-                raise RuntimeError(f"Brevo answered {r.status_code}: {r.text[:200]}")
+                raise RuntimeError(f"Brevo answered {code}: {body[:200]}")
+            try:
+                entry.message_id = str(r.json().get("messageId", ""))[:160]
+            except ValueError:
+                entry.message_id = ""
+            entry.delivery = "accepted"
         elif mode == "file":
             folder = Path(settings.EMAIL_FILE_DIR)
             folder.mkdir(parents=True, exist_ok=True)
+            entry.attempts = 1
             (folder / f"{int(time.time() * 1000)}-{secrets.token_hex(3)}.eml").write_bytes(bytes(message))
+            entry.delivery, entry.message_id = "written", str(message["Message-ID"])[:160]
         else:
+            entry.attempts = 1
             context = ssl.create_default_context()
             if settings.SMTP_PORT == 465:
                 with smtplib.SMTP_SSL(settings.SMTP_HOST, settings.SMTP_PORT, timeout=20, context=context) as smtp:
@@ -174,15 +239,104 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
                     smtp.starttls(context=context)
                     smtp.login(settings.SMTP_USER, settings.SMTP_PASSWORD)
                     smtp.send_message(message)
+            # SMTP gives no delivery events: accepted by the server is all that is known.
+            entry.delivery, entry.message_id = "accepted", str(message["Message-ID"])[:160]
         entry.status = "sent"
     except Exception as exc:
         from app.services.ops import clean
         entry.error = clean(f"{type(exc).__name__}: {exc}", 300)
+        entry.delivery = "failed"
+        entry.failure = entry.failure or ("smtp" if mode == "smtp" else "unknown")
         db.flush()
         raise EmailNotSent("The email could not be sent just now. Try again in a minute, or ask IT.") from exc
     finally:
         entry.ms = int((time.perf_counter() - started) * 1000)
     db.flush()
+
+
+def _brevo_headers() -> dict:
+    return {"api-key": settings.BREVO_API_KEY.strip(), "accept": "application/json",
+            "content-type": "application/json"}
+
+
+# Brevo's event names, mapped to what IT needs to know. The worst event wins.
+_EVENT_STATE = [
+    ("hardBounces", "bounced"), ("hard_bounce", "bounced"), ("invalid", "invalid"), ("blocked", "blocked"),
+    ("spam", "spam"), ("softBounces", "deferred"), ("soft_bounce", "deferred"), ("deferred", "deferred"),
+    ("delivered", "delivered"), ("opened", "delivered"), ("clicks", "delivered"), ("requests", "accepted"),
+    ("request", "accepted"),
+]
+
+
+def check_delivery(db: Session, entry: EmailMessage, force: bool = False) -> EmailMessage:
+    """Asks Brevo what happened to one accepted message, by its message id.
+    Moves it to delivered / bounced / blocked / spam / deferred only on
+    Brevo's own events. Never claims delivery without one."""
+    if settings.EMAIL_MODE.lower() != "brevo" or not entry.message_id or entry.delivery in FINAL - {"delivered"}:
+        return entry
+    if entry.delivery == "delivered" and not force:
+        return entry
+    if entry.checked_at and not force and (now() - entry.checked_at).total_seconds() < CHECK_EVERY_SECONDS:
+        return entry
+    import httpx
+    entry.checked_at = now()
+    try:
+        r = httpx.get("https://api.brevo.com/v3/smtp/statistics/events", timeout=15, headers=_brevo_headers(),
+                      params={"messageId": entry.message_id, "limit": 50, "sort": "desc"})
+    except httpx.TransportError:
+        db.flush()
+        return entry
+    if r.status_code >= 300:
+        db.flush()
+        return entry
+    try:
+        events = [str(e.get("event", "")) for e in (r.json().get("events") or [])]
+    except ValueError:
+        events = []
+    for name, state in _EVENT_STATE:
+        if name in events:
+            entry.delivery = state
+            if state in ("bounced", "blocked", "spam", "invalid"):
+                entry.failure = state
+            break
+    db.flush()
+    return entry
+
+
+def provider_check() -> dict:
+    """Whether the provider accepts the key and knows the sender. No message
+    is sent. Never returns the key."""
+    mode = settings.EMAIL_MODE.lower()
+    out = {"mode": mode, "reachable": None, "key_valid": None, "sender_known": None, "detail": ""}
+    if mode != "brevo":
+        out["detail"] = "Delivery checks are available with Brevo only." if mode == "smtp" else "Email is off."
+        return out
+    if not configured():
+        out["detail"] = "Brevo key or sender address is missing."
+        return out
+    import httpx
+    try:
+        acct = httpx.get("https://api.brevo.com/v3/account", timeout=15, headers=_brevo_headers())
+        out["reachable"] = True
+        out["key_valid"] = acct.status_code == 200
+        if acct.status_code != 200:
+            out["detail"] = f"Brevo refused the key ({acct.status_code})."
+            return out
+        senders = httpx.get("https://api.brevo.com/v3/senders", timeout=15, headers=_brevo_headers())
+        if senders.status_code == 200:
+            known = {str(s.get("email", "")).lower(): bool(s.get("active", True))
+                     for s in (senders.json().get("senders") or [])}
+            domain = from_address().lower().rpartition("@")[2]
+            out["sender_known"] = known.get(from_address().lower(), False) or any(
+                e.endswith("@" + domain) for e in known)
+            out["detail"] = ("Key accepted; sender address is set up in Brevo." if out["sender_known"] else
+                             "Key accepted, but the sender address is not set up in Brevo (Senders, Domains).")
+        else:
+            out["detail"] = "Key accepted; could not read the sender list."
+    except httpx.TransportError as exc:
+        out["reachable"] = False
+        out["detail"] = f"Could not reach Brevo ({type(exc).__name__})."
+    return out
 
 
 # ---- codes and links ---------------------------------------------------------
@@ -198,7 +352,7 @@ def _open(db: Session, user: User, purpose: str) -> list[EmailChallenge]:
 
 
 def issue(db: Session, user: User, purpose: str, email: str, group_id: str = "",
-          link: bool = False) -> tuple[EmailChallenge, str]:
+          link: bool = False, resend: bool = False) -> tuple[EmailChallenge, str]:
     """A new code (or link token) for one purpose. Cancels earlier ones and
     refuses if asked for too often. Returns the challenge and the secret,
     which goes into the email and nowhere else."""
@@ -217,7 +371,7 @@ def issue(db: Session, user: User, purpose: str, email: str, group_id: str = "",
             raise TooSoon("Too many reset links asked for. Wait an hour, or ask an owner for a temporary password.")
     if len(recent) >= MAX_PER_15_MIN:
         raise TooSoon("Too many codes asked for. Wait 15 minutes and try again.")
-    if recent and (moment - max(r.created_at for r in recent)).total_seconds() < RESEND_SECONDS and not group_id:
+    if recent and (moment - max(r.created_at for r in recent)).total_seconds() < RESEND_SECONDS and (resend or not group_id):
         wait = RESEND_SECONDS - int((moment - max(r.created_at for r in recent)).total_seconds())
         raise TooSoon(f"A code was sent a moment ago. You can ask for another in {wait} seconds.")
     for old in _open(db, user, purpose):
@@ -287,7 +441,8 @@ def send_code(db: Session, user: User, purpose: str, email: str, code: str) -> N
                        "Someone asked to move your Green Buffet account to a different email address."),
         "change_new": ("Confirm your new email address", "This confirms the new address for your Green Buffet account."),
     }[purpose]
-    send(db, email, f"{code} is your Green Buffet code", (
+    # The code is in the body only: subjects are kept in the provider's logs.
+    send(db, email, what[0], (
         f"Hello {user.name.split()[0]},\n\n{what[1]}\n\nYour code is: {code}\n\n"
         f"It works once, for {CODE_MINUTES} minutes. Never tell this code to anyone, "
         "including staff or IT: nobody at the restaurant will ever ask for it.\n\n"

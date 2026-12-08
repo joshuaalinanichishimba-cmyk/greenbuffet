@@ -30,3 +30,6 @@ Thumbs.db
 desktop.ini
 .DS_Store
 logs/
+
+# Vercel CLI link (project IDs): local only
+.vercel

@@ -1,137 +1,91 @@
 <!--
-  Staff sign in, laid out like the demo's: the logo, email and password, and
-  below them the kinds of account, each with what it sees.
+  Staff sign in.
 
-  In the demo those cards fill in a demo account. Here they say which kind of
-  account you are signing in as, and the server checks that the account
-  really is that kind, so a manager never lands on the counter's screens by
-  mistake. The last choice is remembered on this computer: the till PC
-  usually signs in cashiers, the office PC the accountant.
+  Email and password, then (when the account uses it) a six-digit code sent
+  by email. Nobody chooses a role: the server identifies the account's role
+  after the password is checked, and every screen and action is then allowed
+  or refused by the server.
+
+  Nothing about who works here is shown before signing in: no names, no
+  addresses, no passwords. The only exception is a server whose ENVIRONMENT
+  is "demo" (a separate demonstration copy with made-up staff): there, and
+  only there, the made-up accounts can be picked from a folded list. The
+  server itself refuses to list accounts anywhere else (auth.sign_in_roles).
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { session } from '../stores/session'
 import { landingPage } from '../services/preferences'
 import { api, ApiError } from '../services/api'
-import logo from '../assets/logo-full.png'
 import Icon from '../components/Icon.vue'
+import AuthLayout from '../components/auth/AuthLayout.vue'
+import PasswordInput from '../components/auth/PasswordInput.vue'
 import { install } from '../services/install'
 import { reachable } from '../services/offline'
 import { loadDevice, passes } from '../services/offlineDevice'
-
-const ROLE_KEY = 'gb-sign-in-role'
 
 const router = useRouter()
 const email = ref('')
 const password = ref('')
 const error = ref('')
 const busy = ref(false)
-interface Account { name: string; email: string; password?: string }
-interface Kind { id: string; label: string; sees: string; accounts: Account[] }
-const roles = ref<Kind[]>([])
-const roleId = ref('')
+const emailTouched = ref(false)
+const emailBad = computed(() => emailTouched.value && !!email.value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()))
 
-const chosen = computed(() => roles.value.find((r) => r.id === roleId.value) ?? null)
-// Test mode (scripts\test-sign-in.ps1): passwords come filled in.
-const testMode = computed(() => roles.value.some((r) => r.accounts.some((a) => a.password)))
-
-function remember(id: string) {
-  try {
-    localStorage.setItem(ROLE_KEY, id)
-  } catch {
-    /* private window */
-  }
-}
-
-// One tap, like the demo's account cards: a kind with one account fills its
-// email straight in; a kind with several shows their names to choose from.
-function pick(kind: Kind) {
-  roleId.value = kind.id
-  error.value = ''
-  remember(kind.id)
-  if (kind.accounts.length === 1) choosePerson(kind.accounts[0])
-  else if (!kind.accounts.length) {
-    email.value = ''
-    focus('email')
-  }
-}
-
-function choosePerson(account: Account) {
-  email.value = account.email
-  password.value = account.password ?? ''
-  // The cursor waits in the password box: type it, or in test mode just
-  // press Enter.
-  focus('password')
-}
-
-function focus(id: string) {
-  window.setTimeout(() => document.getElementById(id)?.focus(), 0)
-}
-
-// The hosted test system says how to use the test accounts, instead of the
-// "switch test mode off" warning meant for a counter computer.
+// ---- demonstration server only ------------------------------------------------
+interface DemoAccount { name: string; email: string; password?: string }
+interface Kind { id: string; label: string; accounts: DemoAccount[] }
 const demo = ref(false)
+const demoKinds = ref<Kind[]>([])
+async function loadDemo() {
+  try {
+    const h = await api.get<{ environment?: string }>('/health')
+    demo.value = h.environment === 'demo'
+    if (demo.value) demoKinds.value = (await api.signInRoles()).filter((k: Kind) => k.accounts.length)
+  } catch {
+    demo.value = false
+  }
+}
+function useDemo(a: DemoAccount) {
+  email.value = a.email
+  password.value = a.password ?? ''
+  window.setTimeout(() => document.getElementById('password')?.focus(), 0)
+}
 
-onMounted(async () => {
+onMounted(() => {
   // People prepared for offline on this device can use the offline sign-in
   // when the server cannot be reached.
   loadDevice().catch(() => undefined)
-  api.get<{ environment?: string }>('/health').then((h) => { demo.value = h.environment === 'demo' }).catch(() => undefined)
-  try {
-    roles.value = await api.signInRoles()
-    let saved = ''
-    try {
-      saved = localStorage.getItem(ROLE_KEY) ?? ''
-    } catch {
-      /* private window */
-    }
-    const kind = roles.value.find((r) => r.id === saved)
-    if (kind) {
-      roleId.value = kind.id
-      if (kind.accounts.length === 1) choosePerson(kind.accounts[0])
-    }
-  } catch {
-    // Without the list, sign-in still works: the role is simply not checked.
-    roles.value = []
-  }
+  loadDemo()
 })
 
-// Two-step sign-in: after the password, the six-digit code from the phone.
+function explain(e: unknown, fallback: string): string {
+  if (e instanceof ApiError) {
+    if (e.status === 0 || e.status >= 502) return 'The server cannot be reached right now. Check your connection and try again in a moment.'
+    return e.message
+  }
+  return fallback
+}
+
+// ---- two-step: the emailed code ---------------------------------------------------
 const ticket = ref('')
-// How the second step is done: the authenticator app, or a code by email.
-const codeBy = ref<'app' | 'email'>('app')
+const codeBy = ref<'email' | 'app'>('email')
 const sentTo = ref('')
 const resendIn = ref(0)
 let resendTimer: number | undefined
-function startResendClock() {
-  resendIn.value = 60
+function startResendClock(seconds = 60) {
+  resendIn.value = seconds
   window.clearInterval(resendTimer)
   resendTimer = window.setInterval(() => {
     resendIn.value = Math.max(0, resendIn.value - 1)
     if (!resendIn.value) window.clearInterval(resendTimer)
   }, 1000)
 }
-async function resend() {
-  error.value = ''
-  try {
-    const r = await api.post<{ ticket: string; sent_to: string; code_seconds?: number }>('/auth/login/resend', { ticket: ticket.value })
-    ticket.value = r.ticket
-    sentTo.value = r.sent_to
-    code.value = ''
-    startResendClock()
-    startCodeClock(r.code_seconds ?? 300)
-  } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Could not send a new code.'
-  }
-}
 const code = ref('')
 const codeBox = ref<HTMLInputElement | null>(null)
-// "Trust this device": off unless ticked, and only offered to accounts the
-// owners allow it for (never owners or IT).
 const mayTrust = ref(false)
 const trust = ref(false)
-// The emailed code's own clock, so the person sees when it runs out.
 const codeLeft = ref(0)
 let codeTimer: number | undefined
 function startCodeClock(seconds: number) {
@@ -143,30 +97,49 @@ function startCodeClock(seconds: number) {
     if (!codeLeft.value) window.clearInterval(codeTimer)
   }, 1000)
 }
+onBeforeUnmount(() => { window.clearInterval(resendTimer); window.clearInterval(codeTimer) })
 const codeClock = computed(() => `${Math.floor(codeLeft.value / 60)}:${String(codeLeft.value % 60).padStart(2, '0')}`)
-// Pasting "123 456" or "Your code is 123456" keeps only the digits.
 function pasted(e: ClipboardEvent) {
-  const text = e.clipboardData?.getData('text') ?? ''
-  const digits = text.replace(/\D/g, '')
+  const digits = (e.clipboardData?.getData('text') ?? '').replace(/\D/g, '')
   if (digits.length === 6) {
     e.preventDefault()
     code.value = digits
   }
 }
 
+async function resend() {
+  error.value = ''
+  try {
+    const r = await api.post<{ ticket: string; sent_to: string; code_seconds?: number }>('/auth/login/resend', { ticket: ticket.value })
+    ticket.value = r.ticket
+    sentTo.value = r.sent_to
+    code.value = ''
+    startResendClock()
+    startCodeClock(r.code_seconds ?? 300)
+  } catch (e) {
+    error.value = explain(e, 'A new code could not be sent.')
+  }
+}
+
+function leaveCode() {
+  ticket.value = ''
+  code.value = ''
+  error.value = ''
+  window.clearInterval(codeTimer)
+  window.clearInterval(resendTimer)
+}
+
 async function submitCode() {
   error.value = ''
   busy.value = true
   try {
-    const typed = code.value.replace(/\s/g, '')
-    const result = await session.signInCode(ticket.value, typed, mayTrust.value && trust.value, email.value)
-    remember(result.user.role_id)
+    const result = await session.signInCode(ticket.value, code.value.replace(/\s/g, ''), mayTrust.value && trust.value, email.value)
     ticket.value = ''
     router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Something went wrong. Try again.'
+    error.value = explain(e, 'That code could not be checked. Try again.')
     code.value = ''
-    if (e instanceof ApiError && e.message.includes('password again')) ticket.value = ''
+    if (e instanceof ApiError && e.message.includes('password again')) leaveCode()
   } finally {
     busy.value = false
   }
@@ -175,16 +148,15 @@ async function submitCode() {
 async function submit() {
   if (ticket.value) return submitCode()
   error.value = ''
-  if (roles.value.length && !roleId.value) {
-    error.value = 'Choose the kind of account you are signing in as.'
-    return
-  }
+  emailTouched.value = true
+  if (emailBad.value) return
   busy.value = true
   try {
-    const result = await session.signIn(email.value, password.value, roleId.value || undefined)
+    // No role is sent: the server works out the account's role itself.
+    const result = await session.signIn(email.value.trim(), password.value)
     if (result.needs_code) {
       ticket.value = result.ticket ?? ''
-      codeBy.value = result.code_by === 'email' ? 'email' : 'app'
+      codeBy.value = result.code_by === 'app' ? 'app' : 'email'
       sentTo.value = result.sent_to ?? ''
       mayTrust.value = !!result.may_trust
       trust.value = false
@@ -198,10 +170,9 @@ async function submit() {
       codeBox.value?.focus()
       return
     }
-    remember(result.user.role_id)
     router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
   } catch (e) {
-    error.value = e instanceof ApiError ? e.message : 'Something went wrong. Try again.'
+    error.value = explain(e, 'Something went wrong. Try again.')
   } finally {
     busy.value = false
   }
@@ -209,200 +180,104 @@ async function submit() {
 </script>
 
 <template>
-  <div class="screen">
-    <form class="card" @submit.prevent="submit">
-      <img :src="logo" alt="The Green Buffet" class="logo" width="140" height="48" />
+  <AuthLayout v-if="!ticket" title="Staff sign in" lead="Welcome back. Sign in to access your Green Buffet workspace.">
+    <p v-if="!reachable" class="alert warn" role="status"><Icon name="wifiOff" :size="18" />
+      <span>No connection to the server. Sign-in will work again when the connection is back.</span></p>
+    <p v-if="demo" class="alert warn" role="note"><Icon name="info" :size="18" />
+      <span>Demonstration server. Made-up staff and sales only; nothing here is real.</span></p>
 
-      <h1>Staff sign in</h1>
-
-      <p v-if="demo" class="test">
-        <b>Test accounts.</b> Pick an account below, then press Sign in. Each kind of account sees its own
-        screens.
-      </p>
-      <p v-else-if="testMode" class="test">
-        <b>Test mode.</b> Tap your card and press Enter. Switch this off before real use.
-      </p>
-
-      <p v-if="chosen" class="as" aria-live="polite">
-        Signing in as <b>{{ chosen.label }}</b>
-        <button type="button" class="change" @click="roleId = ''">Change</button>
-      </p>
-
-      <template v-if="ticket">
-        <p class="as">Two-step sign-in for <b>{{ email }}</b></p>
-        <p v-if="codeBy === 'email'" class="hint">We emailed a six-digit code to <b>{{ sentTo }}</b>.
-          Nobody at the restaurant will ever ask you for it.</p>
-        <label for="code">{{ codeBy === 'email' ? 'Code from the email' : 'Code from your authenticator app' }}</label>
-        <input id="code" ref="codeBox" v-model="code" inputmode="numeric" autocomplete="one-time-code"
-               maxlength="11" placeholder="123456" required class="code" @paste="pasted" />
-        <p v-if="codeBy === 'email'" class="hint" aria-live="polite">
-          <template v-if="codeLeft > 0">This code works for another <b>{{ codeClock }}</b>.</template>
-          <template v-else><b>This code has run out.</b> Send a new one below.</template>
-        </p>
-        <details v-if="codeBy === 'email'" class="help">
-          <summary>The email has not come</summary>
-          <p>Emails can take a minute. Look in Spam or Promotions, and check the address above is yours.
-            Then press "Send a new code": only the newest code works. Still nothing? Type one of your recovery
-            codes, or ask an owner or IT to reset your sign-in.</p>
-        </details>
-        <p v-else class="hint">Lost your phone? Type one of your recovery codes instead.</p>
-        <label v-if="mayTrust" class="trust">
-          <input v-model="trust" type="checkbox" />
-          <span>Trust this device (up to 7 days)<small>Only on your own phone or computer, never on a shared till.
-            You will still need your password.</small></span>
-        </label>
-        <button v-if="codeBy === 'email'" type="button" class="change" :disabled="resendIn > 0" @click="resend">
-          {{ resendIn > 0 ? `Send a new code in ${resendIn} s` : 'Send a new code' }}
-        </button>
-        <p v-if="error" class="error" role="alert">{{ error }}</p>
-        <button class="go" :disabled="busy || code.replace(/\s/g, '').length < 6">{{ busy ? 'Checking…' : 'Sign in' }}</button>
-        <button type="button" class="change" @click="ticket = ''; code = ''; error = ''">Back</button>
-      </template>
-      <template v-else>
-      <label for="email">Email</label>
-      <input id="email" v-model="email" type="email" autocomplete="username" required />
-
-      <label for="password">Password</label>
-      <input id="password" v-model="password" type="password" autocomplete="current-password" required />
-
-      <p v-if="error" class="error" role="alert">{{ error }}</p>
-
-      <button class="go" :disabled="busy">
-        {{ busy ? 'Signing in…' : chosen ? `Sign in as ${chosen.label}` : 'Sign in' }}
+    <form novalidate @submit.prevent="submit">
+      <div class="field">
+        <label for="email">Email address</label>
+        <input id="email" v-model="email" class="in" type="email" inputmode="email" autocomplete="username"
+               autocapitalize="off" spellcheck="false" required :aria-invalid="emailBad ? 'true' : undefined"
+               aria-describedby="email-msg" @blur="emailTouched = true" />
+        <p v-if="emailBad" id="email-msg" class="field-msg">Enter an email address like name@example.com.</p>
+      </div>
+      <PasswordInput id="password" v-model="password" label="Password" autocomplete="current-password" />
+      <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
+      <button class="primary" :disabled="busy || !email || !password">
+        <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? 'Signing in…' : 'Sign in' }}
       </button>
       <RouterLink to="/forgot-password" class="forgot">Forgot your password?</RouterLink>
-      </template>
-
-      <template v-if="roles.length && !ticket">
-        <hr />
-        <p class="label" id="kinds">I am signing in as</p>
-        <div class="kinds" role="radiogroup" aria-labelledby="kinds">
-          <div v-for="r in roles" :key="r.id" class="kind-wrap" :class="{ on: r.id === roleId }">
-            <button
-              type="button"
-              role="radio"
-              class="kind"
-              :aria-checked="r.id === roleId"
-              @click="pick(r)"
-            >
-              <b>{{ r.label }}</b>
-              <span>{{ r.sees }}</span>
-              <small v-if="r.accounts.length === 1" class="who">{{ r.accounts[0].name }} · {{ r.accounts[0].email }}</small>
-              <small v-if="r.accounts.length === 1 && r.accounts[0].password" class="who test-pw">
-                Test password: <code>{{ r.accounts[0].password }}</code></small>
-              <small v-else-if="!r.accounts.length" class="who none">No account yet. Ask the owner to make one.</small>
-            </button>
-            <div v-if="r.id === roleId && r.accounts.length > 1" class="people">
-              <button
-                v-for="a in r.accounts"
-                :key="a.email"
-                type="button"
-                class="person"
-                :class="{ on: email === a.email }"
-                @click="choosePerson(a)"
-              >{{ a.name }}<template v-if="a.password"> · <code>{{ a.password }}</code></template></button>
-            </div>
-          </div>
-        </div>
-        <p v-if="testMode" class="hint test-note">
-          Tap a card and the email and test password are filled in, then press Sign in.
-        </p>
-        <p class="hint">
-          Tap your card and your email is filled in; type your password and sign in. Each kind of
-          account only sees what it is allowed to, and the server checks your account really is the
-          kind you chose.
-        </p>
-      </template>
-
-      <p class="hint">
-        Trouble signing in? Use "Forgot your password?", or ask an owner or manager.
-      </p>
-      <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="install offline-way"
-        @click="session.needsOfflineUnlock.value = true">
-        <Icon name="alert" :size="18" /> No connection to the server? Offline sign-in
-      </RouterLink>
-      <RouterLink v-if="!install.installed.value" to="/install" class="install">
-        <Icon name="phone" :size="18" /> Install the app on this phone or computer
-      </RouterLink>
     </form>
-  </div>
+
+    <details v-if="demo && demoKinds.length" class="help">
+      <summary>Demonstration accounts</summary>
+      <p class="muted-note">Made-up staff for trying the system. Pick one to fill in its email.</p>
+      <ul class="demo-list">
+        <li v-for="k in demoKinds" :key="k.id">
+          <span class="kind">{{ k.label }}</span>
+          <button v-for="a in k.accounts" :key="a.email" type="button" class="linkish" @click="useDemo(a)">{{ a.name }}</button>
+        </li>
+      </ul>
+    </details>
+
+    <details class="help">
+      <summary>Need help signing in?</summary>
+      <ul>
+        <li>Forgot your password: use <b>Forgot your password?</b> above. The link goes to your registered email.</li>
+        <li>No access to that email any more: ask an owner. They can confirm who you are and give you a temporary password.</li>
+        <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
+      </ul>
+    </details>
+
+    <div class="extras">
+      <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="secondary"
+        @click="session.needsOfflineUnlock.value = true"><Icon name="alert" :size="18" /> Offline sign-in</RouterLink>
+      <RouterLink v-if="!install.installed.value" to="/install" class="install"><Icon name="phone" :size="16" /> Install the app on this device</RouterLink>
+    </div>
+  </AuthLayout>
+
+  <AuthLayout v-else title="Enter your sign-in code" icon="mail"
+              :lead="codeBy === 'email' ? `We sent a six-digit code to ${sentTo}.` : 'Type your six-digit code.'"
+              :back="{ label: 'Back' }" @back="leaveCode">
+    <form novalidate @submit.prevent="submitCode">
+      <div class="field">
+        <label for="code">Six-digit code</label>
+        <input id="code" ref="codeBox" v-model="code" class="in code" inputmode="numeric" autocomplete="one-time-code"
+               maxlength="11" placeholder="123456" required aria-describedby="code-time" @paste="pasted" />
+        <p v-if="codeBy === 'email'" id="code-time" class="muted-note" aria-live="polite">
+          <template v-if="codeLeft > 0">Works for another <b>{{ codeClock }}</b>. Only the newest code works.</template>
+          <template v-else><b>This code has expired.</b> Send a new one.</template>
+        </p>
+      </div>
+      <label v-if="mayTrust" class="trust">
+        <input v-model="trust" type="checkbox" />
+        <span>Trust this device for up to 7 days<small>Only on your own phone or computer, never on a shared till.
+          Your password is still needed.</small></span>
+      </label>
+      <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
+      <button class="primary" :disabled="busy || code.replace(/\s/g, '').length < 6">
+        <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? 'Checking…' : 'Verify and sign in' }}
+      </button>
+      <button v-if="codeBy === 'email'" type="button" class="secondary" :disabled="resendIn > 0" @click="resend">
+        {{ resendIn > 0 ? `Send a new code in ${resendIn} s` : 'Send a new code' }}
+      </button>
+    </form>
+    <details class="help">
+      <summary>The email has not arrived</summary>
+      <ul>
+        <li>It can take a minute. Check Spam, Junk or Promotions.</li>
+        <li>Check that {{ sentTo || 'the address' }} is your email.</li>
+        <li>Still nothing: type one of your recovery codes, or ask an owner to reset your sign-in.</li>
+      </ul>
+    </details>
+    <p class="muted-note">Nobody at the restaurant will ever ask you for this code.</p>
+  </AuthLayout>
 </template>
 
 <style scoped>
-.screen {
-  min-height: 100vh;
-  display: grid;
-  place-items: center;
-  padding: 1.5rem 1rem;
-  background: radial-gradient(circle at 18% 12%, var(--leaf) 0, transparent 46%), var(--cream);
-}
-.card {
-  width: min(440px, 100%);
-  background: var(--paper);
-  border-radius: 20px;
-  padding: 1.75rem;
-  box-shadow: 0 1px 2px rgba(20, 50, 25, 0.06), 0 18px 40px -22px rgba(20, 50, 25, 0.45);
-  display: grid;
-  gap: 0.5rem;
-}
-.logo { width: 156px; height: auto; margin-bottom: .2rem; box-sizing: border-box; background: #F7F5EF; padding: 6px 8px; border-radius: 12px; }
-/* The logo's brown lettering needs a light plate to show on the dark theme. */
-h1 { font-size: 1.75rem; font-weight: 900; margin: 0.4rem 0 0.2rem; color: var(--brown); letter-spacing: -.02em; }
-label { font-weight: 700; font-size: 0.9rem; }
-input {
-  min-height: 46px; padding: 0.6rem 0.8rem; border-radius: 10px;
-  border: 1.5px solid var(--line); font: inherit; margin-bottom: 0.3rem;
-  background: var(--paper); color: var(--ink);
-}
-input:focus { outline: none; border-color: var(--green); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 25%, transparent); }
-.go {
-  min-height: 48px; margin-top: 0.6rem; border: 0; border-radius: 999px;
-  background: var(--green); color: var(--green-ink); font-weight: 700; font-size: 1rem; cursor: pointer;
-}
-.go:disabled { opacity: 0.6; cursor: not-allowed; }
-
-.as {
-  display: flex; align-items: center; gap: .5rem; flex-wrap: wrap; margin: 0 0 .4rem;
-  padding: .55rem .8rem; border-radius: 10px; font-size: .95rem;
-  background: var(--leaf-soft); color: var(--green-deep);
-}
-.change { margin-left: auto; background: none; border: 0; padding: 0; font: inherit; font-weight: 700; color: var(--green-deep); text-decoration: underline; cursor: pointer; }
-
-hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0 .4rem; width: 100%; }
-.label { font-weight: 700; margin: 0 0 .2rem; }
-.test { margin: 0 0 .3rem; padding: .55rem .8rem; border-radius: 10px; background: var(--warn-soft); color: var(--warn); font-size: .9rem; }
-.kinds { display: grid; gap: .5rem; }
-.kind-wrap { border: 1.5px solid var(--line); border-radius: 12px; background: var(--paper); overflow: hidden; }
-.kind-wrap:hover { border-color: color-mix(in srgb, var(--green) 50%, var(--line)); }
-.kind-wrap.on { border-color: var(--green); background: color-mix(in srgb, var(--leaf-soft) 60%, var(--paper)); box-shadow: 0 0 0 3px color-mix(in srgb, var(--green) 18%, transparent); }
-.kind {
-  width: 100%; border: 0 !important; background: none !important;
-  display: grid; gap: .15rem; text-align: left; padding: .75rem .9rem; border-radius: 12px;
-  border: 1.5px solid var(--line); background: var(--paper); color: var(--ink); font: inherit; cursor: pointer;
-}
-.kind b { font-size: 1rem; }
-.kind span { color: var(--muted); font-size: .9rem; }
-.who { color: var(--green-deep); font-weight: 600; font-size: .82rem; overflow-wrap: anywhere; }
-.who.none { color: var(--muted); font-weight: 400; }
-.people { display: flex; flex-wrap: wrap; gap: .4rem; padding: 0 .9rem .8rem; }
-.person { border: 1.5px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 999px; padding: .35rem .8rem; font: inherit; font-weight: 600; font-size: .9rem; cursor: pointer; }
-.person.on { border-color: var(--green); background: var(--green); color: var(--green-ink); }
-.kind:focus-visible { outline: 3px solid color-mix(in srgb, var(--green) 45%, transparent); outline-offset: 2px; }
-
-.error { background: color-mix(in srgb, var(--danger) 12%, var(--paper)); color: var(--danger); padding: 0.6rem 0.8rem; border-radius: 10px; font-size: 0.92rem; margin: 0; }
-.hint { font-size: 0.85rem; color: var(--muted); margin: 0.3rem 0 0; }
-.help { font-size: 0.85rem; color: var(--muted); margin: 0.4rem 0 0; }
-.help summary { cursor: pointer; color: var(--text); min-height: 32px; display: flex; align-items: center; }
-.help p { margin: 0.2rem 0 0; }
-.trust { display: flex; gap: 0.6rem; align-items: flex-start; margin: 0.8rem 0 0; font-weight: 500; }
+.forgot { justify-self: center; color: var(--green-deep); font-weight: 600; font-size: .92rem; min-height: 40px; display: inline-flex; align-items: center; }
+.code { letter-spacing: .35em; font-weight: 800; font-size: 1.35rem; text-align: center; }
+.trust { display: flex; gap: .6rem; align-items: flex-start; font-weight: 500; font-size: .92rem; }
 .trust input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
-.trust small { display: block; font-weight: 400; color: var(--muted); font-size: 0.8rem; margin-top: 0.15rem; }
-.code { letter-spacing: .3em; font-weight: 800; font-size: 1.3rem; text-align: center; }
-.offline-way { border-color: var(--warn) !important; color: var(--warn) !important; }
-.install { display: flex; align-items: center; justify-content: center; gap: .45rem; margin-top: .4rem; min-height: 44px;
-  border: 1.5px dashed var(--line); border-radius: 999px; color: var(--green-deep); font-weight: 700; font-size: .9rem;
-  text-decoration: none; }
-.forgot { display: block; text-align: center; margin-top: .6rem; font-size: .9rem; color: var(--green-deep); font-weight: 700; }
-.test-pw code, .person code { font-weight: 700; }
-.test-note { font-weight: 600; }
+.trust small { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: .15rem; }
+.extras { display: grid; gap: .4rem; }
+.install { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 40px;
+  color: var(--muted); font-size: .85rem; text-decoration: none; }
+.install:hover { color: var(--green-deep); }
+.demo-list { list-style: none; padding: 0 !important; display: grid; gap: .35rem; }
+.demo-list li { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
+.demo-list .kind { font-weight: 600; color: var(--ink); min-width: 7em; }
 </style>

@@ -244,7 +244,7 @@ def _actions(db: Session, viewer: User, t: User) -> dict:
         "archive": sec and not me and t.role_id != "owner" and not t.archived_at,
         "reset_password": staff and not me,
         "revoke_sessions": me or sec,
-        "reset_two_step": sec and not me and t.role_id != "owner" and t.totp_enabled,
+        "reset_two_step": sec and not me and t.role_id != "owner" and has_two_step(t),
     }
 
 
@@ -844,11 +844,85 @@ def reset_two_step(user_id: str, user: User = Depends(current_user), db: Session
 
 
 def _reset_two_step(db: Session, t: User, who: str, who_id: str | None) -> None:
-    t.totp_enabled, t.totp_secret, t.recovery_codes = False, "", "[]"
+    # For a lost mailbox or phone: the person turns email codes on again at
+    # their next sign-in (after confirming an address they can open).
+    t.totp_enabled, t.recovery_codes, t.two_step_method = False, "[]", ""
     record(db, who, "security", "Two-step sign-in reset", t.name, t.id)
     notify(db, [t], "security", "Your two-step sign-in was reset", f"By {who}. Set it up again under Security.",
            "/profile/security", "warn", optional=False)
     notify_owners(db, "security_changed", f"{t.name}'s two-step sign-in reset", f"By {who}.",
+                  f"/team/{t.id}", exclude=who_id)
+
+
+class EmailRecoveryIn(BaseModel):
+    new_email: str = Field(min_length=5, max_length=160)
+    identity_check: str = Field(min_length=10, max_length=300)
+    reason: str = Field(min_length=5, max_length=300)
+
+
+@router.post("/team/{user_id}/email-recovery")
+def email_recovery(user_id: str, body: EmailRecoveryIn, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)):
+    """For someone who can no longer open their registered mailbox.
+
+    Only an owner may do this, after checking who the person is (in person or
+    by a call they started). The new address is NOT confirmed by this: no code
+    or reset link goes to it until the person confirms it themselves, the
+    old address is told, every session ends and any open code or link is
+    cancelled. IT and managers cannot do it.
+
+    An owner's email is where that owner's codes and reset links go, so for an
+    owner account it is a request the other owner approves: one owner can
+    never move the other's address alone. If the owner cannot sign in at all,
+    the server computer's reset-owner script is the last resort."""
+    t = _target(db, user_id)
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can recover someone's email address.")
+    new_email = body.new_email.strip().lower()
+    if "@" not in new_email or "." not in new_email.split("@")[-1] or " " in new_email:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That is not an email address.")
+    if new_email == t.email:
+        raise HTTPException(status.HTTP_409_CONFLICT, "That is already the account's email address.")
+    if db.scalar(select(User.id).where(User.email == new_email, User.id != t.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
+    payload = {"user_id": t.id, "new_email": new_email, "identity_check": body.identity_check.strip(),
+               "reason": body.reason.strip()}
+    if t.role_id == "owner":
+        from fastapi.responses import JSONResponse
+
+        from app.services import dual
+        from app.services import email as mail
+        req = dual.ask(db, user, "owner_email_recovery", t.id,
+                       f"Move {t.name}'s email to {mail.mask(new_email)}", payload, reason=body.reason)
+        db.commit()
+        return JSONResponse(status_code=202, content=dual.pending(req))
+    if t.id == user.id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Change your own email from Profile, Security.")
+    _recover_email(db, t, payload, user.name, user.id)
+    db.commit()
+    return _profile(db, user, t)
+
+
+def _recover_email(db: Session, t: User, payload: dict, who: str, who_id: str | None) -> None:
+    from app.services import email as mail
+    old = t.email
+    # The old address hears first, so a takeover attempt is noticed.
+    mail.send_alert(db, t, "Your Green Buffet email address was replaced",
+                    f"{who} replaced it after checking who you are. If you did not ask for this, tell the other "
+                    "owner straight away.")
+    t.email = payload["new_email"]
+    t.email_verified_at = None            # must be confirmed by the person before any code or link goes there
+    if t.two_step_method == "email":
+        t.two_step_method = ""            # set up again after the new address is confirmed
+    t.token_version = (t.token_version or 0) + 1
+    mail.cancel_all(db, t)
+    end_sessions(db, t, "email_recovery", who)
+    record(db, who, "security", "Email address recovered",
+           f"{t.name}: {mail.mask(old)} to {mail.mask(t.email)}. Identity: {payload['identity_check']}. "
+           f"Reason: {payload['reason']}", t.id, before={"email": mail.mask(old)}, after={"email": mail.mask(t.email)})
+    notify(db, [t], "security", "Your email address was replaced", f"By {who}. Confirm the new address under "
+           "Security before codes or reset links can go to it.", "/profile/security", "warn", optional=False)
+    notify_owners(db, "security_changed", f"{t.name}'s email address was recovered", f"By {who}.",
                   f"/team/{t.id}", exclude=who_id)
 
 
@@ -862,6 +936,17 @@ def _register_dual() -> None:
             raise HTTPException(404, "That account no longer exists.")
         _reset_two_step(db, t, f"{requester.name}, approved by {approver.name}", None)
         return f"{t.name} sets up two-step sign-in again at their next sign-in."
+
+
+    @dual.register("owner_email_recovery", "Recover an owner's email address")
+    def _run_email(db: Session, payload: dict, approver: User, requester: User) -> str:
+        t = db.get(User, payload["user_id"])
+        if not t:
+            raise HTTPException(404, "That account no longer exists.")
+        if db.scalar(select(User.id).where(User.email == payload["new_email"], User.id != t.id)):
+            raise HTTPException(409, "That email has since been taken by another account.")
+        _recover_email(db, t, payload, f"{requester.name}, approved by {approver.name}", None)
+        return f"{t.name} confirms the new address under Security before codes or links go there."
 
 
 _register_dual()

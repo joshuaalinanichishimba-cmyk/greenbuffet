@@ -20,6 +20,13 @@ import { session } from '../stores/session'
 import { kwacha } from '../services/money'
 
 const router = useRouter()
+
+// The way out when the connection is back, or this was opened by mistake:
+// the normal sign-in page (no dead end).
+function toSignIn() {
+  session.needsOfflineUnlock.value = false
+  router.replace('/login')
+}
 const chosen = ref('')
 const pin = ref('')
 const error = ref('')
@@ -164,6 +171,7 @@ async function unlock() {
       </dl>
       <p class="muted small">Card, mobile money and Lenco payments need the internet and are off until it is back.
         Discounts, refunds and everything outside the till also wait for the connection.</p>
+      <button type="button" class="back-link" @click="toSignIn">Back to staff sign in</button>
     </form>
   </main>
 </template>
@@ -205,4 +213,5 @@ h1 { margin: 0; font-size: clamp(1.4rem, 5vw, 1.8rem); font-weight: 900; color: 
 .facts dd { margin: 0; text-align: right; font-weight: 600; }
 .small { font-size: .82rem; }
 .muted { color: var(--muted); }
+.back-link { background: none; border: 0; padding: .5rem 0; font: inherit; font-weight: 600; color: var(--green-deep); text-decoration: underline; cursor: pointer; justify-self: center; min-height: 44px; }
 </style>

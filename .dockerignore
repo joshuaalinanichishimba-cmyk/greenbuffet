@@ -1,0 +1,19 @@
+# Only source goes into the image: never local secrets, data or tools.
+.git
+**/.env
+**/.env.*
+!frontend/.env.example
+**/.venv
+**/node_modules
+**/__pycache__
+**/*.py[cod]
+**/.pytest_cache
+frontend/dist
+backend/uploads
+backups
+**/*.dump
+**/*.sql
+**/logs
+.vercel
+**/.vercel
+documentation

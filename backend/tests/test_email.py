@@ -248,7 +248,7 @@ def test_a_link_can_be_checked_before_the_password_is_typed(owner):
     confirm_address(u)
     asked = api("POST", "/auth/password/forgot", json={"email": u["email"]}).json()
     # a ten minute link, and the screen is told so it can count down
-    assert asked["expires_in_seconds"] == 300 and "5 minutes" in asked["message"]
+    assert asked["link_minutes"] == 5 and asked["resend_after_seconds"] == 60 and "eligible for recovery" in asked["message"]
     token = _reset_token(u["email"])
     first = api("POST", "/auth/password/reset/check", json={"token": token}).json()
     assert first["usable"] is True and "@" in first["email"] and u["email"] != first["email"]

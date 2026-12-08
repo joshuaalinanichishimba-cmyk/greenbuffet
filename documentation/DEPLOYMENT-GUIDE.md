@@ -27,3 +27,7 @@ Version 1.35.0. Which deployment to use and where its steps are. Nothing here cr
 - Deployed by the developer from the `analytics` branch: `scripts\push-to-github.ps1 -Branch analytics`, then a Render deploy, then `npx vercel deploy --prod` from `D:\The Green Buffet`. The server address (`VITE_API_BASE_URL=/api/v1`, relayed to Render by `frontend/vercel.json`) is saved in the Vercel project, never typed into the command. Since 1.35.3 a build with no address, or one pointing at localhost, stops with "The screens were NOT built" instead of going live broken.
 - Render does not always deploy by itself on push; start a manual deploy from the dashboard.
 - It sends every email to one test inbox, marked `[SANDBOX TEST for ...]`.
+
+## Domain
+
+Addresses on thegreenbuffet.com (staging now, pos and api once production exists) are set up as described in `DOMAIN-AND-DNS-GUIDE.md`.

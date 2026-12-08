@@ -6,6 +6,53 @@ Version 1.35.0. Prices checked on 3 December 2026 from render.com/pricing and ve
 
 For one restaurant, a reliable hosted set-up costs about **$32 to $52 a month** (roughly K850 to K1,400 at about K26.5 per dollar; check the rate). The free plans used for the test system are not suitable for real trading: the free server sleeps when idle and takes up to a minute to wake, the free database is small and temporary, and Vercel's free plan is for personal, non-commercial use only.
 
+## Low-cost production (1.35.5, owners' budget 7 Dec 2026)
+
+Decision on 7 December 2026: **$6 a month now** (upgrade the existing staging
+database so it stops expiring), **no production services until approved**.
+Prices re-checked that day on render.com/pricing and vercel.com.
+
+### Now: about $6.30 a month
+
+| Item | Monthly | Status |
+|---|---|---|
+| Upgrade `greenbuffet-staging-db-mzae` from Free to Basic-256mb | $6.00 | Approved; done by the owner in the dashboard |
+| Its storage, 1 GB | about $0.30 | Comes with the upgrade |
+| Staging API (free), Vercel (free) | $0 | Testing only: not for real trading |
+
+The upgrade keeps all data, removes the 1 January 2027 expiry and adds
+point-in-time recovery (3 days on a Hobby workspace).
+
+### Go-live: about $13.55 a month (instead of $48)
+
+| Item | Monthly | Mandatory? | Why |
+|---|---|---|---|
+| Render Starter web service (0.5 CPU, 512 MB) | $7.00 | Yes | Never sleeps (free sleeps after 15 min and takes about a minute to wake). Serves the screens and the API (`deploy/Dockerfile`). |
+| Render PostgreSQL Basic-256mb (0.1 CPU, 256 MB) | $6.00 | Yes | No expiry, backups, point-in-time recovery |
+| Database storage, 1 GB | $0.30 | Yes | Grows in steps when needed |
+| Render disk, 1 GB (uploads) | $0.25 | Yes | Staff photos and receipt pictures survive restarts |
+| Cloudflare free plan, proxied | $0 | Yes | Airtel users reach Cloudflare, not Render's refused addresses. Replaces the $20 Vercel Pro relay. |
+| Brevo free (300 emails a day) | $0 | Yes | Sign-in codes, reset links |
+| **Total** | **about $13.55** | | |
+
+Proof needed first, at no cost: the Airtel test through Cloudflare on staging
+(DOMAIN-AND-DNS-GUIDE.md section 7). If Airtel still refuses, keep Vercel Pro
+for production instead (+$20, about $33.55 total).
+
+### Limits of the cheaper choices
+
+| Choice | Limit | Upgrade when |
+|---|---|---|
+| Basic-256mb database (0.1 CPU) | Long reports over many months are slower; 3-day recovery window | Reports feel slow or memory is high: Basic-1gb, +$13 |
+| Starter server (512 MB, one worker) | Today about 140 MB used; load tests showed one worker is enough for one restaurant | Memory above about 400 MB, or a second branch: Standard, +$18 |
+| No Vercel | Updating the screens restarts the server (a pause of a few seconds with the disk); deploy outside trading hours | Never needed for one restaurant |
+| Cloudflare proxy | Must stay DNS-only until Render's certificate is issued; SSL must be Full (strict); bot challenges off | Not applicable |
+| Hobby workspace | One person on the account; 3-day recovery | Another person needs access, or 7-day recovery: Pro workspace, +$25 |
+| Brevo free | 300 emails a day | Customer emails: from about $9 |
+
+Also keep the in-app backup exports (Settings > Backups, then download the file) at least weekly,
+because 3 days of point-in-time recovery is short for a business.
+
 ## Verified prices
 
 ### Render (render.com/pricing, fetched 3 Dec 2026)
@@ -61,7 +108,7 @@ Two options, both deliberately small.
 | Brevo free | $0 |
 | **Total** | **about $48** |
 
-### Option B (recommended): one Render service serves both screens and API
+### Option B: one Render service serves both screens and API (superseded by "Low-cost production" above)
 
 The API already serves the built screens when `frontend/dist` is present (`app/main.py`), as it does on the restaurant PC. On one address the sign-in can use the HttpOnly cookie instead of a bearer token, and there is no Vercel bill.
 

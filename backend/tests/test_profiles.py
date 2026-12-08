@@ -257,25 +257,60 @@ def test_locked_screen_refuses_work_until_the_same_person_unlocks(owner):
 
 # ---- two-step sign-in ----------------------------------------------------------------------
 
-def test_two_step_sign_in(owner):
+def _legacy_app(user_id: str, confirmed: bool) -> str:
+    """Puts an account in the state of someone who set up the authenticator
+    app before it was retired (1.36.0). Returns the app secret."""
+    secret = twostep.new_secret()
+    codes, stored = twostep.new_recovery_codes()
+    with SessionLocal() as db:
+        db.execute(update(User).where(User.id == user_id).values(
+            totp_enabled=True, totp_secret=secret, recovery_codes=stored, two_step_method="",
+            email_verified_at=datetime.now(timezone.utc) if confirmed else None))
+        db.commit()
+    return secret, codes
+
+
+def test_the_authenticator_app_can_no_longer_be_set_up(owner):
     c = make_user(owner, "accountant")
-    setup = api("POST", "/auth/two-step/start", c["token"]).json()
-    assert api("POST", "/auth/two-step/confirm", c["token"], json={"code": "000000"}).status_code == 400
-    done = api("POST", "/auth/two-step/confirm", c["token"], json={"code": twostep.code_now(setup["secret"])})
-    assert done.status_code == 200 and len(done.json()["recovery_codes"]) == 8
+    assert api("POST", "/auth/two-step/start", c["token"]).status_code == 410
+    assert api("POST", "/auth/two-step/confirm", c["token"], json={"code": "000000"}).status_code == 410
+    assert api("POST", "/auth/email/two-step", c["token"], json={"method": "app"}).status_code == 410
+
+
+def test_an_app_account_without_a_confirmed_email_is_not_locked_out(owner):
+    c = make_user(owner, "accountant")
+    secret, codes = _legacy_app(c["id"], confirmed=False)
     first = login(c["email"], c["password"])
-    assert first["needs_code"] and not first["token"]
-    # The ticket is not a sign-in.
-    assert api("GET", "/auth/me", first["ticket"]).status_code == 401
+    assert first["needs_code"] and first["code_by"] == "app" and not first["token"]
+    assert api("GET", "/auth/me", first["ticket"]).status_code == 401          # a ticket is not a sign-in
     assert api("POST", "/auth/login/code", json={"ticket": first["ticket"], "code": "123456"}).status_code == 401
-    ok = api("POST", "/auth/login/code", json={"ticket": first["ticket"], "code": twostep.code_now(setup["secret"])})
+    ok = api("POST", "/auth/login/code", json={"ticket": first["ticket"], "code": twostep.code_now(secret)})
     assert ok.status_code == 200 and ok.json()["token"]
     # A recovery code works once.
-    code = done.json()["recovery_codes"][0]
     again = login(c["email"], c["password"])
-    assert api("POST", "/auth/login/code", json={"ticket": again["ticket"], "code": code}).status_code == 200
+    assert api("POST", "/auth/login/code", json={"ticket": again["ticket"], "code": codes[0]}).status_code == 200
     again = login(c["email"], c["password"])
-    assert api("POST", "/auth/login/code", json={"ticket": again["ticket"], "code": code}).status_code == 401
+    assert api("POST", "/auth/login/code", json={"ticket": again["ticket"], "code": codes[0]}).status_code == 401
+
+
+def test_an_app_account_with_a_confirmed_email_moves_to_email_codes(owner):
+    c = make_user(owner, "accountant")
+    secret, codes = _legacy_app(c["id"], confirmed=True)
+    first = login(c["email"], c["password"])
+    assert first["needs_code"] and first["code_by"] == "email"
+    # The app code no longer works; the recovery codes still do.
+    assert api("POST", "/auth/login/code", json={"ticket": first["ticket"], "code": twostep.code_now(secret)}).status_code == 401
+    from app.models.access import EmailChallenge
+    with SessionLocal() as db:   # as if the person waited before signing in again
+        db.execute(update(EmailChallenge).where(EmailChallenge.user_id == c["id"]).values(
+            created_at=datetime(2026, 1, 1, tzinfo=timezone.utc)))
+        db.commit()
+    again = login(c["email"], c["password"])
+    assert api("POST", "/auth/login/code", json={"ticket": again["ticket"], "code": codes[1]}).status_code == 200
+    with SessionLocal() as db:
+        u = db.get(User, c["id"])
+        assert u.totp_enabled is False and u.two_step_method == "email"
+        assert u.totp_secret == secret                     # kept, unused: nothing destroyed
 
 
 def test_owners_must_set_up_two_step(owner):
@@ -288,11 +323,15 @@ def test_owners_must_set_up_two_step(owner):
         me = api("GET", "/auth/me", token).json()
         assert me["user"]["two_step_required"] is True
         assert api("GET", "/team", token).status_code == 428
-        setup = api("POST", "/auth/two-step/start", token).json()
-        assert api("POST", "/auth/two-step/confirm", token, json={"code": twostep.code_now(setup["secret"])}).status_code == 200
+        # Email codes are the way: a confirmed address, then the method.
+        with SessionLocal() as db:
+            db.execute(update(User).where(User.id == second["id"]).values(email_verified_at=datetime.now(timezone.utc)))
+            db.commit()
+        chosen = api("POST", "/auth/email/two-step", token, json={"method": "email"})
+        assert chosen.status_code == 200 and len(chosen.json()["recovery_codes"]) == 8
         assert api("GET", "/team", token).status_code == 200
-        assert api("POST", "/auth/two-step/off", token, json={"password": second["password"],
-                                                              "code": twostep.code_now(setup["secret"])}).status_code == 409
+        assert api("POST", "/auth/two-step/off", token, json={"password": second["password"], "code": "000000"}).status_code == 200
+        assert api("GET", "/team", token).status_code == 200      # still email codes: nothing to turn off
     finally:
         with SessionLocal() as db:
             db.execute(update(Setting).where(Setting.key == "signin.fill_passwords").values(value="true"))

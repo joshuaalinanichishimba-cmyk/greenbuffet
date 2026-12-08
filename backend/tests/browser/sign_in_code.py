@@ -40,7 +40,8 @@ def newest_code(address):
     for path in sorted(MAIL.glob("*.eml"), reverse=True):
         msg = email_lib.message_from_bytes(path.read_bytes(), policy=email_lib.policy.default)
         if msg["To"] == address:
-            m = re.search(r"\b(\d{6})\b", msg["Subject"])
+            assert not re.search(r"\b\d{6}\b", msg["Subject"]), "a code in the subject"
+            m = re.search(r"Your code is: (\d{6})", msg.get_body(preferencelist=("plain",)).get_content())
             if m:
                 return m.group(1)
     raise AssertionError("no code emailed")
@@ -55,19 +56,12 @@ def use_email_codes(address):
 
 
 def fill_password(page, person):
-    # The list of kinds of account arrives a moment after the page and may
-    # fill in a test person: wait for it, so it cannot overwrite what is typed.
-    with page.expect_response(lambda r: "/auth/roles" in r.url, timeout=15000):
-        page.goto(f"{BASE}/login")
+    # No role is chosen: the server identifies the account itself (1.36.0).
+    page.goto(f"{BASE}/login")
     page.wait_for_selector("#email", timeout=15000)
-    page.wait_for_timeout(300)
-    # The demo account picker may preselect a kind of account; this person
-    # is a cashier, so choose that if the picker is shown.
-    if page.locator(".kinds").count():
-        page.click(".kinds >> text=Cashier")
     page.fill("#email", person["email"])
     page.fill("#password", person["password"])
-    page.click("button.go")
+    page.click("button.primary:has-text('Sign in')")
 
 
 def main():
@@ -84,12 +78,12 @@ def main():
 
         fill_password(page, person)
         page.wait_for_selector("#code", timeout=15000)
-        check(page.locator("text=This code works for another").count() == 1, "the code's time left is shown")
-        first = page.inner_text("p.hint >> nth=1")
+        check(page.locator("text=Works for another").count() == 1, "the code's time left is shown")
+        first = page.inner_text("#code-time")
         page.wait_for_timeout(2100)
-        check(page.inner_text("p.hint >> nth=1") != first, "the countdown moves")
-        page.click("summary:has-text('The email has not come')")
-        check(page.locator("text=Look in Spam").is_visible(), "help for a slow email opens")
+        check(page.inner_text("#code-time") != first, "the countdown moves")
+        page.click("summary:has-text('The email has not arrived')")
+        check(page.locator("text=Check Spam").is_visible(), "help for a slow email opens")
         check(page.locator("label.trust input").count() == 1 and not page.is_checked("label.trust input"),
               "Trust this device is offered to a cashier and starts unticked")
 
@@ -103,7 +97,7 @@ def main():
         }""", f"Your code is {code[:3]} {code[3:]}")
         check(page.input_value("#code") == code, "pasting a code with words and a space keeps the six digits")
         page.check("label.trust input")
-        page.click("button.go")
+        page.click("button:has-text('Verify and sign in')")
         page.wait_for_url(lambda url: "/login" not in url, timeout=15000)
         check(page.evaluate("localStorage.getItem('gb-token')") == "cookie"
               and "gb_session" not in page.evaluate("document.cookie"),
@@ -126,7 +120,7 @@ def main():
         check(True, "a wrong password is refused on a trusted device")
 
         page.fill("#password", person["password"])
-        page.click("button.go")
+        page.click("button.primary:has-text('Sign in')")
         # Wrong try just now: the code is asked for again, as it should be.
         page.wait_for_selector("#code", timeout=15000)
         check(True, "after a wrong password, the trusted device asks for the code again")
@@ -135,7 +129,7 @@ def main():
 
         # The person's security page lists the trusted device and removes it.
         page.fill("#code", newest_code(person["email"]))
-        page.click("button.go")
+        page.click("button:has-text('Verify and sign in')")
         page.wait_for_url(lambda url: "/login" not in url, timeout=15000)
         page.goto(f"{BASE}/profile/security")
         page.wait_for_selector("h3:has-text('Trusted devices')", timeout=15000)

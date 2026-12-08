@@ -286,6 +286,9 @@ async def security_headers(request, call_next):
     # A private staff system: search engines are asked not to list it.
     response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     response.headers["Referrer-Policy"] = "no-referrer"
+    # An internal staff system: never in search results (this is not access
+    # control; every screen and endpoint still needs sign-in).
+    response.headers["X-Robots-Tag"] = "noindex, nofollow, noarchive"
     response.headers["Permissions-Policy"] = "geolocation=(), microphone=(), camera=()"
     # Only this site's own scripts run. Styles may be inline (the screens set
     # widths and colours on elements); images may be data: or blob: (photos
@@ -297,7 +300,7 @@ async def security_headers(request, call_next):
         "object-src 'none'; manifest-src 'self'; worker-src 'self'"
     )
     if settings.ENVIRONMENT != "development":
-        response.headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains"
+        response.headers["Strict-Transport-Security"] = "max-age=31536000"
     return response
 
 

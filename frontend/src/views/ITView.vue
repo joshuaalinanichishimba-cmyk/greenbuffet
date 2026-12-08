@@ -216,6 +216,47 @@ async function review(id: string) {
   }
 }
 
+const provider = ref<{ reachable: boolean | null; key_valid: boolean | null; sender_known: boolean | null; detail: string } | null>(null)
+
+async function checkProvider() {
+  busy.value = true
+  try {
+    provider.value = await api.post('/it/email/provider-check')
+  } catch (e) {
+    fail(e, 'Could not check the email provider.')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function checkDelivery() {
+  busy.value = true
+  try {
+    const r = await api.post<{ checked: number; changed: number }>('/it/email/check-delivery')
+    notice.value = r.checked ? `Asked Brevo about ${r.checked} message${r.checked === 1 ? '' : 's'}; ${r.changed} updated.` : 'Nothing is waiting for a delivery result.'
+    await load()
+  } catch (e) {
+    fail(e, 'Could not check delivery.')
+  } finally {
+    busy.value = false
+  }
+}
+
+// What each delivery state means, in words IT can act on.
+const DELIVERY: Record<string, [string, string]> = {
+  queued: ['Queued', 'neutral'], accepted: ['Accepted by Brevo', 'neutral'], delivered: ['Delivered', ''],
+  deferred: ['Delayed, retrying', 'warn'], bounced: ['Bounced', 'danger'], blocked: ['Blocked', 'danger'],
+  spam: ['Marked as spam', 'danger'], invalid: ['Address not valid', 'danger'], failed: ['Not sent', 'danger'],
+  skipped: ['Not sent (email off)', 'neutral'], written: ['Written to file (test)', 'neutral'],
+}
+const FAILURE: Record<string, string> = {
+  provider_auth: 'Brevo refused the API key', sender_not_valid: 'Sender address not set up in Brevo',
+  rate_limited: 'Brevo rate limit', account_limit: 'Brevo plan limit reached', provider_error: 'Brevo error',
+  provider_rejected: 'Brevo refused the message', network: 'Could not reach Brevo', not_configured: 'Email is not set up',
+  bounced: 'Mailbox does not exist or refused it', blocked: 'Blocked by Brevo (earlier bounce or complaint)',
+  spam: 'Recipient marked it as spam', invalid: 'Address not valid', smtp: 'Mail server refused it', unknown: 'Unknown',
+}
+
 async function testEmail() {
   busy.value = true
   try {
@@ -557,19 +598,52 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <span class="home-dot" :class="{ warn: !data.email.status.configured }" />
         <div class="text">
           <b>{{ data.email.status.configured ? `Email is set up (${data.email.status.mode})` : 'Email is not set up' }}</b>
-          <span v-if="data.email.status.configured && data.email.status.mode === 'smtp'">Sending through {{ data.email.status.host }} as {{ data.email.status.from }}.</span>
-          <span v-else-if="!data.email.status.configured">Run scripts\email-setup.ps1 on the server computer. Until then, codes and alerts stay inside the system.</span>
+          <span v-if="data.email.status.configured">Sending through {{ data.email.status.host }} as {{ data.email.status.from }}.</span>
+          <span v-else>Set EMAIL_MODE, the Brevo key and EMAIL_FROM on the server. Until then, codes and alerts stay inside the system.</span>
+          <span v-if="data.email.status.test_recipient" class="sub">Sandbox: mail for made-up test addresses goes to {{ data.email.status.test_recipient }}. Real addresses are never redirected.</span>
         </div>
-        <button class="btn-outline" :disabled="busy || !data.email.status.configured" @click="testEmail">Send me a test email</button>
       </section>
+
       <section class="card">
-        <div class="card-head"><h3>Recent emails</h3><span class="muted small">Who, why and whether it went. Never the code or link.</span></div>
+        <div class="card-head"><h3>Provider</h3><span class="muted small">Checks the key and the sender. Sends nothing.</span></div>
+        <div class="email-checks">
+          <button class="btn-outline btn-sm" :disabled="busy || !data.email.status.configured" @click="checkProvider">Check connection</button>
+          <button class="btn-outline btn-sm" :disabled="busy || !data.email.status.configured" @click="testEmail">Send me a test email</button>
+          <button class="btn-outline btn-sm" :disabled="busy || !data.email.status.configured" @click="checkDelivery">Check delivery</button>
+        </div>
+        <ul v-if="provider" class="email-facts">
+          <li><span>Brevo reachable</span><b :class="provider.reachable ? 'ok' : 'bad'">{{ provider.reachable === null ? 'Not checked' : provider.reachable ? 'Yes' : 'No' }}</b></li>
+          <li><span>API key accepted</span><b :class="provider.key_valid ? 'ok' : 'bad'">{{ provider.key_valid === null ? 'Not checked' : provider.key_valid ? 'Yes' : 'No' }}</b></li>
+          <li><span>Sender set up</span><b :class="provider.sender_known ? 'ok' : 'bad'">{{ provider.sender_known === null ? 'Not checked' : provider.sender_known ? 'Yes' : 'No' }}</b></li>
+          <li class="wide"><span>{{ provider.detail }}</span></li>
+        </ul>
+        <p class="muted small">The test email goes only to your own confirmed address, at most three in ten minutes, and contains no code or link.</p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h3>Last 7 days</h3><span class="muted small">"Accepted" means Brevo took it. Only Brevo's own report makes it "Delivered".</span></div>
+        <ul class="email-facts">
+          <li><span>Accepted by Brevo</span><b>{{ data.email.summary.sent_7d }}</b></li>
+          <li><span>Delivered</span><b class="ok">{{ data.email.summary.delivered_7d }}</b></li>
+          <li><span>Waiting for a result</span><b>{{ data.email.summary.awaiting_7d }}</b></li>
+          <li><span>Failed or bounced</span><b :class="data.email.summary.failed_7d ? 'bad' : ''">{{ data.email.summary.failed_7d }}</b></li>
+          <li><span>Password reset failures</span><b :class="data.email.summary.reset_failures ? 'bad' : ''">{{ data.email.summary.reset_failures }}</b></li>
+          <li><span>Sign-in code failures</span><b :class="data.email.summary.code_failures ? 'bad' : ''">{{ data.email.summary.code_failures }}</b></li>
+          <li><span>Address confirmation failures</span><b :class="data.email.summary.verify_failures ? 'bad' : ''">{{ data.email.summary.verify_failures }}</b></li>
+          <li><span>Email change failures</span><b :class="data.email.summary.change_failures ? 'bad' : ''">{{ data.email.summary.change_failures }}</b></li>
+        </ul>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h3>Recent emails</h3><span class="muted small">Who, why and what happened. Never the code or link.</span></div>
         <p v-if="!data.email.messages.length" class="home-empty">Nothing sent yet.</p>
         <ul class="home-list">
-          <li v-for="(m, k) in data.email.messages" :key="k">
-            <div><b>{{ m.subject }}</b> <span class="muted">· to {{ m.to }} · {{ clock(m.at) }}<template v-if="m.ms"> · {{ (m.ms / 1000).toFixed(1) }} s</template></span>
-              <p v-if="m.error" class="sub mono">{{ m.error }}</p></div>
-            <span class="pill" :class="m.status === 'sent' ? '' : m.status === 'skipped' ? 'neutral' : 'danger'">{{ m.status }}</span>
+          <li v-for="m in data.email.messages" :key="m.id">
+            <div><b>{{ m.subject }}</b> <span class="muted">· to {{ m.to }}<template v-if="m.redirected"> (sandbox inbox)</template> · {{ clock(m.at) }}<template v-if="m.ms"> · {{ (m.ms / 1000).toFixed(1) }} s</template><template v-if="m.attempts > 1"> · {{ m.attempts }} tries</template></span>
+              <p v-if="m.failure" class="sub">{{ FAILURE[m.failure] ?? m.failure }}</p>
+              <p v-if="m.error" class="sub mono">{{ m.error }}</p>
+              <p class="sub mono muted">Ref {{ m.correlation_id || '—' }}<template v-if="m.message_id"> · Brevo {{ m.message_id }}</template></p></div>
+            <span class="pill" :class="(DELIVERY[m.delivery] ?? [m.delivery, 'neutral'])[1]">{{ (DELIVERY[m.delivery] ?? [m.delivery])[0] }}</span>
           </li>
         </ul>
       </section>
@@ -643,4 +717,11 @@ li.sel { background: var(--leaf-soft); border-radius: 10px; }
   .checks li { grid-template-columns: 1fr; gap: .3rem; }
   .repairs li, .control { flex-direction: column; align-items: flex-start; }
 }
+.email-checks { display: flex; flex-wrap: wrap; gap: .5rem; margin-bottom: .75rem; }
+.email-facts { list-style: none; margin: 0 0 .5rem; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: .5rem; }
+.email-facts li { display: flex; justify-content: space-between; gap: .5rem; padding: .55rem .7rem; border: 1px solid var(--line, #e3dccd); border-radius: 10px; font-size: .9rem; }
+.email-facts li.wide { grid-column: 1 / -1; }
+.email-facts b.ok { color: var(--green, #1f7a3a); }
+.email-facts b.bad { color: var(--danger, #b42318); }
+.pill.warn { background: #fff4e5; color: #8a4b00; }
 </style>

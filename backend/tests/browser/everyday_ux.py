@@ -87,6 +87,15 @@ def main():
         page.click("button[aria-label='Back']")
         page.wait_for_url("**/till", timeout=10000)
         check(True, "Back returns to the page before")
+        check(page.locator("button[aria-label='Back']").count() == 0,
+              "no Back button on a main screen the menu leads to (the till)")
+        # Opened straight from a link (no history): Back goes one level up.
+        page.goto(f"{BASE}/profile/security")
+        page.wait_for_selector("button[aria-label='Back']", timeout=10000)
+        page.evaluate("history.replaceState({}, '')")
+        page.click("button[aria-label='Back']")
+        page.wait_for_url("**/profile", timeout=10000)
+        check(True, "with no history, Back goes to the page one level up, not a dead end")
 
         # ---- the server stops answering: requests hang, the till carries on ----
         def hang(route):

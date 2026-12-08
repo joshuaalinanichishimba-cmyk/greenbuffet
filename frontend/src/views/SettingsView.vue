@@ -6,6 +6,7 @@ import { ApiError, PendingApproval, api, getToken, type BackupFile, type StoredF
 import { fileUrl, forgetFile } from '../services/files'
 import { session } from '../stores/session'
 import { toNgwee } from '../services/money'
+import { useUnsavedChanges } from '../services/unsaved'
 
 const tab = ref<'business' | 'files' | 'backups'>('business')
 const values = reactive<Record<string, string>>({})
@@ -69,11 +70,14 @@ const integrations = [
   { name: 'Zamtel Kwacha', status: 'Not connected', what: 'Needs a Zamtel merchant account.' },
 ]
 
+const { markClean } = useUnsavedChanges(() => ({ ...values }))
+
 async function load() {
   error.value = ''
   try {
     const s = await api.settings()
     Object.assign(values, s.values)
+    markClean()
     documents.value = await api.storedFiles()
     await loadThumbs()
     if (mayEdit.value) backups.value = await api.backups()
@@ -118,6 +122,7 @@ async function save() {
   try {
     const s = await api.saveSettings({ ...values })
     Object.assign(values, s.values)
+    markClean()
     notice.value = 'Saved. Receipts and reports use these from now on.'
   } catch (e) {
     report(e, 'Could not save.')
