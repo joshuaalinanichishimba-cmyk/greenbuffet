@@ -375,6 +375,10 @@ def two_step_required(db: Session, user: User) -> bool:
     from app.core.config import settings
     if settings.two_step_paused:
         return False
+    if settings.demo_link_on:
+        from app.services.demo import is_demo_account
+        if is_demo_account(db, user):
+            return False      # made-up accounts, signed in only by the demo link
     test_mode = db.get(Setting, "signin.fill_passwords")
     if test_mode and test_mode.value == "true" and settings.test_sign_in_allowed:
         return False

@@ -21,6 +21,7 @@ from app.schemas.access import (
     CodeIn, LoginIn, LoginOut, LogoutIn, PasswordChangeIn, PasswordIn, TwoStepConfirmIn, TwoStepOffIn, UserOut,
 )
 from app.services import twostep
+from app.services import demo as _demo
 from app.services.accounts import (
     describe_device, end_sessions, has_two_step, local_time, notify, notify_owners, owners, start_session,
     trust_days, two_step_required,
@@ -47,6 +48,7 @@ def _user_out(user: User, db: Session | None = None) -> UserOut:
         two_step_required=bool(db and not has_two_step(user) and two_step_required(db, user)),
         email_verified=user.email_verified_at is not None,
         two_step_method=user.two_step_method or ("app" if user.totp_enabled else ""),
+        demo=bool(db and _demo.is_demo_account(db, user)),
     )
 
 
@@ -1110,3 +1112,47 @@ def set_policy(body: PolicyIn, user: User = Depends(current_user), db: Session =
                   "/profile/security", level="warn", exclude=user.id)
     db.commit()
     return after
+
+
+# ---- the private demo link (services/demo.py) -----------------------------------------
+
+class DemoKeyIn(BaseModel):
+    key: str = Field(min_length=1, max_length=200)
+
+
+class DemoSignInIn(DemoKeyIn):
+    user_id: str = Field(min_length=1, max_length=40)
+
+
+def _demo_key(db: Session, request: Request, key: str) -> None:
+    if not settings.demo_link_on:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "There is no demo link on this system.")
+    ip = client_ip(request)
+    if _demo.too_many(ip):
+        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many tries. Wait ten minutes.")
+    if not _demo.key_ok(key, ip):
+        from app.services.ops import security_event
+        security_event(db, "demo_link_wrong", "medium", "A wrong demo link was tried", ip=ip,
+                       path=request.url.path, every_seconds=60)
+        db.commit()
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "That demo link is not valid. Ask for the latest one.")
+
+
+@router.post("/demo/accounts")
+def demo_accounts(body: DemoKeyIn, request: Request, db: Session = Depends(get_db)) -> dict:
+    """The made-up accounts, one tap each. Never a real person's account."""
+    _demo_key(db, request, body.key)
+    return {"accounts": [{"id": u.id, "name": u.name, "role_id": u.role_id, "role_label": u.role.label}
+                         for u in _demo.accounts(db)]}
+
+
+@router.post("/demo/sign-in", response_model=LoginOut)
+def demo_sign_in(body: DemoSignInIn, request: Request, response: Response,
+                 db: Session = Depends(get_db)) -> LoginOut:
+    request.state.response = response
+    _demo_key(db, request, body.key)
+    user = db.get(User, body.user_id)
+    if not user or not user.is_active or not _demo.is_demo_account(db, user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the demo accounts can be opened from the demo link.")
+    record(db, user.name, "security", "Signed in with the demo link", user.role.label, user.id)
+    return _signed_in(db, user, request)

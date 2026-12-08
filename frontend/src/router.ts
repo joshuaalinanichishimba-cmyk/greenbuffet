@@ -6,6 +6,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/demo', component: () => import('./views/DemoView.vue'), meta: { public: true } },
     { path: '/forgot-password', component: () => import('./views/ForgotPasswordView.vue'), meta: { public: true } },
     { path: '/reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
     { path: '/not-me', component: () => import('./views/NotMeView.vue'), meta: { public: true } },

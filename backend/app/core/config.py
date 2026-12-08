@@ -117,6 +117,12 @@ class Settings(BaseSettings):
     # person's two-step set-up is kept and comes back when this is removed.
     # The server refuses to start with it in production.
     TWO_STEP_PAUSED: bool = False
+    # A private link that shows one-tap sign-in for the made-up demo
+    # accounts only (pos.example.com/demo#<key>). Empty = no demo link. At
+    # least 24 characters; refused in production. Demo accounts can look at
+    # and use everything a role can, but cannot change accounts, security,
+    # settings or IT controls, or send email to anyone (services/demo.py).
+    DEMO_LINK_KEY: str = ""
     # The longest one database statement may run for a request from a
     # screen, in milliseconds (0 = no limit). A report asked for over years
     # of data stops here instead of holding a connection the till needs.
@@ -171,6 +177,10 @@ class Settings(BaseSettings):
             problems.append("EMAIL_MODE=file is for development and tests only")
         if self.EMAIL_MODE.strip().lower() not in ("off", "smtp", "brevo", "file", ""):
             problems.append("EMAIL_MODE must be off, smtp or brevo")
+        if env == "production" and self.DEMO_LINK_KEY.strip():
+            problems.append("DEMO_LINK_KEY is for the hosted test system only")
+        if self.DEMO_LINK_KEY.strip() and len(self.DEMO_LINK_KEY.strip()) < 24:
+            problems.append("DEMO_LINK_KEY must be at least 24 characters (it is the only thing protecting the demo link)")
         if env == "production" and self.TWO_STEP_PAUSED:
             problems.append("TWO_STEP_PAUSED is for the hosted test system only; production always asks owners "
                             "and IT for a second step")
@@ -246,6 +256,10 @@ class Settings(BaseSettings):
     @property
     def lenco_enabled(self) -> bool:
         return self.LENCO_MODE in ("sandbox", "live")
+
+    @property
+    def demo_link_on(self) -> bool:
+        return len(self.DEMO_LINK_KEY.strip()) >= 24 and self.ENVIRONMENT != "production"
 
     @property
     def two_step_paused(self) -> bool:

@@ -12,7 +12,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.37.1'
+export const APP_VERSION = '1.38.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -221,6 +221,8 @@ export interface User {
   two_step_required?: boolean
   email_verified?: boolean
   two_step_method?: string
+  /** A made-up account opened from the private demo link: it can look, not change accounts or security. */
+  demo?: boolean
 }
 
 export interface LoginResult {
@@ -851,6 +853,12 @@ export const api = {
     }),
   signInRoles: () => request<{ id: string; label: string; sees: string; accounts: { name: string; email: string }[] }[]>('/auth/roles'),
   me: () => request<LoginResult>('/auth/me'),
+  demoAccounts: (key: string) =>
+    request<{ accounts: { id: string; name: string; role_id: string; role_label: string }[] }>('/auth/demo/accounts', {
+      method: 'POST', body: JSON.stringify({ key }),
+    }),
+  demoSignIn: (key: string, user_id: string) =>
+    request<LoginResult>('/auth/demo/sign-in', { method: 'POST', body: JSON.stringify({ key, user_id }) }),
   loginCode: (ticket: string, code: string, trust = false) =>
     request<LoginResult>('/auth/login/code', { method: 'POST', body: JSON.stringify({ ticket, code, trust }) }),
   logout: (sw = false) => request<{ ok: boolean }>('/auth/logout', { method: 'POST', body: JSON.stringify({ switch: sw }) }),

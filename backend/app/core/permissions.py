@@ -245,6 +245,10 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         # nobody can carry on under someone else's name.
         if session.locked_at and not path.endswith(LOCKED_MAY):
             raise HTTPException(status.HTTP_423_LOCKED, "The screen is locked. Unlock it to carry on.")
+    from app.services import demo
+    if demo.blocked(request.method, path) and demo.is_demo_account(db, user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "This is a demo account: it can look at this but not change it.")
     from app.services.accounts import has_two_step, two_step_required
     if not has_two_step(user) and two_step_required(db, user) and not any(p in path for p in SETUP_MAY):
         raise HTTPException(

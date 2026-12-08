@@ -28,7 +28,7 @@ from app.services.accounts import end_sessions
 from app.services.audit import record
 
 SHARED = ("greenbuffet2026",)
-MADE_BY_SCRIPTS = ("demo", "seed", "starter accounts")
+from app.services.demo import MADE_BY_SCRIPTS  # noqa: E402  (one list for both)
 log = logging.getLogger("rotate_shared_password")
 
 

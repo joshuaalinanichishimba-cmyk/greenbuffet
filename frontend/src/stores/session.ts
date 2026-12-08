@@ -147,6 +147,12 @@ export const session = {
     return result
   },
 
+  async signInDemo(key: string, userId: string) {
+    const result = await api.demoSignIn(key, userId)
+    session.accept(result)
+    return result
+  },
+
   accept(result: LoginResult) {
     locked.value = false
     offline.value = false

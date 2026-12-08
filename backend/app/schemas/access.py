@@ -32,6 +32,7 @@ class UserOut(BaseModel):
     two_step_required: bool = False
     email_verified: bool = False
     two_step_method: str = ""
+    demo: bool = False          # a made-up account signed in by the demo link
 
 
 class LoginOut(BaseModel):

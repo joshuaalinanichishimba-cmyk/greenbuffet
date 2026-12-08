@@ -235,6 +235,11 @@ const themeIcon = computed(() => (theme.value === 'light' ? 'sun' : theme.value 
 function signOut() {
   askSignOut(() => router.replace('/login'))
 }
+// A made-up account opened from the private demo link: back to the list.
+const isDemo = computed(() => !!session.user.value?.demo)
+function switchDemo() {
+  askSignOut(() => router.replace('/demo'))
+}
 
 // Back: the previous page in this app, or the home page when there is none
 // (a page opened from a link or a notice). The installed app has no browser
@@ -377,6 +382,12 @@ function goBack() {
 
       <p v-if="minutesLeft !== null && minutesLeft <= 15" class="expiry">
         Your sign-in ends in {{ Math.max(minutesLeft, 0) }} minutes. Sign in again to carry on.
+      </p>
+
+      <p v-if="isDemo" class="demo-strip" role="status">
+        <Icon name="info" :size="16" />
+        <span>Demo account with made-up data. Accounts, passwords, email and settings cannot be changed.</span>
+        <button type="button" class="btn small ghost" @click="switchDemo">Switch demo account</button>
       </p>
 
       <main class="page">
@@ -541,4 +552,10 @@ nav section { display: grid; gap: .15rem; }
   .link-chip { font-size: 0; gap: 0; padding: .55rem; }
   .link-chip .dot { margin: 0; }
 }
+.demo-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem;
+  padding: 0.5rem 0.75rem; border-radius: 10px; font-size: 0.9rem;
+  background: var(--info-bg, #e8f3e6); color: var(--text, #1d2b1b); border: 1px solid var(--line, #cfdccb);
+}
+.demo-strip span { flex: 1 1 14rem; }
 </style>
