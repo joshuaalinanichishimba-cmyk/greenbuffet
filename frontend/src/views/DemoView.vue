@@ -128,13 +128,13 @@ onMounted(() => {
 .demo-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
 .demo-account {
   width: 100%; text-align: left; display: grid; grid-template-columns: 1fr auto; gap: 0.15rem 0.75rem;
-  padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line, #d9e3d6);
-  background: var(--card, #fff); color: inherit; cursor: pointer; min-height: 44px;
+  padding: 0.8rem 1rem; border-radius: 12px; border: 1px solid var(--line);
+  background: var(--leaf-soft); color: inherit; cursor: pointer; min-height: 44px;
 }
-.demo-account:hover:not(:disabled), .demo-account:focus-visible { border-color: var(--green, #2e7d32); }
+.demo-account:hover:not(:disabled), .demo-account:focus-visible { border-color: var(--green); }
 .demo-account:disabled { opacity: 0.6; cursor: wait; }
-.demo-role { font-weight: 700; }
-.demo-name { grid-column: 1; color: var(--muted, #5b6b58); font-size: 0.9rem; }
-.demo-sees { grid-column: 1; font-size: 0.85rem; color: var(--muted, #5b6b58); }
+.demo-role { font-weight: 700; color: var(--green-deep); }
+.demo-name { grid-column: 1; color: var(--muted); font-size: 0.9rem; }
+.demo-sees { grid-column: 1; font-size: 0.85rem; color: var(--muted); }
 .demo-account .spinner { grid-column: 2; grid-row: 1 / span 3; align-self: center; }
 </style>

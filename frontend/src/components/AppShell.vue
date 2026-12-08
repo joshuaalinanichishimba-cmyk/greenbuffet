@@ -559,7 +559,7 @@ nav section { display: grid; gap: .15rem; }
 .demo-strip {
   display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin: 0 0 0.75rem;
   padding: 0.5rem 0.75rem; border-radius: 10px; font-size: 0.9rem;
-  background: var(--info-bg, #e8f3e6); color: var(--text, #1d2b1b); border: 1px solid var(--line, #cfdccb);
+  background: var(--leaf-soft); color: var(--ink); border: 1px solid var(--line);
 }
 .demo-strip span { flex: 1 1 14rem; }
 </style>

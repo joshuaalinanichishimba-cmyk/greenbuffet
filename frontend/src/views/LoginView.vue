@@ -303,18 +303,18 @@ async function submit() {
 </template>
 
 <style scoped>
-.shown { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line, #e3e8e1); }
+.shown { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .shown h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
-.shown .pw { font-weight: 700; padding: 0.1rem 0.35rem; border-radius: 6px; background: var(--chip, #eef4ec); user-select: all; }
+.shown .pw { font-weight: 700; color: var(--ink); padding: 0.1rem 0.35rem; border-radius: 6px; background: var(--leaf); user-select: all; }
 .shown-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.45rem; }
 .shown-account {
   width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; text-align: left;
-  min-height: 44px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid var(--line, #d9e3d6);
-  background: var(--card, #fff); color: inherit; cursor: pointer;
+  min-height: 44px; padding: 0.55rem 0.8rem; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--leaf-soft); color: var(--ink); cursor: pointer;
 }
-.shown-account:hover:not(:disabled), .shown-account:focus-visible { border-color: var(--green, #2e7d32); }
-.shown-role { font-weight: 700; }
-.shown-email { color: var(--muted, #5b6b58); font-size: 0.9rem; overflow-wrap: anywhere; text-align: right; }
+.shown-account:hover:not(:disabled), .shown-account:focus-visible { border-color: var(--green); }
+.shown-role { font-weight: 700; color: var(--green-deep); }
+.shown-email { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; text-align: right; }
 
 .forgot { justify-self: center; color: var(--green-deep); font-weight: 600; font-size: .92rem; min-height: 40px; display: inline-flex; align-items: center; }
 .code { letter-spacing: .35em; font-weight: 800; font-size: 1.35rem; text-align: center; }
