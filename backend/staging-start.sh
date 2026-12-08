@@ -8,6 +8,10 @@
 # 4. Starts the server, then tops up the made-up trade in the background.
 set -e
 python -m app.migrate
+# The shared test password is never filled in on a hosted copy, and staging
+# refuses to start while that switch is on: make sure it is off (harmless
+# when it already is; it changes no password).
+python -m app.test_sign_in --off > /dev/null || true
 python -m app.retire_authenticator || true
 python -m app.bootstrap_owner || true
 python -m app.seed_menu || true
