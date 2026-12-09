@@ -29,6 +29,8 @@ import { install } from '../services/install'
 import { reachable } from '../services/offline'
 import { loadDevice, passes } from '../services/offlineDevice'
 import PinPad from '../components/auth/PinPad.vue'
+import ConnectionStatus from '../components/auth/ConnectionStatus.vue'
+import { retryNow } from '../services/connection'
 import {
   checkTill, passkeySignIn, passkeysPossible, pinSignIn, till, tillStaff, type TillPerson,
 } from '../services/staffAuth'
@@ -142,9 +144,25 @@ onMounted(() => {
   loadDemo()
 })
 
+// What went wrong, in words for staff, saying only what the answer shows
+// (1.41.0). Any failure to get an answer also re-checks the connection, so
+// the line above the form says why.
 function explain(e: unknown, fallback: string): string {
   if (e instanceof ApiError) {
-    if (e.status === 0 || e.status >= 502) return 'The server cannot be reached right now. Check your connection and try again in a moment.'
+    if (e.status === 0) {
+      void retryNow()
+      return navigator.onLine === false ? 'This device has no internet connection.'
+        : 'Unable to connect to Green Buffet. Please try again.'
+    }
+    if (e.status === 503 && e.serverState === 'starting') {
+      void retryNow()
+      return 'The server is starting. This may take a moment. Try again in a few seconds.'
+    }
+    if (e.status === 502 || e.status === 504) {
+      void retryNow()
+      return 'The server is not answering yet. It may be starting; try again in a moment.'
+    }
+    if (e.status === 503) return 'The system is temporarily unavailable. Please try again shortly.'
     return e.message
   }
   return fallback
@@ -263,8 +281,7 @@ async function submit() {
 
 <template>
   <AuthLayout v-if="!ticket" title="Staff sign in" lead="Welcome back. Sign in to access your Green Buffet workspace.">
-    <p v-if="!reachable" class="alert warn" role="status"><Icon name="wifiOff" :size="18" />
-      <span>No connection to the server. Sign-in will work again when the connection is back.</span></p>
+    <ConnectionStatus />
     <p v-if="demo" class="alert warn" role="note"><Icon name="info" :size="18" />
       <span>Demonstration server. Made-up staff and sales only; nothing here is real.</span></p>
 

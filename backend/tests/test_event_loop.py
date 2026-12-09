@@ -26,6 +26,7 @@ REVIEWED = {
     ("main.py", "unhandled"): "writes the error log through _off_the_loop",
     ("main.py", "controls_and_limits"): "database work through _off_the_loop",
     ("main.py", "demo_guard"): "compares paths only",
+    ("main.py", "still_starting"): "reads an in-memory flag only (1.41.0 start-up gate)",
     ("main.py", "security_headers"): "headers only",
     ("api/v1/kitchen.py", "join"): "in-memory set of sockets",
     ("api/v1/kitchen.py", "leave"): "in-memory set of sockets",

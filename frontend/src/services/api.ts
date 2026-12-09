@@ -6,17 +6,20 @@
  */
 import { ref } from 'vue'
 
-const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+export const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 
 /** The last error the server sent back, for the "Report a problem" form. */
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.40.0'
+export const APP_VERSION = '1.41.0'
 
 export class ApiError extends Error {
-  constructor(public status: number, message: string) {
+  /** "starting" or "failed" when the server said so (1.41.0), else ''. */
+  public serverState: string
+  constructor(public status: number, message: string, serverState = '') {
     super(message)
+    this.serverState = serverState
   }
 }
 
@@ -178,18 +181,21 @@ async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
   }
   if (!response.ok) {
     let detail = `Request failed (${response.status}).`
+    let serverState = ''
     try {
       const body = await response.json()
       if (typeof body.detail === 'string') detail = body.detail
+      serverState = typeof body.server_state === 'string' ? body.server_state
+        : (response.status === 503 && typeof body.status === 'string' ? body.status : '')
     } catch {
-      /* non-JSON error */
+      /* non-JSON error, e.g. a relay's own 502/504 page */
     }
     // Kept so a problem report can carry the reference without anyone copying it.
     const ref = /reference ([0-9a-f]{6})/.exec(detail)
     if (ref) lastError.reference = ref[1]
     lastError.message = detail
     lastError.at = Date.now()
-    throw new ApiError(response.status, detail)
+    throw new ApiError(response.status, detail, serverState)
   }
   if (response.status === 204) return undefined as T
   if (response.status === 202) {
@@ -898,6 +904,8 @@ export const api = {
       '/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   patchUser: (id: string, changes: Partial<Pick<User, 'name' | 'email' | 'role_id' | 'is_active'>>) =>
     request<User>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
+  resendInvite: (id: string) =>
+    request<{ sent_to: string; hours: number }>(`/admin/users/${id}/invite`, { method: 'POST', body: '{}' }),
   resetUserPassword: (id: string) =>
     request<{ user: User; temporary_password: string }>(`/admin/users/${id}/reset-password`, {
       method: 'POST',

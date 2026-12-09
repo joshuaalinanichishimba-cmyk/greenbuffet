@@ -14,6 +14,7 @@ from app.schemas.access import (
 )
 from app.services.accounts import end_sessions, notify_owners
 from app.services import authpolicy, dual, staffcreds
+from app.services import email as mail
 import secrets
 from app.services.audit import record
 
@@ -211,7 +212,21 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
                             "Give a username or a staff number, so the person has something to sign in with.")
     access_code = until = None
     temporary = None
-    if email:
+    # An owner is invited by email (1.41.0): a single-use link to the
+    # person's own address, so nobody, the inviting owner included, ever
+    # sees or chooses their password. Only an owner may invite one.
+    invite = role.id == "owner"
+    if invite:
+        if user.role_id != "owner":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can invite another owner.")
+        if not mail.configured():
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                "Owner invitations are sent by email, and email is not set up on this server yet.")
+        if body.password:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "An owner chooses their own password from the invitation. Leave the password empty.")
+        secret_hash = hash_password(secrets.token_urlsafe(32))
+    elif email:
         temporary = body.password or generate_temp_password()
         secret_hash = hash_password(temporary)
     else:
@@ -224,14 +239,24 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
     )
     db.add(created)
     db.flush()
-    if not email:
+    if invite:
+        code, until = staffcreds.new_access_code(db, created, user.name, emailed=True)
+        try:
+            mail.send_invite(db, created, code, user.name, staffcreds.ACCESS_CODE_HOURS)
+        except mail.EmailNotSent:
+            db.rollback()
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY,
+                                "The invitation email could not be sent, so no account was made. Try again.")
+        until = None
+    elif not email:
         access_code, until = staffcreds.new_access_code(db, created, user.name)
     # Failed attempts are tracked by email, so an address someone mistyped into
     # the login form before this account existed would otherwise start it locked out.
     if email:
         db.query(LoginAttempt).filter(LoginAttempt.email == email).delete()
     record(db, user.name, "security", "User account created",
-           f"{created.name} as {body.role_id}" + ("" if email else ", no email: access code issued"),
+           f"{created.name} as {body.role_id}" + (", invitation emailed" if invite else
+                                                   "" if email else ", no email: access code issued"),
            staffcreds.shown_identity(created))
     notify_owners(db, "account_created", f"New account: {created.name}",
                   f"{created.name}, {role.label}, made by {user.name}.", "/team", exclude=user.id)
@@ -240,6 +265,34 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
     # The password or code itself is never stored in the audit log, only handed back here.
     return UserCreateOut(**_user_out(created).model_dump(), temporary_password=temporary,
                          access_code=access_code, access_code_until=until.isoformat() if until else None)
+
+
+@router.post("/users/{user_id}/invite")
+def resend_invite(user_id: str, db: Session = Depends(get_db),
+                  user: User = Depends(requires("staff.manage"))) -> dict:
+    """Sends a fresh owner invitation to someone who has not used theirs yet.
+    The earlier link stops working. Only an owner may do this, and only for an
+    owner account that has never signed in (1.41.0)."""
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can invite another owner.")
+    target = db.get(User, user_id)
+    if not target or target.role_id != "owner" or not target.is_active or not target.email:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No owner invitation to send for that account.")
+    if target.last_login_at is not None or not target.must_change_password:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "This owner has already set up their account. They can use Forgot password.")
+    if not mail.configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            "Owner invitations are sent by email, and email is not set up on this server yet.")
+    code, _until = staffcreds.new_access_code(db, target, user.name, emailed=True)
+    try:
+        mail.send_invite(db, target, code, user.name, staffcreds.ACCESS_CODE_HOURS)
+    except mail.EmailNotSent:
+        db.rollback()
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The invitation email could not be sent. Try again.")
+    record(db, user.name, "security", "Owner invitation sent again", target.name, target.id)
+    db.commit()
+    return {"sent_to": mail.mask(target.email), "hours": staffcreds.ACCESS_CODE_HOURS}
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)

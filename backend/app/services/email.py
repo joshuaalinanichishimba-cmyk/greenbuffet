@@ -18,6 +18,7 @@ import secrets
 import smtplib
 import ssl
 import time
+from urllib.parse import quote
 from datetime import datetime, timedelta, timezone
 from email.message import EmailMessage as Mime
 from email.utils import formataddr, make_msgid
@@ -157,7 +158,7 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
     mode = settings.EMAIL_MODE.lower()
     # Code emails never carry the code in the subject (subjects are kept by
     # the provider's logs); the log keeps a description of every subject.
-    logged = subject if purpose in ("alert", "test", "reset", "notice") else {
+    logged = subject if purpose in ("alert", "test", "reset", "notice", "invite") else {
         "sign_in": "Sign-in code", "verify": "Address confirmation code", "change_old": "Email change code (old address)",
         "change_new": "Email change code (new address)"}.get(purpose, purpose)
     entry = EmailMessage(at=now(), to=to[:160], purpose=purpose[:20], subject=logged[:160], status="failed",
@@ -459,6 +460,19 @@ def send_reset(db: Session, user: User, token: str) -> None:
         f"Hello {user.name.split()[0]},\n\nSomeone asked to reset the password for this account.\n\n"
         f"Choose a new password here (the link works once, for {RESET_MINUTES} minutes):\n{link}\n\n"
         "If you did not ask for this, ignore this email; your password has not changed."), "reset")
+
+
+def send_invite(db: Session, user: User, code: str, made_by: str, hours: int) -> None:
+    """An owner invitation (1.41.0). The code rides after a "#" so it never
+    reaches a server log; the person chooses their own password with it."""
+    account = user.email or ""
+    link = f"{settings.APP_URL.rstrip('/')}/activate#account={quote(account)}&code={quote(code)}"
+    send(db, account, "Your Green Buffet owner account", (
+        f"Hello {user.name.split()[0]},\n\n{made_by} has set up an owner account for you at The Green Buffet.\n\n"
+        f"Open this link to choose your own password (it works once, for {hours} hours):\n{link}\n\n"
+        "Nobody else knows or will ever be told your password. After this, signing in also asks for a "
+        "code sent to this address.\n\nIf you did not expect this, ignore this email and tell the restaurant."),
+        "invite")
 
 
 # ---- security notices off the request path -------------------------------------------

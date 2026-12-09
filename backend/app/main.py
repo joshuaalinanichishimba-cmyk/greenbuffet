@@ -257,6 +257,25 @@ async def controls_and_limits(request, call_next):
 
 
 @app.middleware("http")
+async def still_starting(request, call_next):
+    """While the hosted copy finishes starting (app/boot.py), answer at once
+    and plainly instead of leaving the phone waiting until it gives up. The
+    health check answers for itself (it reports "starting")."""
+    from app.core import readiness
+    path = request.url.path
+    if not readiness.is_ready() and path.startswith("/api/") and not path.endswith("/health"):
+        from fastapi.responses import JSONResponse
+        state = readiness.state()
+        if state["state"] == "failed":
+            return JSONResponse(status_code=503, headers={"Retry-After": "30"}, content={
+                "detail": "The system is temporarily unavailable. Please try again shortly.",
+                "server_state": "failed"})
+        return JSONResponse(status_code=503, headers={"Retry-After": "5"}, content={
+            "detail": "The server is starting. This may take a moment.", "server_state": "starting"})
+    return await call_next(request)
+
+
+@app.middleware("http")
 async def demo_guard(request, call_next):
     if settings.ENVIRONMENT == "demo" and not settings.SYSTEM_LIVE:
         path, method = request.url.path, request.method

@@ -28,6 +28,18 @@ def health():
         # copy still running from the one just installed.
         "version": APP_VERSION,
     }
+    from app.core import readiness
+    state = readiness.state()
+    if state["state"] != "ready":
+        # Listening, but still bringing the database up to date and checking
+        # accounts (app/boot.py). A 503 keeps Render from switching to this
+        # copy before it is ready, and lets the app say "starting".
+        body["status"] = state["state"]
+        body["database"] = "checking" if state["state"] == "starting" else "unknown"
+        body["detail"] = ("The server is starting. This may take a moment." if state["state"] == "starting"
+                          else "The server could not finish starting. The team has been told by the log.")
+        body["seconds"] = round(__import__("time").time() - state["since"])
+        return JSONResponse(body, status_code=503)
     try:
         with SessionLocal() as db:
             db.execute(text("SELECT 1"))

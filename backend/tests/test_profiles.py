@@ -42,6 +42,16 @@ def make_user(owner, role, name=None):
                                                   "email": email, "role_id": role})
     assert r.status_code in (200, 201), r.text
     body = r.json()
+    if role == "owner":
+        # Since 1.41.0 an owner is invited by email and chooses their own
+        # password from the link; nobody is handed one.
+        from test_connectivity_owner import _latest_invite
+        _, code = _latest_invite(email, time.time() - 30)
+        password = "Kp-" + uuid.uuid4().hex[:12]
+        r = api("POST", "/auth/activate", json={"account": email, "code": code, "new_password": password})
+        assert r.status_code == 200, r.text
+        return {"id": body["id"], "email": email, "password": password, "token": r.json()["token"],
+                "name": body["name"]}
     temp = body["temporary_password"]
     token = login(email, temp)["token"]
     password = "Kp-" + uuid.uuid4().hex[:12]
@@ -316,6 +326,11 @@ def test_an_app_account_with_a_confirmed_email_moves_to_email_codes(owner):
 def test_owners_must_set_up_two_step(owner):
     second = make_user(owner, "owner")
     try:
+        # An invited owner already has email codes from the invitation
+        # (1.41.0); this stands for an older owner account that has none.
+        with SessionLocal() as db:
+            db.execute(update(User).where(User.id == second["id"]).values(two_step_method="", email_verified_at=None))
+            db.commit()
         with SessionLocal() as db:
             db.execute(update(Setting).where(Setting.key == "signin.fill_passwords").values(value="false"))
             db.commit()

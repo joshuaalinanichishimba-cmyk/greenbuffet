@@ -208,39 +208,41 @@ def take_challenge(db: Session, purpose: str, value: str, device_id: str | None 
     return row
 
 
-def new_access_code(db: Session, user: User, made_by: str) -> tuple[str, datetime]:
+def new_access_code(db: Session, user: User, made_by: str, emailed: bool = False) -> tuple[str, datetime]:
     """A code for first sign-in or a reset. Any earlier unused code for the
-    same person stops working."""
+    same person stops working. An emailed code (an owner invitation, 1.41.0)
+    is marked, so using it also proves the person reads that address."""
     moment = now()
     db.execute(update(AuthChallenge).where(AuthChallenge.purpose == "access", AuthChallenge.user_id == user.id,
                                            AuthChallenge.used_at.is_(None)).values(used_at=moment))
     raw = "".join(secrets.choice(CODE_ALPHABET) for _ in range(10))
     until = moment + timedelta(hours=ACCESS_CODE_HOURS)
     db.add(AuthChallenge(purpose="access", user_id=user.id, value_hash=_digest("access", raw), value="",
-                         created_by=made_by, created_at=moment, expires_at=until))
+                         created_by=(f"email:{made_by}" if emailed else made_by)[:80], created_at=moment, expires_at=until))
     return f"{raw[:5]}-{raw[5:]}", until
 
 
-def take_access_code(db: Session, user: User | None, code: str) -> bool:
-    """True and used up when the code is this person's, current and unused.
+def take_access_code(db: Session, user: User | None, code: str) -> AuthChallenge | None:
+    """The code's row, used up, when the code is this person's, current and
+    unused; otherwise None.
     Five wrong codes against one person's current code switch it off."""
     raw = "".join(ch for ch in (code or "").upper() if ch in CODE_ALPHABET)
     if user is None:
-        return False
+        return None
     current = db.scalars(select(AuthChallenge).where(
         AuthChallenge.purpose == "access", AuthChallenge.user_id == user.id, AuthChallenge.used_at.is_(None),
         AuthChallenge.expires_at > now())).all()
     if not current:
-        return False
+        return None
     match = next((c for c in current if hmac.compare_digest(c.value_hash, _digest("access", raw))), None)
     if match is None:
         for c in current:
             c.tries = (c.tries or 0) + 1
             if c.tries >= ACCESS_CODE_TRIES:
                 c.used_at = now()
-        return False
+        return None
     match.used_at = now()
-    return True
+    return match
 
 
 def open_access_code(db: Session, user: User) -> datetime | None:

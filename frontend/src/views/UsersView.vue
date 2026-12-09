@@ -12,7 +12,7 @@ const error = ref('')
 const busyId = ref('')
 
 /** Shown once after a password or access code is issued; never retrievable afterwards. */
-const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string } | null>(null)
+const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean } | null>(null)
 
 const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
 const everyday = (roleId: string) => roleId === 'cashier' || roleId === 'kitchen'
@@ -46,7 +46,9 @@ async function addUser() {
       name: form.name.trim(), email: form.email.trim() || null, username: form.username.trim() || null,
       employee_no: form.employee_no.trim() || null, role_id: form.role_id,
     })
-    issued.value = created.access_code
+    issued.value = created.role_id === 'owner' && !created.temporary_password
+      ? { name: created.name, email: created.email ?? '', password: '', invited: true }
+      : created.access_code
       ? { name: created.name, email: '', password: created.access_code, code: true,
           account: created.username || created.employee_no || '', until: created.access_code_until ?? '' }
       : { name: created.name, email: created.email ?? '', password: created.temporary_password ?? '' }
@@ -81,6 +83,21 @@ async function patch(user: User, changes: Partial<Pick<User, 'name' | 'email' | 
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not save that change.'
     await load()
+  } finally {
+    busyId.value = ''
+  }
+}
+
+const notice = ref('')
+async function resendInvite(user: User) {
+  error.value = ''
+  notice.value = ''
+  busyId.value = user.id
+  try {
+    const r = await api.resendInvite(user.id)
+    notice.value = `A new invitation went to ${r.sent_to}. The earlier link no longer works.`
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not send the invitation.'
   } finally {
     busyId.value = ''
   }
@@ -131,11 +148,17 @@ function changeEmail(user: User) {
     <SubNav :links="[{ to: '/users', label: 'Staff', show: session.can('staff.manage') }, { to: '/roles', label: 'Roles & permissions', show: session.can('roles.manage') }]" />
 
     <p v-if="error" class="error">{{ error }}</p>
+    <p v-if="notice" class="alert" role="status">{{ notice }}</p>
 
     <div v-if="issued" class="issued">
-      <b>{{ issued.code ? 'Access code' : 'Temporary password' }} for {{ issued.name }}</b>
-      <code>{{ issued.password }}</code>
-      <p v-if="issued.code" class="muted">
+      <b>{{ issued.invited ? 'Invitation sent' : issued.code ? 'Access code' : 'Temporary password' }} for {{ issued.name }}</b>
+      <code v-if="!issued.invited">{{ issued.password }}</code>
+      <p v-if="issued.invited" class="muted">
+        An invitation went to {{ issued.email }}. {{ issued.name.split(' ')[0] }} opens the link (it works once, for
+        24 hours) and chooses their own password; signing in then also asks for a code sent to that address. You
+        and the other owners are told when they activate it. Nobody ever sees their password.
+      </p>
+      <p v-else-if="issued.code" class="muted">
         Give this to {{ issued.name.split(' ')[0] }} in person. On the sign-in page they choose
         <b>First time? Use your access code</b>, type <b>{{ issued.account }}</b> and this code, then choose their own
         password (and PIN). It works once, until {{ issued.until ? new Date(issued.until).toLocaleString() : 'tomorrow' }}.
@@ -146,7 +169,7 @@ function changeEmail(user: User) {
         can reset it as often as you need.
       </p>
       <div class="issued-actions">
-        <button class="btn-quiet btn-small" @click="copyPassword">Copy password</button>
+        <button v-if="!issued.invited" class="btn-quiet btn-small" @click="copyPassword">Copy password</button>
         <button class="btn-quiet btn-small" @click="issued = null">Done</button>
       </div>
     </div>
@@ -214,12 +237,17 @@ function changeEmail(user: User) {
             </td>
             <td>
               <span class="tag" :class="{ off: !u.is_active }">{{ u.is_active ? 'Active' : 'Disabled' }}</span>
-              <span v-if="u.must_change_password" class="muted pending">Temporary password</span>
+              <span v-if="u.must_change_password" class="muted pending">
+                {{ u.role_id === 'owner' ? 'Invitation not used yet' : 'Temporary password' }}</span>
             </td>
             <td class="actions">
               <button class="btn-quiet btn-small" :disabled="busyId === u.id" @click="rename(u)">Rename</button>
               <button class="btn-quiet btn-small" :disabled="busyId === u.id" @click="changeEmail(u)">Email</button>
-              <button class="btn-quiet btn-small" :disabled="busyId === u.id" @click="resetPassword(u)">
+              <button v-if="u.role_id === 'owner' && u.must_change_password && session.user.value?.role_id === 'owner'"
+                      class="btn-quiet btn-small" :disabled="busyId === u.id" @click="resendInvite(u)">
+                Send invitation again
+              </button>
+              <button v-else class="btn-quiet btn-small" :disabled="busyId === u.id" @click="resetPassword(u)">
                 Reset password
               </button>
               <button

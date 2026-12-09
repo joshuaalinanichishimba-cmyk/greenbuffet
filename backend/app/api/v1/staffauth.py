@@ -319,8 +319,8 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
             problem = staffcreds.pin_problem(body.pin)
             if problem:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
-    good = bool(user and user.is_active) and staffcreds.take_access_code(db, user, body.code)
-    if not good:
+    used = staffcreds.take_access_code(db, user, body.code) if user and user.is_active else None
+    if used is None:
         _attempt(db, key, False, request, "access code")
         security_event(db, "access_code_wrong", "low", "Wrong access code", account=key, ip=client_ip(request),
                        path=request.url.path, every_seconds=60)
@@ -333,12 +333,27 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
     end_sessions(db, user, "password", "access code")
     if body.pin:
         staffcreds.set_pin(user, body.pin)
+    emailed = (used.created_by or "").startswith("email:") and bool(user.email)
+    if emailed:
+        # The code came only to this address, so using it proves the person
+        # reads it: email sign-in codes start working at once (1.41.0).
+        if not user.email_verified_at:
+            user.email_verified_at = _now()
+        if not user.totp_enabled and user.two_step_method != "email":
+            user.two_step_method = "email"
     db.query(LoginAttempt).filter(LoginAttempt.email.in_([staffcreds.sign_in_key(user), key])).delete(
         synchronize_session=False)
     for req in db.scalars(select(HelpRequest).where(HelpRequest.user_id == user.id, HelpRequest.status == "open")).all():
         req.status, req.handled_by, req.handled_at = "done", "access code used", _now()
-    record(db, user.name, "security", "Account activated with an access code",
-           "password chosen" + (" and PIN set" if body.pin else ""), user.id)
+    record(db, user.name, "security",
+           "Owner account activated from the email invitation" if user.role_id == "owner" and emailed
+           else "Account activated with an access code",
+           "password chosen" + (" and PIN set" if body.pin else "") + (", email confirmed" if emailed else ""),
+           user.id)
+    if user.role_id == "owner":
+        notify_owners(db, "account_created", f"{user.name} activated their owner account",
+                      f"{user.name} chose their own password from the emailed invitation.", "/team",
+                      level="warn", exclude=user.id)
     db.flush()
     return _auth._signed_in(db, user, request, how="access code")
 

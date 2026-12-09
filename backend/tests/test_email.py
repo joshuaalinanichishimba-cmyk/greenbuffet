@@ -68,7 +68,11 @@ def code_in(to):
 
 def make_user(owner, role="cashier"):
     address = f"{role}-{uuid.uuid4().hex[:6]}@test.zm"
+    since = time.time() - 30
     r = api("POST", "/admin/users", owner, json={"name": f"Mutinta {role} {uuid.uuid4().hex[:4]}", "email": address, "role_id": role})
+    if role == "owner":     # invited by email since 1.41.0
+        from test_connectivity_owner import activate_invited_owner
+        return {"id": r.json()["id"], "email": address, **activate_invited_owner(address, since)}
     temp, uid = r.json()["temporary_password"], r.json()["id"]
     token = login(address, temp)["token"]
     password = "Kp-" + uuid.uuid4().hex[:12]

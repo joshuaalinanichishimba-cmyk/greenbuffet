@@ -7,6 +7,7 @@ cash controls. Every test makes its own cashier, manager and orders, so it
 can be run again and again on a test database. Never run it against the
 restaurant's live database: it takes real-looking sales.
 """
+import time
 import uuid
 
 import pytest
@@ -30,8 +31,12 @@ def login(email, password):
 
 def make_user(owner, role):
     email = f"{role}-{uuid.uuid4().hex[:6]}@test.zm"
+    since = time.time() - 30
     r = api("POST", "/admin/users", owner, json={"name": f"Test {role}", "email": email, "role_id": role})
     assert r.status_code in (200, 201), r.text
+    if role == "owner":     # invited by email since 1.41.0
+        from test_connectivity_owner import activate_invited_owner
+        return {"email": email, "id": r.json()["id"], **activate_invited_owner(email, since)}
     temp = r.json()["temporary_password"]
     token = login(email, temp)
     new_password = "Kp-" + uuid.uuid4().hex[:12]

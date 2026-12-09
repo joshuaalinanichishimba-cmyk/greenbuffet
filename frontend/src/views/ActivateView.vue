@@ -29,6 +29,19 @@ const pin = ref('')
 const pin2 = ref('')
 const busy = ref(false)
 const error = ref('')
+// An owner invitation link (1.41.0) carries the address and code after "#",
+// which browsers never send to a server. Read once, then wiped from the
+// address bar so it is not left in history.
+const invited = ref(false)
+{
+  const h = new URLSearchParams(window.location.hash.replace(/^#/, ''))
+  if (h.get('code')) {
+    account.value = h.get('account') || ''
+    code.value = h.get('code') || ''
+    invited.value = true
+    history.replaceState(history.state, '', window.location.pathname)
+  }
+}
 
 useUnsavedChanges(() => next.value + again.value + pin.value)
 
@@ -74,11 +87,12 @@ async function submit() {
 
 <template>
   <AuthLayout title="Set up your account" icon="check"
-              lead="Use the one-time access code your manager gave you, then choose your own password."
+              :lead="invited ? 'Your invitation is filled in below. Choose your own password: nobody else will ever know it.'
+                : 'Use the one-time access code your manager gave you, then choose your own password.'"
               :back="{ to: '/login', label: 'Back to sign in' }">
     <form novalidate @submit.prevent="submit">
       <div class="field">
-        <label for="account">Username or staff number</label>
+        <label for="account">{{ invited ? 'Email address' : 'Username or staff number' }}</label>
         <input id="account" v-model="account" class="in" type="text" autocomplete="username" autocapitalize="off"
                spellcheck="false" required />
       </div>
@@ -93,7 +107,7 @@ async function submit() {
                      :invalid="!!again && again !== next" describedby="rules" />
       <PasswordRules id="rules" v-model:valid="ok" :password="next" :confirm="again" :name="account" />
 
-      <fieldset class="pin-set">
+      <fieldset v-if="!invited" class="pin-set">
         <legend>Staff PIN <span class="muted">(cashier and kitchen staff, optional)</span></legend>
         <p class="muted-note">Six digits, for signing in quickly on the restaurant’s approved tills. Not 123456,
           000000 or the same digit six times. Keep it to yourself.</p>
