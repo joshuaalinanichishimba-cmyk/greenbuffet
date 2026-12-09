@@ -6,13 +6,17 @@ This report contains no passwords, PINs, codes, links with codes, keys or connec
 ## 1. Summary in plain words
 
 - **"No connection to the server" had one cause inside the system and one outside it.**
-  - **Inside:** when the free hosted server woke up, it spent about **2 minutes** running eight separate start-up commands before it began answering. Every phone that tried during that time waited and then said the server could not be reached. The server now starts as one program. It answers within seconds and says plainly "The server is starting" until its start-up work is done.
+  - **Inside:** when the free hosted server woke up, it spent about **2 minutes** running eight separate start-up commands before it began answering. Every phone that tried during that time waited and then said the server could not be reached. The server now starts as one program. On the hosted free plan it answered about 47 s after starting and says plainly "The server is starting" until its start-up work is done (74 s).
   - **Outside:** at one of the times reported, no request from the restaurant's network reached the server at all. The same network also failed to reach Vercel (ECONNRESET). Software cannot fix that; the page now says so in words.
 - **Owners are invited by email.**
   - The new owner receives a single-use link and chooses their own password; nobody else ever sees or sets it.
   - Opening the link confirms their address and turns on emailed sign-in codes.
   - The other owners are told when the invitation is used.
 - **The sign-in page now tells people what is actually wrong.** The possible messages are: no internet on this device, server starting, server not answering yet, system temporarily unavailable, or cannot connect. A **Retry connection** button and automatic re-checks are included.
+- **Owner accounts on the hosted system (section 15):**
+  - The only real owner account (a Gmail address) has never been signed in to and still needs its password chosen.
+  - `owner@greenbuffet.zm` is a **demo** account, not a real owner.
+  - The second owner has no account yet.
 - **Not yet done:** the new screens reach the public address only after the Vercel production deploy (section 16). **Production owner sign-in has not been tested.** It needs a supervised check by each owner.
 
 ## 2. Root cause of the connection messages (evidence)
@@ -153,7 +157,24 @@ A server problem is never shown as a wrong password; the browser test checks thi
 
 ## 15. Verified on the hosted system / not verified
 
-The results of the hosted deploy, boot time and sign-in report are recorded below, after the deploy.
+Deploy `dep-dccug4ivcj2c739taa00` (commit 42c3fb3) went live at 23:47 UTC on 9 December. Render's log for that start:
+
+- **Timing:**
+  - The start-up work began at about 23:46:17.
+  - The server was answering from 23:47:04, about 47 s in. Loading the program takes that long on the free plan's 0.1 CPU.
+  - Start-up work finished at 23:47:31 ("Ready: start-up work took 73.6 s").
+  - Before 1.41.0 the server gave no answer for about 2 minutes. Now it answers in under a minute and then says "starting" until it is ready.
+  - On the free plan a wake-up still takes most of a minute. Only a paid instance that never sleeps removes that, and no plan was changed.
+- **Owner accounts (as the server reported them, addresses masked):**
+  - 3 owner accounts, all active.
+  - **`a***@gmail.com`** ("Owner", made by the first-start bootstrap): email **not confirmed**, **must choose a new password**, **never signed in**. This is the only owner account not made by the demo script.
+  - **`o***@greenbuffet.zm`**, Natasha Banda: made by the **demo** script; confirmed; signed in 8 Dec.
+  - **`o***@greenbuffet.zm`**, Chanda Mwale: made by the **demo** script; confirmed; signed in 8 Dec.
+  - Every active account has an email (0 without). By role: 1 accountant, 1 analyst, 2 cashiers, 1 IT, 2 kitchen, 1 manager, 3 owners.
+- **What that means:**
+  - **`owner@greenbuffet.zm` is not a real owner account on the hosted system.** The only `greenbuffet.zm` owner accounts were made by the demo script; they are the public demo accounts.
+  - **The second real owner does not have an account yet.**
+  - The real owner account (the Gmail one) has never been signed in to and still needs its password chosen. Its holder should use **Forgot password**, or the owners should agree how to set it up.
 
 **Not verified:**
 - production owner sign-in by a real owner;
