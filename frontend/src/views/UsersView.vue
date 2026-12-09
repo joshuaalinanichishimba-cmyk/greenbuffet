@@ -11,10 +11,12 @@ const loading = ref(true)
 const error = ref('')
 const busyId = ref('')
 
-/** Shown once after a password is issued; never retrievable afterwards. */
-const issued = ref<{ name: string; email: string; password: string } | null>(null)
+/** Shown once after a password or access code is issued; never retrievable afterwards. */
+const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string } | null>(null)
 
-const form = reactive({ name: '', email: '', role_id: '', saving: false })
+const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
+const everyday = (roleId: string) => roleId === 'cashier' || roleId === 'kitchen'
+const signsInAs = (u: User) => u.email || (u.username ? `@${u.username}` : '') || u.employee_no || '—'
 
 async function load() {
   loading.value = true
@@ -40,14 +42,18 @@ async function addUser() {
   }
   form.saving = true
   try {
-    const created = await api.createUser(form.name.trim(), form.email.trim(), form.role_id)
-    issued.value = {
-      name: created.name,
-      email: created.email,
-      password: created.temporary_password ?? '',
-    }
+    const created = await api.createUser({
+      name: form.name.trim(), email: form.email.trim() || null, username: form.username.trim() || null,
+      employee_no: form.employee_no.trim() || null, role_id: form.role_id,
+    })
+    issued.value = created.access_code
+      ? { name: created.name, email: '', password: created.access_code, code: true,
+          account: created.username || created.employee_no || '', until: created.access_code_until ?? '' }
+      : { name: created.name, email: created.email ?? '', password: created.temporary_password ?? '' }
     form.name = ''
     form.email = ''
+    form.username = ''
+    form.employee_no = ''
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not create the account.'
@@ -85,7 +91,7 @@ async function resetPassword(user: User) {
   busyId.value = user.id
   try {
     const result = await api.resetUserPassword(user.id)
-    issued.value = { name: result.user.name, email: result.user.email, password: result.temporary_password }
+    issued.value = { name: result.user.name, email: result.user.email ?? '', password: result.temporary_password }
     users.value = users.value.map((u) => (u.id === result.user.id ? result.user : u))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not reset that password.'
@@ -109,7 +115,7 @@ function rename(user: User) {
 }
 
 function changeEmail(user: User) {
-  const next = window.prompt('Email used to sign in', user.email)
+  const next = window.prompt('Email used to sign in', user.email ?? '')
   if (next && next.trim().toLowerCase() !== user.email) patch(user, { email: next.trim().toLowerCase() })
 }
 </script>
@@ -127,9 +133,15 @@ function changeEmail(user: User) {
     <p v-if="error" class="error">{{ error }}</p>
 
     <div v-if="issued" class="issued">
-      <b>Temporary password for {{ issued.name }}</b>
+      <b>{{ issued.code ? 'Access code' : 'Temporary password' }} for {{ issued.name }}</b>
       <code>{{ issued.password }}</code>
-      <p class="muted">
+      <p v-if="issued.code" class="muted">
+        Give this to {{ issued.name.split(' ')[0] }} in person. On the sign-in page they choose
+        <b>First time? Use your access code</b>, type <b>{{ issued.account }}</b> and this code, then choose their own
+        password (and PIN). It works once, until {{ issued.until ? new Date(issued.until).toLocaleString() : 'tomorrow' }}.
+        Nobody, you included, ever sees the password they choose.
+      </p>
+      <p v-else class="muted">
         Hand this to them now, with the email {{ issued.email }}. It cannot be shown again, but you
         can reset it as often as you need.
       </p>
@@ -147,8 +159,17 @@ function changeEmail(user: User) {
           <input v-model="form.name" type="text" placeholder="Mary Banda" autocomplete="off" />
         </label>
         <label class="field">
-          Email
+          Email <span class="muted">{{ everyday(form.role_id) ? '(optional)' : '(needed for this role)' }}</span>
           <input v-model="form.email" type="email" placeholder="mary@greenbuffet.zm" autocomplete="off" />
+        </label>
+        <label class="field">
+          Username <span class="muted">(for staff without email)</span>
+          <input v-model="form.username" type="text" placeholder="mary.banda" autocomplete="off" autocapitalize="off"
+                 spellcheck="false" />
+        </label>
+        <label class="field">
+          Staff number <span class="muted">(optional)</span>
+          <input v-model="form.employee_no" type="text" placeholder="GB014" autocomplete="off" />
         </label>
         <label class="field">
           Role
@@ -169,7 +190,7 @@ function changeEmail(user: User) {
         <thead>
           <tr>
             <th>Name</th>
-            <th>Email</th>
+            <th>Signs in as</th>
             <th>Role</th>
             <th>Status</th>
             <th>Actions</th>
@@ -181,7 +202,7 @@ function changeEmail(user: User) {
               <b>{{ u.name }}</b>
               <span v-if="u.id === session.user.value?.id" class="tag">you</span>
             </td>
-            <td>{{ u.email }}</td>
+            <td>{{ signsInAs(u) }}<span v-if="u.email && u.username" class="muted"> · @{{ u.username }}</span></td>
             <td>
               <select
                 :value="u.role_id"

@@ -68,8 +68,10 @@ def status() -> dict:
     }
 
 
-def mask(email: str) -> str:
+def mask(email: str | None) -> str:
     """j***@gmail.com: enough to recognise, not enough to harvest."""
+    if not email:
+        return "no email"
     name, _, domain = email.partition("@")
     return (name[:1] + "***@" + domain) if domain else "***"
 
@@ -521,9 +523,13 @@ def _drop_pending(session: Session) -> None:
     session.info.pop("gb_outbox", None)
 
 
-def _notify(db: Session, to: str, subject: str, text: str) -> None:
+def _notify(db: Session, to: str | None, subject: str, text: str) -> None:
     """Sends a security notice: after the commit, in the background, when a
-    real provider is set up; straight away otherwise. Never fails the caller."""
+    real provider is set up; straight away otherwise. Never fails the caller.
+    An account without an email address (1.40.0) gets its notices on screen
+    only."""
+    if not to:
+        return
     if not _background():
         try:
             send(db, to, subject, text, "alert")

@@ -7,6 +7,7 @@ const router = createRouter({
   routes: [
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
     { path: '/demo', component: () => import('./views/DemoView.vue'), meta: { public: true } },
+    { path: '/activate', component: () => import('./views/ActivateView.vue'), meta: { public: true } },
     { path: '/forgot-password', component: () => import('./views/ForgotPasswordView.vue'), meta: { public: true } },
     { path: '/reset-password', component: () => import('./views/ResetPasswordView.vue'), meta: { public: true } },
     { path: '/not-me', component: () => import('./views/NotMeView.vue'), meta: { public: true } },
@@ -35,6 +36,9 @@ const router = createRouter({
     { path: '/profile/:tab?', component: () => import('./views/ProfileView.vue') },
     { path: '/team', component: () => import('./views/TeamView.vue') },
     { path: '/it/:section?/:id?', component: () => import('./views/ITView.vue'), meta: { permission: 'it.view' } },
+    // Sign-in and devices (1.40.0): staff sign-in methods, PIN tills, resets, the rules.
+    { path: '/team/sign-in', component: () => import('./views/StaffSignInView.vue'),
+      meta: { anyOf: ['staff.manage', 'hr.manage', 'security.manage', 'offline.manage'] } },
     { path: '/team/:id/:tab?', component: () => import('./views/ProfileView.vue') },
     // The demo's Overview by name, for accounts whose home is something else.
     { path: '/overview', component: () => import('./views/DashboardView.vue') },

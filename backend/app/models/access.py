@@ -56,7 +56,15 @@ class User(Base, TimestampMixin):
 
     id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
     name: Mapped[str] = mapped_column(String(80), nullable=False)
-    email: Mapped[str] = mapped_column(String(120), unique=True, nullable=False, index=True)
+    # Optional since 1.40.0 for roles allowed to work without one (cashier and
+    # kitchen by default, services/authpolicy.py); such people sign in with a
+    # username or employee number instead. Never a made-up address.
+    email: Mapped[str | None] = mapped_column(String(120), unique=True, nullable=True, index=True)
+    # A sign-in name for people without email (lower case, letters, digits,
+    # dot, dash, underscore), and the restaurant's own staff number. Either
+    # can be typed on the sign-in page instead of an email address.
+    username: Mapped[str | None] = mapped_column(String(40), unique=True, nullable=True, index=True)
+    employee_no: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role_id: Mapped[str] = mapped_column(ForeignKey("roles.id"), nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
@@ -92,6 +100,20 @@ class User(Base, TimestampMixin):
     # "app" or "email": how the second step is done. An authenticator app, if
     # set up, is always accepted as well.
     two_step_method: Mapped[str] = mapped_column(String(10), default="", nullable=False)
+
+    # Personal six-digit staff PIN (1.40.0), checked by the server, accepted
+    # only on an approved till and only for roles allowed PIN sign-in. Stored
+    # as Argon2id of an HMAC with a server-side key, so a copy of the
+    # database alone cannot be used to try all million PINs. Separate from
+    # the PIN an offline pass uses, which never leaves the device.
+    pin_hash: Mapped[str] = mapped_column(String(255), default="", nullable=False)
+    pin_set_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    pin_failed: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    pin_locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # How many times the PIN has been locked since it last worked: each lock
+    # lasts longer, and after the third the PIN is switched off until a
+    # manager resets it.
+    pin_lock_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
 
     role: Mapped[Role] = relationship(back_populates="users", lazy="selectin")
 
@@ -150,6 +172,10 @@ class UserSession(Base):
     device: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     browser: Mapped[str] = mapped_column(String(40), default="", nullable=False)
     ip: Mapped[str] = mapped_column(String(60), default="", nullable=False)
+    # How this session was opened (1.40.0): password, code (password and an
+    # emailed code), pin, passkey or demo; and the approved till, if any.
+    method: Mapped[str] = mapped_column(String(10), default="password", nullable=False)
+    till_id: Mapped[str] = mapped_column(String(32), default="", nullable=False)
 
 
 class Notification(Base):

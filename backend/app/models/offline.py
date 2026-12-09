@@ -24,7 +24,7 @@ Technical version:
 """
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, String, Text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, new_id
@@ -61,6 +61,14 @@ class OfflineDevice(Base):
     # local database version, storage, installed or not). Plain facts for IT;
     # never names, tokens, PINs or keys.
     diagnostics: Mapped[str] = mapped_column(Text, default="", nullable=False)
+    # Quick Staff Login (1.40.0). An approved device can be a restaurant
+    # terminal where staff sign in with their own PIN. Off until an owner or
+    # IT switches it on. `staff_list` also shows the eligible staff to pick
+    # from (names only); `assigned` limits PIN sign-in to these accounts
+    # (comma-separated ids; empty = every account whose role may use a PIN).
+    quick_login: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    staff_list: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    assigned: Mapped[str] = mapped_column(Text, default="", nullable=False)
 
 
 class OfflineGrant(Base):

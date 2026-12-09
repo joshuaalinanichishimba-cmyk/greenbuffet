@@ -143,6 +143,19 @@ async function signWithDevice(message: string): Promise<string> {
   return b64(sig)
 }
 
+/**
+ * Quick Staff Login (1.40.0): proves to the server that this browser is the
+ * approved till, by signing a fresh one-time challenge with the till's own
+ * key (which never leaves the browser). Returns what the PIN sign-in sends.
+ */
+export async function proveTill(): Promise<{ device_id: string; challenge: string; signature: string } | null> {
+  const info = device.value ?? (await loadDevice())
+  if (!info) return null
+  const { challenge } = await api.post<{ challenge: string }>('/auth/till/challenge', { device_id: info.id })
+  const signature = await signWithDevice(`gb-till|${info.id}|${challenge}`)
+  return { device_id: info.id, challenge, signature }
+}
+
 export async function loadDevice(): Promise<DeviceInfo | null> {
   try {
     device.value = (await store.get<DeviceInfo>('device', 'info')) ?? null

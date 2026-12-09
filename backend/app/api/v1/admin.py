@@ -13,7 +13,8 @@ from app.schemas.access import (
     UserCreateOut, UserOut, UserPatchIn,
 )
 from app.services.accounts import end_sessions, notify_owners
-from app.services import dual
+from app.services import authpolicy, dual, staffcreds
+import secrets
 from app.services.audit import record
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -31,7 +32,7 @@ def _role_out(role: Role) -> RoleOut:
 
 def _user_out(u: User) -> UserOut:
     return UserOut(
-        id=u.id, name=u.name, email=u.email, role_id=u.role_id,
+        id=u.id, name=u.name, email=u.email, username=u.username, employee_no=u.employee_no, role_id=u.role_id,
         role_label=u.role.label, is_active=u.is_active,
         must_change_password=u.must_change_password,
     )
@@ -121,6 +122,19 @@ def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db),
 
 def _apply_role(db: Session, role: Role, codes: list[str], label: str, who: str, who_id: str | None) -> None:
     before = role.permission_codes
+    # 1.40.0: a role that becomes privileged needs an email on every account
+    # in it, and its staff PINs stop working (they are not kept).
+    if (role.id == "owner" or set(codes) & authpolicy.PRIVILEGED_PERMISSIONS) and \
+            not (role.id == "owner" or set(before or []) & authpolicy.PRIVILEGED_PERMISSIONS):
+        without = db.scalars(select(User).where(User.role_id == role.id, User.is_active.is_(True),
+                                                User.email.is_(None))).all()
+        if without:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"These permissions need an email address on every {role.label} account, and "
+                                f"{len(without)} have none ({', '.join(u.name for u in without[:3])}). "
+                                "Add their email addresses first, or move them to another role.")
+        for member in db.scalars(select(User).where(User.role_id == role.id, User.pin_hash != "")).all():
+            staffcreds.clear_pin(member)
     role.permissions.clear()
     db.flush()
     for code in codes:
@@ -153,37 +167,90 @@ def users(db: Session = Depends(get_db), _: User = Depends(requires("staff.manag
     return [_user_out(u) for u in db.scalars(select(User).order_by(User.name)).all()]
 
 
+def _names(db: Session, username: str | None, employee_no: str | None, except_id: str = "") -> tuple[str | None, str | None]:
+    """Checks and tidies a username and staff number, and that nobody else has them."""
+    try:
+        username = authpolicy.clean_username(username)
+        employee_no = authpolicy.clean_employee_no(employee_no)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+    if username and db.scalar(select(User.id).where(func.lower(User.username) == username, User.id != except_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That username is already taken.")
+    if employee_no and db.scalar(select(User.id).where(func.lower(User.employee_no) == employee_no.lower(),
+                                                       User.id != except_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That staff number already has an account.")
+    return username, employee_no
+
+
+def _may_manage(db: Session, manager: User, role: Role | None) -> None:
+    """Owners (staff.manage) manage every account; a manager (hr.manage) only
+    everyday roles, never a privileged one (1.40.0)."""
+    if "staff.manage" in manager.role.permission_codes:
+        return
+    if role is None or authpolicy.privileged(role):
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "Managers look after cashier and kitchen accounts. An owner handles this one.")
+
+
 @router.post("/users", response_model=UserCreateOut, status_code=status.HTTP_201_CREATED)
-def create_user(body: UserCreateIn, db: Session = Depends(get_db), user: User = Depends(requires("staff.manage"))):
-    email = body.email.strip().lower()
-    if db.scalar(select(User).where(User.email == email)):
-        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
-    if not db.get(Role, body.role_id):
+def create_user(body: UserCreateIn, db: Session = Depends(get_db),
+                user: User = Depends(requires("staff.manage", "hr.manage"))):
+    role = db.get(Role, body.role_id)
+    if not role:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a role.")
-    temporary = body.password or generate_temp_password()
+    _may_manage(db, user, role)
+    email = (str(body.email).strip().lower() if body.email else None) or None
+    if email and db.scalar(select(User).where(func.lower(User.email) == email)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
+    if not email and authpolicy.email_required(role):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            f"{role.label} accounts need an email address, for sign-in codes and recovery.")
+    username, employee_no = _names(db, body.username, body.employee_no)
+    if not email and not username and not employee_no:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Give a username or a staff number, so the person has something to sign in with.")
+    access_code = until = None
+    temporary = None
+    if email:
+        temporary = body.password or generate_temp_password()
+        secret_hash = hash_password(temporary)
+    else:
+        # No password exists until the person chooses one with their access
+        # code: nobody, the manager included, ever knows it.
+        secret_hash = hash_password(secrets.token_urlsafe(32))
     created = User(
-        name=body.name.strip(), email=email, role_id=body.role_id,
-        password_hash=hash_password(temporary), must_change_password=True,
-        created_by=user.name,
+        name=body.name.strip(), email=email, username=username, employee_no=employee_no, role_id=body.role_id,
+        password_hash=secret_hash, must_change_password=True, created_by=user.name,
     )
     db.add(created)
+    db.flush()
+    if not email:
+        access_code, until = staffcreds.new_access_code(db, created, user.name)
     # Failed attempts are tracked by email, so an address someone mistyped into
     # the login form before this account existed would otherwise start it locked out.
-    db.query(LoginAttempt).filter(LoginAttempt.email == email).delete()
-    record(db, user.name, "security", "User account created", f"{created.name} as {body.role_id}", email)
+    if email:
+        db.query(LoginAttempt).filter(LoginAttempt.email == email).delete()
+    record(db, user.name, "security", "User account created",
+           f"{created.name} as {body.role_id}" + ("" if email else ", no email: access code issued"),
+           staffcreds.shown_identity(created))
     notify_owners(db, "account_created", f"New account: {created.name}",
-                  f"{created.name}, {db.get(Role, body.role_id).label}, made by {user.name}.", "/team", exclude=user.id)
+                  f"{created.name}, {role.label}, made by {user.name}.", "/team", exclude=user.id)
     db.commit()
     db.refresh(created)
-    # The password itself is never stored in the audit log, only handed back here.
-    return UserCreateOut(**_user_out(created).model_dump(), temporary_password=temporary)
+    # The password or code itself is never stored in the audit log, only handed back here.
+    return UserCreateOut(**_user_out(created).model_dump(), temporary_password=temporary,
+                         access_code=access_code, access_code_until=until.isoformat() if until else None)
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)
-def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db), user: User = Depends(requires("staff.manage"))):
+def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
+               user: User = Depends(requires("staff.manage", "hr.manage"))):
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
+    _may_manage(db, user, target.role)
+    if body.role_id:
+        _may_manage(db, user, db.get(Role, body.role_id))
     if target.id == user.id:
         if body.is_active is False:
             raise HTTPException(status.HTTP_409_CONFLICT, "You cannot disable your own account.")
@@ -214,7 +281,24 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db), u
             User.role_id == "owner", User.is_active.is_(True), User.id != target.id)) or 0
         if not others:
             raise HTTPException(status.HTTP_409_CONFLICT, "The business must always have at least one active owner.")
-    before = {"name": target.name, "email": target.email, "role": target.role_id, "active": target.is_active}
+    before = {"name": target.name, "email": target.email, "role": target.role_id, "active": target.is_active,
+              "username": target.username, "employee_no": target.employee_no}
+    if body.username is not None or body.employee_no is not None:
+        username, employee_no = _names(
+            db, body.username if body.username is not None else target.username,
+            body.employee_no if body.employee_no is not None else target.employee_no, except_id=target.id)
+        target.username, target.employee_no = username, employee_no
+    if body.role_id:
+        new_role = db.get(Role, body.role_id)
+        if new_role and not target.email and not body.email and authpolicy.email_required(new_role):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{new_role.label} accounts need an email address. Add one first.")
+        if new_role and authpolicy.privileged(new_role) and target.pin_hash:
+            # A PIN is never kept on a privileged account.
+            staffcreds.clear_pin(target)
+    if not target.email and not body.email and not target.username and not target.employee_no:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "An account without email needs a username or a staff number.")
     if body.name:
         target.name = body.name.strip()
     if body.email:
@@ -263,9 +347,10 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db), u
                       f"{target.name}'s account {'restored' if body.is_active else 'switched off'}",
                       f"By {user.name}.", f"/team/{target.id}",
                       level="info" if body.is_active else "warn", exclude=user.id)
-    record(db, user.name, "security", "User account changed", target.name, target.email,
+    record(db, user.name, "security", "User account changed", target.name, staffcreds.shown_identity(target),
            before=before,
-           after={"name": target.name, "email": target.email, "role": target.role_id, "active": target.is_active})
+           after={"name": target.name, "email": target.email, "role": target.role_id, "active": target.is_active,
+                  "username": target.username, "employee_no": target.employee_no})
     db.commit()
     db.refresh(target)
     return _user_out(target)
@@ -311,8 +396,8 @@ def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Dep
     target.token_version = (target.token_version or 0) + 1   # ends their open sessions
     end_sessions(db, target, "password", user.name)
     # Failed attempts would otherwise keep the account locked out after the reset.
-    db.query(LoginAttempt).filter(LoginAttempt.email == target.email).delete()
-    record(db, user.name, "security", "Password reset", target.name, target.email)
+    db.query(LoginAttempt).filter(LoginAttempt.email == staffcreds.sign_in_key(target)).delete()
+    record(db, user.name, "security", "Password reset", target.name, staffcreds.shown_identity(target))
     db.commit()
     db.refresh(target)
     return PasswordResetOut(user=_user_out(target), temporary_password=temporary)

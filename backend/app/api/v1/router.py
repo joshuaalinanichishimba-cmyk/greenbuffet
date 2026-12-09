@@ -4,11 +4,14 @@ from app.api.v1 import (
     admin, auth, books, customers, dashboard,
     home, health, kitchen, menu, people, reports,
     analytics, banking, devices, expenses, hours, it, lenco, offline, owner, rota, safety, sales, settings_api, stock, team,
+    staffauth, passkeys,
 )
 
 api_router = APIRouter(prefix="/api/v1")
 api_router.include_router(health.router)
 api_router.include_router(auth.router)
+api_router.include_router(staffauth.router)
+api_router.include_router(passkeys.router)
 api_router.include_router(admin.router)
 api_router.include_router(menu.router)
 api_router.include_router(sales.router)

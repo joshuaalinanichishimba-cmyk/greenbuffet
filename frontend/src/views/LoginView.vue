@@ -1,8 +1,12 @@
 <!--
   Staff sign in.
 
-  Email and password, then (when the account uses it) a six-digit code sent
-  by email. Nobody chooses a role: the server identifies the account's role
+  Email (or, since 1.40.0, a username or staff number) and password, then
+  (when the account uses it) a six-digit code sent by email. On a till an
+  owner approved for Quick Staff Login, cashier and kitchen staff can use
+  their own six-digit PIN instead; on a device that supports it, anyone whose
+  role allows it can use a passkey (fingerprint, face or device PIN). The
+  server decides all of this; the page only offers what it reports. Nobody chooses a role: the server identifies the account's role
   after the password is checked, and every screen and action is then allowed
   or refused by the server.
 
@@ -24,6 +28,11 @@ import PasswordInput from '../components/auth/PasswordInput.vue'
 import { install } from '../services/install'
 import { reachable } from '../services/offline'
 import { loadDevice, passes } from '../services/offlineDevice'
+import PinPad from '../components/auth/PinPad.vue'
+import {
+  checkTill, passkeySignIn, passkeysPossible, pinSignIn, till, tillStaff, type TillPerson,
+} from '../services/staffAuth'
+import type { LoginResult } from '../services/api'
 
 const router = useRouter()
 const email = ref('')
@@ -31,7 +40,60 @@ const password = ref('')
 const error = ref('')
 const busy = ref(false)
 const emailTouched = ref(false)
-const emailBad = computed(() => emailTouched.value && !!email.value && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.value.trim()))
+// An email address, a username or a staff number: nothing to check here but
+// that something was typed; the server answers the same way for all three.
+const emailBad = computed(() => false)
+
+// ---- Quick Staff Login: PIN on an approved till ----------------------------------------
+const mode = ref<'password' | 'pin'>('password')
+const staff = ref<TillPerson[]>([])
+const chosen = ref<TillPerson | null>(null)
+const pinAccount = ref('')
+const pinPad = ref<InstanceType<typeof PinPad> | null>(null)
+const pinReady = computed(() => !!chosen.value || pinAccount.value.trim().length > 1)
+async function setUpTill() {
+  const t = await checkTill()
+  if (!t?.quick_login) return
+  mode.value = 'pin'
+  if (t.staff_list) {
+    try { staff.value = await tillStaff() } catch { staff.value = [] }
+  }
+}
+function switchMode(next: 'password' | 'pin') {
+  mode.value = next
+  error.value = ''
+  chosen.value = null
+}
+function finish(result: LoginResult) {
+  session.accept(result)
+  router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
+}
+async function withPin(pin: string) {
+  error.value = ''
+  busy.value = true
+  try {
+    finish(await pinSignIn(chosen.value?.id ?? pinAccount.value.trim(), pin))
+  } catch (e) {
+    error.value = explain(e, 'That PIN could not be checked. Try again.')
+    pinPad.value?.clear()
+  } finally {
+    busy.value = false
+  }
+}
+
+// ---- passkeys: the device's own fingerprint, face or PIN --------------------------------
+const canPasskey = passkeysPossible()
+async function withPasskey() {
+  error.value = ''
+  busy.value = true
+  try {
+    finish(await passkeySignIn())
+  } catch (e) {
+    error.value = e instanceof ApiError ? explain(e, 'That did not work.') : (e as Error).message
+  } finally {
+    busy.value = false
+  }
+}
 
 // ---- demonstration server only ------------------------------------------------
 interface DemoAccount { name: string; email: string; password?: string }
@@ -76,6 +138,7 @@ onMounted(() => {
   // People prepared for offline on this device can use the offline sign-in
   // when the server cannot be reached.
   loadDevice().catch(() => undefined)
+  setUpTill()
   loadDemo()
 })
 
@@ -205,13 +268,47 @@ async function submit() {
     <p v-if="demo" class="alert warn" role="note"><Icon name="info" :size="18" />
       <span>Demonstration server. Made-up staff and sales only; nothing here is real.</span></p>
 
-    <form novalidate @submit.prevent="submit">
+    <div v-if="till?.quick_login" class="modes" role="tablist" aria-label="How to sign in">
+      <button type="button" role="tab" :aria-selected="mode === 'pin'" :class="{ on: mode === 'pin' }"
+              @click="switchMode('pin')">Staff PIN</button>
+      <button type="button" role="tab" :aria-selected="mode === 'password'" :class="{ on: mode === 'password' }"
+              @click="switchMode('password')">Password</button>
+    </div>
+
+    <section v-if="mode === 'pin' && till?.quick_login" class="pin-mode" aria-label="Sign in with your staff PIN">
+      <p class="muted-note till-name"><Icon name="check" :size="16" /> {{ till.name }} · approved till</p>
+      <template v-if="!chosen && staff.length">
+        <p class="pick-title">Who is signing in?</p>
+        <ul class="people">
+          <li v-for="p in staff" :key="p.id">
+            <button type="button" class="person" @click="chosen = p; error = ''">
+              <b>{{ p.name }}</b><span>{{ p.role }}</span>
+            </button>
+          </li>
+        </ul>
+      </template>
+      <template v-else>
+        <div v-if="chosen" class="chosen">
+          <span><b>{{ chosen.name }}</b> · {{ chosen.role }}</span>
+          <button type="button" class="linkish" @click="chosen = null; error = ''">Switch employee</button>
+        </div>
+        <div v-else class="field">
+          <label for="pin-account">Username or staff number</label>
+          <input id="pin-account" v-model="pinAccount" class="in" type="text" autocomplete="username"
+                 autocapitalize="off" spellcheck="false" />
+        </div>
+        <PinPad v-if="pinReady" ref="pinPad" :busy="busy" @done="withPin" />
+      </template>
+      <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
+      <p class="muted-note">Forgot your PIN? <RouterLink to="/forgot-password?what=pin">Contact your manager to reset your PIN</RouterLink>.</p>
+    </section>
+
+    <form v-show="mode === 'password'" novalidate @submit.prevent="submit">
       <div class="field">
-        <label for="email">Email address</label>
-        <input id="email" v-model="email" class="in" type="email" inputmode="email" autocomplete="username"
+        <label for="email">Email, username or staff number</label>
+        <input id="email" v-model="email" class="in" type="text" inputmode="email" autocomplete="username"
                autocapitalize="off" spellcheck="false" required :aria-invalid="emailBad ? 'true' : undefined"
                aria-describedby="email-msg" @blur="emailTouched = true" />
-        <p v-if="emailBad" id="email-msg" class="field-msg">Enter an email address like name@example.com.</p>
       </div>
       <PasswordInput id="password" v-model="password" label="Password" autocomplete="current-password" />
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
@@ -220,8 +317,16 @@ async function submit() {
       </button>
       <p v-if="busy && serverWaking" class="alert info" role="status"><Icon name="info" :size="18" />
         <span>The server is starting after a quiet spell. This can take up to a minute; keep this page open.</span></p>
-      <RouterLink to="/forgot-password" class="forgot">Forgot your password?</RouterLink>
+      <RouterLink to="/forgot-password" class="forgot">Forgot your password or PIN?</RouterLink>
+      <RouterLink to="/activate" class="forgot">First time? Use your access code</RouterLink>
     </form>
+
+    <div v-if="canPasskey && mode === 'password'" class="passkey">
+      <button type="button" class="secondary-btn" :disabled="busy" @click="withPasskey">
+        <Icon name="phone" :size="18" /> Use your device to sign in securely
+      </button>
+      <p class="muted-note">Fingerprint, face or your device’s PIN, if you have set up a passkey.</p>
+    </div>
 
     <section v-if="shown" class="shown" aria-labelledby="shown-title">
       <h2 id="shown-title">Demo accounts</h2>
@@ -251,8 +356,9 @@ async function submit() {
     <details class="help">
       <summary>Need help signing in?</summary>
       <ul>
-        <li>Forgot your password: use <b>Forgot your password?</b> above. The link goes to your registered email.</li>
-        <li>No access to that email any more: ask an owner. They can confirm who you are and give you a temporary password.</li>
+        <li>Forgot your password: use <b>Forgot your password or PIN?</b> above. With an email address, the link goes there; without one, your manager is told.</li>
+        <li>No email, or no access to it any more: ask your manager or an owner. They check who you are and give you a one-time access code.</li>
+        <li>New here: use <b>First time? Use your access code</b> with the code your manager gave you.</li>
         <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
       </ul>
     </details>
@@ -303,6 +409,27 @@ async function submit() {
 </template>
 
 <style scoped>
+.modes { display: grid; grid-template-columns: 1fr 1fr; gap: 0.25rem; padding: 0.25rem; border-radius: 12px;
+  background: var(--leaf-soft); margin-bottom: 1rem; }
+.modes button { min-height: 44px; border: 0; border-radius: 9px; background: transparent; color: var(--ink);
+  font-weight: 600; cursor: pointer; font-family: inherit; }
+.modes button.on { background: var(--paper); box-shadow: var(--shadow); color: var(--green-deep); }
+.pin-mode { display: grid; gap: 0.9rem; }
+.till-name { display: flex; align-items: center; gap: 0.35rem; margin: 0; }
+.pick-title { margin: 0; font-weight: 600; }
+.people { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 0.5rem; }
+.person { width: 100%; min-height: 64px; display: grid; gap: 0.15rem; text-align: left; padding: 0.6rem 0.75rem;
+  border-radius: 12px; border: 1px solid var(--line); background: var(--leaf-soft); color: var(--ink); cursor: pointer;
+  font-family: inherit; }
+.person span { color: var(--muted); font-size: 0.85rem; }
+.person:hover, .person:focus-visible { border-color: var(--green); }
+.chosen { display: flex; justify-content: space-between; align-items: center; gap: 0.5rem; flex-wrap: wrap; }
+.passkey { margin-top: 1rem; display: grid; gap: 0.35rem; justify-items: center; }
+.secondary-btn { width: 100%; min-height: 46px; display: inline-flex; align-items: center; justify-content: center;
+  gap: 0.45rem; border-radius: 12px; border: 1px solid var(--line); background: var(--leaf-soft); color: var(--ink);
+  font-weight: 600; cursor: pointer; font-family: inherit; }
+.secondary-btn:hover:not(:disabled) { border-color: var(--green); }
+
 .shown { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
 .shown h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
 .shown .pw { font-weight: 700; color: var(--ink); padding: 0.1rem 0.35rem; border-radius: 6px; background: var(--leaf); user-select: all; }

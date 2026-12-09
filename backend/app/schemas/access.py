@@ -21,7 +21,9 @@ class LoginIn(BaseModel):
 class UserOut(BaseModel):
     id: str
     name: str
-    email: str
+    email: str | None = None
+    username: str | None = None
+    employee_no: str | None = None
     role_id: str
     role_label: str
     is_active: bool
@@ -33,6 +35,13 @@ class UserOut(BaseModel):
     email_verified: bool = False
     two_step_method: str = ""
     demo: bool = False          # a made-up account signed in by the demo link
+    # 1.40.0: what this account may use, whether it has a PIN and passkeys,
+    # and how this session was opened.
+    pin_set: bool = False
+    pin_allowed: bool = False
+    passkey_allowed: bool = False
+    passkeys: int = 0
+    signed_in_with: str = ""
 
 
 class LoginOut(BaseModel):
@@ -113,7 +122,11 @@ class RoleCreateIn(BaseModel):
 
 class UserCreateIn(BaseModel):
     name: str = Field(min_length=3, max_length=80)
-    email: EmailStr
+    # Optional for roles that may work without email (services/authpolicy.py);
+    # such an account needs a username or a staff number instead.
+    email: EmailStr | None = None
+    username: str | None = Field(default=None, max_length=40)
+    employee_no: str | None = Field(default=None, max_length=20)
     role_id: str
     # Left out, the server invents a temporary one and returns it once.
     password: str | None = Field(default=None, min_length=8, max_length=100)
@@ -122,11 +135,17 @@ class UserCreateIn(BaseModel):
 class UserCreateOut(UserOut):
     # Shown to the administrator once, to pass on to the new member of staff.
     temporary_password: str | None = None
+    # For an account without email: a one-time access code (24 hours) the
+    # person uses to choose their own password and PIN. Shown once.
+    access_code: str | None = None
+    access_code_until: str | None = None
 
 
 class UserPatchIn(BaseModel):
     name: str | None = Field(default=None, min_length=3, max_length=80)
     email: EmailStr | None = None
+    username: str | None = Field(default=None, max_length=40)
+    employee_no: str | None = Field(default=None, max_length=20)
     role_id: str | None = None
     is_active: bool | None = None
 

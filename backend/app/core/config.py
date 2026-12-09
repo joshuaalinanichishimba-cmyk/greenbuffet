@@ -123,6 +123,16 @@ class Settings(BaseSettings):
     # and use everything a role can, but cannot change accounts, security,
     # settings or IT controls, or send email to anyone (services/demo.py).
     DEMO_LINK_KEY: str = ""
+    # Server-side key mixed into staff PIN hashes and access codes (1.40.0).
+    # Optional: when empty one is derived from JWT_SECRET. Changing it (or
+    # JWT_SECRET while it is empty) switches every staff PIN off.
+    PIN_PEPPER: str = ""
+    # Passkeys: the site name the browser ties them to, and the exact
+    # addresses allowed to use them. Empty = taken from APP_URL. A passkey
+    # made for one name never works on another, so staging and production
+    # keep separate passkeys as long as they live on separate names.
+    WEBAUTHN_RP_ID: str = ""
+    WEBAUTHN_ORIGINS: str = ""
     # Shown on the sign-in page with the made-up demo accounts' email
     # addresses, and given to those accounts at start-up (app/demo_public.py).
     # Empty = nothing shown. At least 10 characters; refused in production.

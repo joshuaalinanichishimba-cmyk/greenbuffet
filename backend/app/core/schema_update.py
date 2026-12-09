@@ -177,6 +177,10 @@ UNIQUE_INDEXES = [
     # every move ever made to find the latest few.
     'CREATE INDEX IF NOT EXISTS stock_moves_created_at ON stock_moves (created_at)',
     'CREATE INDEX IF NOT EXISTS stock_moves_ingredient_created ON stock_moves (ingredient_id, created_at)',
+    # Sign-in names and staff numbers are unique whatever the letter case
+    # (1.40.0); the application also stores them in lower case.
+    'CREATE UNIQUE INDEX IF NOT EXISTS users_username_lower ON users (lower(username)) WHERE username IS NOT NULL',
+    'CREATE UNIQUE INDEX IF NOT EXISTS users_employee_no_lower ON users (lower(employee_no)) WHERE employee_no IS NOT NULL',
 ]
 
 
@@ -295,6 +299,28 @@ def keep_ledger_totals(engine: Engine) -> None:
                 "GROUP BY l.account_id, e.entry_date")
 
 
+# Columns a newer version made optional. DROP NOT NULL only loosens a rule;
+# no value is changed or removed. (1.40.0: staff without email.)
+RELAXED_COLUMNS = {"users": ("email",)}
+
+
+def relax_columns(engine: Engine) -> list[str]:
+    relaxed: list[str] = []
+    if engine.dialect.name != "postgresql":
+        return relaxed
+    with engine.begin() as conn:
+        inspector = sa_inspect(conn)
+        tables = set(inspector.get_table_names())
+        for table, names in RELAXED_COLUMNS.items():
+            if table not in tables:
+                continue
+            for column in inspector.get_columns(table):
+                if column["name"] in names and not column.get("nullable", True):
+                    conn.execute(text(f'ALTER TABLE "{table}" ALTER COLUMN "{column["name"]}" DROP NOT NULL'))
+                    relaxed.append(f"{table}.{column['name']}")
+    return relaxed
+
+
 def synchronize_schema(engine: Engine) -> list[str]:
     """Everything the application does to bring a database up to date, in
     one call: missing tables, missing columns, the append-only audit log and
@@ -302,6 +328,7 @@ def synchronize_schema(engine: Engine) -> list[str]:
     the database was already up to date, so a second run returns [])."""
     Base.metadata.create_all(engine)
     added = add_missing_columns(engine)
+    relax_columns(engine)
     protect_audit_log(engine)
     ensure_unique_indexes(engine)
     keep_ledger_totals(engine)

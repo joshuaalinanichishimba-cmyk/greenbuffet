@@ -583,7 +583,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
         <ul class="home-list">
           <li v-for="s in data.security" :key="s.id">
             <div>
-              <b>{{ s.kind.replaceAll('_', ' ') }}</b> <span class="pill" :class="SEVERITY_CLASS[s.severity]">{{ s.severity }}</span>
+              <b>{{ s.name || s.kind.replaceAll('_', ' ') }}</b> <span class="pill" :class="SEVERITY_CLASS[s.severity]">{{ s.severity }}</span>
               <p class="sub">{{ s.detail }}<template v-if="s.account"> · {{ s.account }}</template><template v-if="s.ip"> · {{ s.ip }}</template><template v-if="s.path"> · {{ s.path }}</template> · {{ clock(s.at) }}</p>
               <p v-if="s.note" class="sub">Reviewed by {{ s.reviewed_by }}: {{ s.note }}</p>
               <form v-if="reviewing === s.id" class="row" @submit.prevent="review(s.id)">

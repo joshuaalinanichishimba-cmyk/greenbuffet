@@ -13,6 +13,33 @@ import { computed, nextTick, onBeforeUnmount, ref } from 'vue'
 import { api, ApiError } from '../services/api'
 import Icon from '../components/Icon.vue'
 import AuthLayout from '../components/auth/AuthLayout.vue'
+import { useRoute } from 'vue-router'
+import { device } from '../services/offlineDevice'
+
+// Staff without email (1.40.0): the request goes to the managers, who check
+// who it is and give a one-time access code or reset the PIN. The answer
+// is the same whatever was typed.
+const route = useRoute()
+const helpWhat = ref<'password' | 'pin'>(route.query.what === 'pin' ? 'pin' : 'password')
+const helpOpen = ref(route.query.what === 'pin')
+const helpAccount = ref('')
+const helpBusy = ref(false)
+const helpDone = ref('')
+async function askManager() {
+  if (!helpAccount.value.trim()) return
+  helpBusy.value = true
+  try {
+    const r = await api.post<{ message: string }>('/auth/help', {
+      account: helpAccount.value.trim(), what: helpWhat.value, device_id: device.value?.id ?? '',
+    })
+    helpDone.value = r.message
+  } catch (e) {
+    helpDone.value = e instanceof ApiError && e.status !== 0 ? e.message
+      : 'The server cannot be reached right now. Ask your manager in person.'
+  } finally {
+    helpBusy.value = false
+  }
+}
 
 const email = ref('')
 const touched = ref(false)
@@ -98,12 +125,28 @@ function changeEmail() {
       </button>
       <RouterLink to="/login" class="secondary">Back to sign in</RouterLink>
     </form>
-    <details class="help">
-      <summary>Can't use your email?</summary>
+    <details class="help" :open="helpOpen">
+      <summary>No email, or forgot your PIN?</summary>
+      <p class="muted-note">Your manager can reset it once they have checked it is you. Type your username or staff
+        number and we will let them know.</p>
+      <form v-if="!helpDone" class="help-form" novalidate @submit.prevent="askManager">
+        <label class="field">Username or staff number
+          <input v-model="helpAccount" class="in" type="text" autocomplete="username" autocapitalize="off" spellcheck="false" />
+        </label>
+        <label class="field">I forgot my
+          <select v-model="helpWhat" class="in">
+            <option value="password">password</option>
+            <option value="pin">PIN</option>
+          </select>
+        </label>
+        <button class="secondary" :disabled="helpBusy || !helpAccount.trim()">
+          {{ helpBusy ? 'Sending…' : 'Tell my manager' }}
+        </button>
+      </form>
+      <p v-else class="alert info" role="status"><Icon name="check" :size="18" /><span>{{ helpDone }}</span></p>
       <ul>
-        <li>The link only goes to the email address saved on your account, never to another one.</li>
-        <li>If you no longer have that mailbox, ask an owner. They will confirm who you are and give you a temporary
-          password, which you replace when you next sign in.</li>
+        <li>An email link only goes to the address saved on your account, never to another one.</li>
+        <li>No longer have that mailbox: ask an owner. They confirm who you are and give you a one-time access code.</li>
       </ul>
     </details>
   </AuthLayout>

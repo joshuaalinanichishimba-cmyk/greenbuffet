@@ -162,7 +162,7 @@ RETIRED_ROLES = {"admin": "manager", "inventory": "kitchen"}
 
 # Calls a locked screen may still make: to unlock, sign out, switch person,
 # and to keep its heartbeat going (a locked screen is "away", not offline).
-LOCKED_MAY = ("/auth/unlock", "/auth/logout", "/auth/me", "/presence/heartbeat")
+LOCKED_MAY = ("/auth/unlock", "/auth/pin/unlock", "/auth/logout", "/auth/me", "/presence/heartbeat")
 # Calls an owner who has not yet set up two-step sign-in may make: enough to
 # set it up, change a password and sign out, and nothing else.
 SETUP_MAY = ("/auth/me", "/auth/logout", "/auth/change-password", "/auth/two-step", "/auth/email",

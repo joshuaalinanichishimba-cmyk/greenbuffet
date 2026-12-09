@@ -116,7 +116,7 @@ def main():
         # A wrong password still fails on a trusted device.
         page.evaluate("localStorage.removeItem('gb-token'); localStorage.removeItem('gb-me')")
         fill_password(page, {**person, "password": "not-the-password-1"})
-        page.wait_for_selector("text=Email or password is incorrect", timeout=10000)
+        page.wait_for_selector("text=The name or password is incorrect", timeout=10000)
         check(True, "a wrong password is refused on a trusted device")
 
         page.fill("#password", person["password"])

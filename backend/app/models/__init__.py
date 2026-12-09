@@ -25,6 +25,7 @@ from app.models.banking import (  # noqa: F401
 from app.models.hours import AttendanceCorrection, OvertimeRecord  # noqa: F401
 from app.models.lenco import LencoCollection  # noqa: F401
 from app.models.offline import OfflineDevice, OfflineEvent, OfflineGrant  # noqa: F401
+from app.models.staffauth import AuthChallenge, HelpRequest, PasskeyCredential  # noqa: F401
 from app.models.analytics import AlertRule, AnalyticsAlert, AnalyticsLayout, AnalyticsTarget  # noqa: F401
 from app.models.ops import (  # noqa: F401
     AccountingTask,

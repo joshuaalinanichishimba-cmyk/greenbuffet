@@ -92,7 +92,7 @@ async function submit() {
       <PasswordInput id="con" v-model="confirm" label="Confirm new password" autocomplete="new-password"
                      :invalid="!!confirm && confirm !== next" describedby="rules" />
       <PasswordRules id="rules" v-model:valid="ok" :password="next" :confirm="confirm"
-                     :email="session.user.value?.email" :name="session.user.value?.name" />
+                     :email="session.user.value?.email ?? undefined" :name="session.user.value?.name" />
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
       <button class="primary" :disabled="busy || !next || !confirm">
         <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? 'Saving…' : 'Save password' }}

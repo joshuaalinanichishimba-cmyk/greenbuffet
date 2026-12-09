@@ -92,7 +92,8 @@ from app.core.net import approximate_location, client_ip  # noqa: E402,F401  (on
 
 # ---- sessions ----------------------------------------------------------------
 
-def start_session(db: Session, user: User, request: Request) -> tuple[str, datetime, UserSession]:
+def start_session(db: Session, user: User, request: Request, method: str = "password",
+                  till_id: str = "") -> tuple[str, datetime, UserSession]:
     """Opens a session for a successful sign-in and returns its token."""
     from app.core.config import settings
 
@@ -105,6 +106,7 @@ def start_session(db: Session, user: User, request: Request) -> tuple[str, datet
     session = UserSession(
         user_id=user.id, started_at=moment, expires_at=expires, last_seen_at=moment,
         last_active_at=moment, device=device, browser=browser, ip=client_ip(request),
+        method=method[:10], till_id=till_id[:32],
     )
     db.add(session)
     db.flush()

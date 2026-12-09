@@ -175,11 +175,26 @@ def public_server():
         proc.wait(timeout=20)
 
 
-def test_the_sign_in_page_shows_made_up_accounts_with_a_password_that_works(public_server):
+def test_the_sign_in_page_shows_made_up_accounts_with_a_password_that_works(public_server, request):
     base, env, backend = public_server
     made_up = _demo_user(role="manager", must_change=True)     # a starter account, still to change its password
     real = _demo_user(email_domain="gmail.com", role="manager")
     by_a_person = _demo_user(created_by="Owner")
+    # The test database's own owners are script-made on greenbuffet.zm too:
+    # keep their passwords and put them back afterwards, so other tests can
+    # still sign in as them.
+    with SessionLocal() as db:
+        kept = {u.id: (u.password_hash, u.must_change_password) for u in db.scalars(
+            select(User).where(User.created_by.in_(("demo", "seed", "starter accounts")))).all()}
+
+    def put_back():
+        with SessionLocal() as db:
+            for uid, (password_hash, must_change) in kept.items():
+                u = db.get(User, uid)
+                if u:
+                    u.password_hash, u.must_change_password = password_hash, must_change
+            db.commit()
+    request.addfinalizer(put_back)
     done = subprocess.run([sys.executable, "-m", "app.demo_public"], cwd=backend, env=env, capture_output=True,
                           text=True, timeout=600)
     assert done.returncode == 0, done.stderr
@@ -200,3 +215,4 @@ def test_the_sign_in_page_shows_made_up_accounts_with_a_password_that_works(publ
     # The real account was not given the shown password.
     assert requests.post(base + "/auth/login", json={"email": emails[real], "password": SHOWN},
                          timeout=30).status_code == 401
+

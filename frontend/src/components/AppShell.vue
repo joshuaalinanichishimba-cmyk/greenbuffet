@@ -109,6 +109,7 @@ const groups = computed(() =>
       links: [
         { to: '/team', label: 'Team', icon: 'users', show: can('team.view', 'security.manage'), also: ['/team'] },
         { to: '/users', label: 'Staff & roles', icon: 'shield', show: can('staff.manage', 'roles.manage'), also: ['/roles'] },
+        { to: '/team/sign-in', label: 'Sign-in and devices', icon: 'phone', show: can('staff.manage', 'hr.manage', 'security.manage', 'offline.manage') },
         { to: '/owner-approvals', label: 'Owner approvals', icon: 'lock', show: session.user.value?.role_id === 'owner' },
         { to: '/settings', label: 'Settings', icon: 'sliders', show: can('settings.edit', 'menu.edit', 'books.view', 'audit.view'), also: ['/activity'] },
       ],

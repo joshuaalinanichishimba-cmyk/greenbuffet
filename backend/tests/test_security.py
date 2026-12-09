@@ -248,4 +248,4 @@ def test_a_wrong_password_with_a_role_gets_the_usual_answer():
     response = api("POST", "/auth/login",
                    json={"email": f"nobody-{uuid.uuid4().hex[:8]}@greenbuffet.zm", "password": "nope", "role_id": "cashier"})
     assert response.status_code == 401
-    assert response.json()["detail"] == "Email or password is incorrect."
+    assert response.json()["detail"] == "The name or password is incorrect."

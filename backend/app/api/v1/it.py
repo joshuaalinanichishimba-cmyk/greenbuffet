@@ -926,13 +926,27 @@ def resolve_error(error_id: str, db: Session = Depends(get_db), user: User = Dep
     return {"ok": True}
 
 
+# Plain names for the sign-in events added in 1.40.0 (others read fine as they are).
+EVENT_NAMES = {
+    "pin_failed": "Wrong staff PIN", "pin_locked": "Staff PIN locked", "pin_blocked": "Staff PIN switched off",
+    "pin_reset": "Staff PIN reset", "till_paused": "Till paused after wrong PINs",
+    "till_proof_failed": "Till could not prove itself", "unapproved_device": "PIN tried on an unapproved device",
+    "till_settings": "Till sign-in settings changed", "passkey_added": "Passkey added",
+    "passkey_removed": "Passkey removed", "passkey_used": "Signed in with a passkey",
+    "passkey_failed": "Passkey refused", "access_code_issued": "Access code given",
+    "access_code_wrong": "Wrong access code", "help_requested": "Sign-in help asked for",
+    "policy_changed": "Sign-in rules changed",
+}
+
+
 @router.get("/it/security")
 def security_events(show: str = Query(default="open"), db: Session = Depends(get_db),
                     _: User = Depends(can_view)) -> list[dict]:
     stmt = select(SecurityEvent).order_by(SecurityEvent.at.desc()).limit(300)
     if show in ("open", "reviewed"):
         stmt = stmt.where(SecurityEvent.status == show)
-    return [{"id": s.id, "at": s.at.isoformat(), "kind": s.kind, "severity": s.severity, "detail": s.detail,
+    return [{"id": s.id, "at": s.at.isoformat(), "kind": s.kind, "name": EVENT_NAMES.get(s.kind, ""),
+             "severity": s.severity, "detail": s.detail,
              "account": s.account, "ip": s.ip, "path": s.path, "status": s.status, "note": s.note,
              "reviewed_by": s.reviewed_by} for s in db.scalars(stmt).all()]
 

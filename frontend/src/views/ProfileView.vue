@@ -16,6 +16,7 @@ import Avatar from '../components/Avatar.vue'
 import Icon from '../components/Icon.vue'
 import ReportProblem from '../components/ReportProblem.vue'
 import EmailChange from '../components/auth/EmailChange.vue'
+import SignInMethods from '../components/auth/SignInMethods.vue'
 import { useUnsavedChanges } from '../services/unsaved'
 import { securedImage } from '../services/files'
 import { START_PAGES, chime, noticeSound, startPage, textSize, theme } from '../services/preferences'
@@ -181,7 +182,7 @@ async function untrust(id?: string) {
   busy.value = true
   try {
     data.value.trusted = await api.post(id ? `/auth/trusted/${id}/revoke` : '/auth/trusted/revoke-all', {})
-    if (!id && session.user.value) forgetTrust(session.user.value.email)
+    if (!id && session.user.value) forgetTrust(session.user.value.email ?? session.user.value.id)
   } catch (e) {
     fail(e, 'Could not remove the trusted device.')
   } finally {
@@ -920,6 +921,8 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <RouterLink v-if="isMe" to="/change-password" class="btn btn-outline btn-sm">Change password</RouterLink>
           <button v-else-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Give a temporary password</button>
         </div>
+
+        <SignInMethods v-if="isMe" />
 
         <div v-if="isMe && data.trusted" class="card">
           <div class="card-head"><h3>Trusted devices</h3>

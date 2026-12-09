@@ -12,7 +12,7 @@ const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.39.0'
+export const APP_VERSION = '1.40.0'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) {
@@ -167,7 +167,11 @@ async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
   if (response.status === 428) {
     window.dispatchEvent(new CustomEvent('gb-two-step'))
   }
-  if (response.status === 401 && !path.startsWith('/auth/login') && !path.startsWith('/auth/unlock')) {
+  // Sign-in steps that answer 401 for wrong details, not for an ended
+  // session (1.40.0 adds PIN, passkey and access-code sign-in).
+  const signingIn = ['/auth/login', '/auth/unlock', '/auth/pin/', '/auth/passkey/verify', '/auth/activate']
+    .some((p) => path.startsWith(p))
+  if (response.status === 401 && !signingIn) {
     setToken(null)
     window.dispatchEvent(new CustomEvent('gb-session-ended'))
     throw new ApiError(401, 'Your session has ended. Sign in again.')
@@ -211,7 +215,10 @@ export class PendingApproval extends ApiError {
 export interface User {
   id: string
   name: string
-  email: string
+  /** Optional since 1.40.0 for cashier and kitchen accounts. */
+  email: string | null
+  username?: string | null
+  employee_no?: string | null
   role_id: string
   role_label: string
   is_active: boolean
@@ -223,6 +230,12 @@ export interface User {
   two_step_method?: string
   /** A made-up account opened from the private demo link: it can look, not change accounts or security. */
   demo?: boolean
+  pin_set?: boolean
+  pin_allowed?: boolean
+  passkey_allowed?: boolean
+  passkeys?: number
+  /** How this session was opened: password, pin, passkey, ... */
+  signed_in_with?: string
 }
 
 export interface LoginResult {
@@ -879,11 +892,10 @@ export const api = {
       body: JSON.stringify({ label, description, permissions }),
     }),
   users: () => request<User[]>('/admin/users'),
-  createUser: (name: string, email: string, role_id: string) =>
-    request<User & { temporary_password: string | null }>('/admin/users', {
-      method: 'POST',
-      body: JSON.stringify({ name, email, role_id }),
-    }),
+  createUser: (body: { name: string; email?: string | null; username?: string | null; employee_no?: string | null;
+    role_id: string }) =>
+    request<User & { temporary_password: string | null; access_code: string | null; access_code_until: string | null }>(
+      '/admin/users', { method: 'POST', body: JSON.stringify(body) }),
   patchUser: (id: string, changes: Partial<Pick<User, 'name' | 'email' | 'role_id' | 'is_active'>>) =>
     request<User>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(changes) }),
   resetUserPassword: (id: string) =>

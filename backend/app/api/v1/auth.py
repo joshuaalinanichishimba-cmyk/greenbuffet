@@ -22,6 +22,9 @@ from app.schemas.access import (
 )
 from app.services import twostep
 from app.services import demo as _demo
+from app.services.staffcreds import find_account, shown_identity, sign_in_key
+from app.services import authpolicy
+from app.models.staffauth import PasskeyCredential
 from app.services.accounts import (
     describe_device, end_sessions, has_two_step, local_time, notify, notify_owners, owners, start_session,
     trust_days, two_step_required,
@@ -49,6 +52,13 @@ def _user_out(user: User, db: Session | None = None) -> UserOut:
         email_verified=user.email_verified_at is not None,
         two_step_method=user.two_step_method or ("app" if user.totp_enabled else ""),
         demo=bool(db and _demo.is_demo_account(db, user)),
+        username=user.username,
+        employee_no=user.employee_no,
+        pin_set=bool(user.pin_hash),
+        pin_allowed=bool(db and authpolicy.pin_allowed(db, user.role)),
+        passkey_allowed=bool(db and authpolicy.passkey_allowed(db, user.role)),
+        passkeys=(db.scalar(select(func.count(PasskeyCredential.id)).where(
+            PasskeyCredential.user_id == user.id, PasskeyCredential.revoked_at.is_(None))) or 0) if db else 0,
     )
 
 
@@ -66,7 +76,8 @@ def _failed(db: Session, email: str, request: Request, why: str) -> None:
     failures = db.scalar(select(func.count(LoginAttempt.id)).where(
         LoginAttempt.email == email, LoginAttempt.succeeded.is_(False), LoginAttempt.at >= since)) or 0
     if failures == MAX_FAILURES:
-        known = db.scalar(select(User).where(User.email == email))
+        known = db.get(User, email[5:]) if email.startswith("user:") else \
+            db.scalar(select(User).where(User.email == email))
         record(db, "System", "security", "Sign-in locked", f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} min", email)
         security_event(db, "sign_in_locked", "high", f"{MAX_FAILURES} wrong {why} in {LOCKOUT_MINUTES} minutes",
                        account=email, ip=client_ip(request), path=request.url.path,
@@ -143,17 +154,20 @@ def _recent_failures(db: Session, email: str) -> int:
 
 
 def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
-               trusted_device: bool = False) -> LoginOut:
+               trusted_device: bool = False, method: str = "password", till_id: str = "",
+               how: str = "") -> LoginOut:
     """The last step of every sign-in: a session, a token, a record."""
     moment = datetime.now(timezone.utc)
     device, browser = describe_device(request.headers.get("user-agent", ""))
     ip = client_ip(request)
-    failures = _recent_failures(db, user.email)
-    db.add(LoginAttempt(email=user.email, at=moment, succeeded=True, ip=ip, device=f"{device}, {browser}"))
-    token, expires, session = start_session(db, user, request)
+    key = sign_in_key(user)
+    failures = _recent_failures(db, key)
+    db.add(LoginAttempt(email=key, at=moment, succeeded=True, ip=ip, device=f"{device}, {browser}"))
+    token, expires, session = start_session(db, user, request, method=method, till_id=till_id)
     user.last_login_at = moment
     record(db, user.name, "security", "Signed in",
-           f"{user.role.label} · {device}, {browser}" + (" · trusted device" if trusted_device else ""))
+           f"{user.role.label} · {device}, {browser}" + (" · trusted device" if trusted_device else "")
+           + (f" · {how}" if how else ""))
     if failures >= SUSPICIOUS_AFTER and not _demo.is_demo_account(db, user):
         _suspicious(db, user, device, browser, ip, failures, session.id, approximate_location(request))
     out = LoginOut(token=token, expires_at=expires.isoformat(), user=_user_out(user, db),
@@ -187,9 +201,9 @@ def _suspicious(db: Session, user: User, device: str, browser: str, ip: str, fai
     from app.services.ops import security_event
     when = local_time(datetime.now(timezone.utc))
     why = f"{failures} wrong tries in the {LOCKOUT_MINUTES} minutes before it"
-    security_event(db, "suspicious_sign_in", "high", f"Signed in after {why}", account=user.email, ip=ip,
+    security_event(db, "suspicious_sign_in", "high", f"Signed in after {why}", account=sign_in_key(user), ip=ip,
                    path="/api/v1/auth/login", every_seconds=0)
-    record(db, "System", "security", "Suspicious sign-in", f"{device}, {browser} after {why}", user.email)
+    record(db, "System", "security", "Suspicious sign-in", f"{device}, {browser} after {why}", shown_identity(user))
     notify(db, [user], "security", "Check this sign-in",
            f"Your account was signed in to on {device}, {browser} after {why}.", "/profile/security", "warn",
            optional=False)
@@ -235,7 +249,7 @@ def _trusted(db: Session, user: User, secret: str | None, request: Request) -> T
     if (not row or row.user_id != user.id or row.revoked_at or row.expires_at <= moment
             or row.token_version != (user.token_version or 0) or (row.device, row.browser) != (device, browser)):
         return None
-    if _recent_failures(db, user.email) > 0:
+    if _recent_failures(db, sign_in_key(user)) > 0:
         return None
     row.last_used_at = moment
     return row
@@ -329,11 +343,12 @@ def sign_in_roles(db: Session = Depends(get_db)) -> list[dict]:
 @router.post("/login", response_model=LoginOut)
 def login(body: LoginIn, request: Request, response: Response, db: Session = Depends(get_db)) -> LoginOut:
     request.state.response = response
-    email = body.email.strip().lower()
+    # An email address, a username or a staff number (1.40.0). Failed tries
+    # count against the account however its name was typed.
     _network_locked_out(db, request)
+    user = find_account(db, body.email)
+    email = sign_in_key(user) if user else body.email.strip().lower()
     _locked_out(db, email)
-
-    user = db.scalar(select(User).where(User.email == email))
     # A password is checked even for an address with no account, against a
     # stand-in, so the time taken does not tell a guesser which emails exist.
     stored, active = (user.password_hash if user else _STAND_IN), bool(user and user.is_active)
@@ -346,7 +361,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
         _failed(db, email, request, "passwords")
         db.commit()
         # The same message either way, so the form cannot be used to discover emails.
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Email or password is incorrect.")
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "The name or password is incorrect.")
 
     # Checked only after the password, so it reveals nothing to a guesser,
     # and not counted as a failure: the person knows their password, they
@@ -430,7 +445,7 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
     user = db.get(User, payload.get("sub"))
     if not user or not user.is_active or payload.get("v", 0) != (user.token_version or 0):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your password again.")
-    _locked_out(db, user.email)
+    _locked_out(db, sign_in_key(user))
     cid = payload.get("cid")
     if cid:
         challenge = db.get(EmailChallenge, cid)
@@ -441,7 +456,7 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
             return _signed_in(db, user, request, trust=body.trust)
         except mail.CodeProblem as exc:
             if len(body.code.strip()) != 9:   # a recovery code is tried below
-                _failed(db, user.email, request, "email codes")
+                _failed(db, sign_in_key(user), request, "email codes")
                 db.commit()
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
     elif user.totp_enabled and twostep.check_code(user.totp_secret, body.code):
@@ -456,7 +471,7 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
                f"{left} recovery codes are left. Make new ones under Security if you are running low.",
                "/profile/security", "warn", optional=False)
         return _signed_in(db, user, request)
-    _failed(db, user.email, request, "two-step codes")
+    _failed(db, sign_in_key(user), request, "two-step codes")
     db.commit()
     raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That code is not right. Check the time on your phone.")
 
@@ -501,12 +516,12 @@ def unlock(body: PasswordIn, request: Request, user: User = Depends(current_user
     session = _session_of(request, db)
     if not session:
         raise HTTPException(status.HTTP_409_CONFLICT, "Sign in again.")
-    _locked_out(db, user.email)
+    _locked_out(db, sign_in_key(user))
     if not verify_password(body.password, user.password_hash):
-        _failed(db, user.email, request, "passwords at the lock screen")
+        _failed(db, sign_in_key(user), request, "passwords at the lock screen")
         since = datetime.now(timezone.utc) - timedelta(minutes=LOCKOUT_MINUTES)
         failures = db.scalar(select(func.count(LoginAttempt.id)).where(
-            LoginAttempt.email == user.email, LoginAttempt.succeeded.is_(False), LoginAttempt.at >= since)) or 0
+            LoginAttempt.email == sign_in_key(user), LoginAttempt.succeeded.is_(False), LoginAttempt.at >= since)) or 0
         if failures >= MAX_FAILURES:
             # Too many guesses at a locked screen: sign this device out.
             session.ended_at, session.end_reason, session.ended_by = datetime.now(timezone.utc), "signed_out", "System"
@@ -522,10 +537,13 @@ def unlock(body: PasswordIn, request: Request, user: User = Depends(current_user
 
 @router.get("/me", response_model=LoginOut)
 def me(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> LoginOut:
+    out_user = _user_out(user, db)
+    session = db.get(UserSession, getattr(request.state, "session_id", None) or "")
+    out_user.signed_in_with = session.method if session else ""
     return LoginOut(
         token="",
         expires_at="",
-        user=_user_out(user, db),
+        user=out_user,
         permissions=user.role.permission_codes,
         session_id=getattr(request.state, "session_id", None) or "",
     )
@@ -543,7 +561,7 @@ def change_password(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Your current password is not correct.")
     if body.new_password == body.current_password:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Choose a password you have not used here before.")
-    weak = password_problem(body.new_password, user.email, user.name)
+    weak = password_problem(body.new_password, user.email or user.username or "", user.name)
     if weak:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, weak)
     was_temporary = bool(user.must_change_password)
@@ -553,7 +571,7 @@ def change_password(
     user.token_version = (user.token_version or 0) + 1
     sid = getattr(request.state, "session_id", None)
     ended = end_sessions(db, user, "password", user.name, keep=sid)
-    record(db, user.name, "security", "Password changed", f"{user.email}; {ended} other device(s) signed out")
+    record(db, user.name, "security", "Password changed", f"{shown_identity(user)}; {ended} other device(s) signed out")
     notify(db, [user], "security", "Your password was changed",
            "If this was not you, tell an owner straight away.", "/profile/security", optional=False)
     # A first-time change from a temporary password is expected; any later
@@ -597,7 +615,7 @@ def new_recovery(body: PasswordIn, user: User = Depends(current_user), db: Sessi
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That password is not right.")
     codes, stored = twostep.new_recovery_codes()
     user.recovery_codes = stored
-    record(db, user.name, "security", "Recovery codes replaced", user.email)
+    record(db, user.name, "security", "Recovery codes replaced", shown_identity(user))
     db.commit()
     return {"recovery_codes": codes}
 
@@ -612,7 +630,7 @@ def two_step_off(body: TwoStepOffIn, user: User = Depends(current_user), db: Ses
     if not verify_password(body.password, user.password_hash) or not twostep.check_code(user.totp_secret, body.code):
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "The password or the code is not right.")
     user.totp_enabled, user.totp_secret, user.recovery_codes = False, "", "[]"
-    record(db, user.name, "security", "Two-step sign-in turned off", user.email)
+    record(db, user.name, "security", "Two-step sign-in turned off", shown_identity(user))
     notify(db, [user], "security", "Two-step sign-in was turned off", "", "/profile/security", "warn", optional=False)
     notify_owners(db, "security_changed", f"{user.name} turned off two-step sign-in", "", f"/team/{user.id}",
                   level="warn", exclude=user.id)
@@ -636,7 +654,7 @@ def resend_code(body: TicketIn, db: Session = Depends(get_db)) -> LoginOut:
     user = db.get(User, payload.get("sub"))
     if not user or not user.is_active or payload.get("v", 0) != (user.token_version or 0):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Enter your password again.")
-    _locked_out(db, user.email)
+    _locked_out(db, sign_in_key(user))
     return _email_sign_in_code(db, user)
 
 
@@ -648,6 +666,9 @@ class CodeOnlyIn(BaseModel):
 def verify_start(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     if user.email_verified_at:
         return {"verified": True}
+    if not user.email:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Your account has no email address. Add one under Change email address first.")
     try:
         challenge, code = mail.issue(db, user, "verify", user.email)
         mail.send_code(db, user, "verify", user.email, code)
@@ -914,7 +935,7 @@ def reset(body: ResetIn, db: Session = Depends(get_db)) -> dict:
     user = db.get(User, challenge.user_id) if challenge else None
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "That link is not valid. Ask for a new one.")
-    weak = password_problem(body.new_password, user.email, user.name)
+    weak = password_problem(body.new_password, user.email or user.username or "", user.name)
     if weak:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, weak)
     try:
@@ -931,7 +952,7 @@ def reset(body: ResetIn, db: Session = Depends(get_db)) -> dict:
         user.email_verified_at = mail.now()
     end_sessions(db, user, "password", "password reset")
     mail.cancel_all(db, user)
-    db.query(LoginAttempt).filter(LoginAttempt.email == user.email, LoginAttempt.succeeded.is_(False)).delete()
+    db.query(LoginAttempt).filter(LoginAttempt.email == sign_in_key(user), LoginAttempt.succeeded.is_(False)).delete()
     record(db, user.name, "security", "Password reset by email link", mail.mask(user.email), user.id)
     notify(db, [user], "security", "Your password was reset", "Every device was signed out.", "/profile/security",
            "warn", optional=False)
