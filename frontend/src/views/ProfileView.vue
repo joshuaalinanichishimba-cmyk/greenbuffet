@@ -269,7 +269,8 @@ async function loadTab() {
       if (profile.value.can.change_role && !roles.value.length) roles.value = await api.roles()
     }
     if (t === 'logins') data.value.logins = await api.get(`/team/${id}/logins`)
-    if (t === 'sessions' || t === 'security') data.value.sessions = await api.get(`/team/${id}/sessions`)
+    if (t === 'sessions' || (t === 'security' && tabs.value.includes('sessions'))) data.value.sessions = await api.get(`/team/${id}/sessions`)
+    else if (t === 'security') delete data.value.sessions
     if (t === 'security' && isMe.value) {
       data.value.trusted = await api.get('/auth/trusted')
       const myRole = session.user.value?.role_id
@@ -293,7 +294,10 @@ async function loadTab() {
 
 watch(() => [route.fullPath], async () => {
   notice.value = ''
-  if (!profile.value || profile.value.id !== (userId.value || session.user.value?.id)) await load()
+  if (!profile.value || profile.value.id !== (userId.value || session.user.value?.id)) {
+    data.value = {}
+    await load()
+  }
   await loadTab()
 }, { immediate: true })
 
