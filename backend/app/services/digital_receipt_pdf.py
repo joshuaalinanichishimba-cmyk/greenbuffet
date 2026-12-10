@@ -1,11 +1,13 @@
 """Customer-facing receipt PDF. All financial values come from the saved sale."""
 from io import BytesIO
+from base64 import b64decode
+from pathlib import Path
 from xml.sax.saxutils import escape
 
-from reportlab.lib import colors
+from reportlab.lib.utils import ImageReader
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
-from reportlab.platypus import Paragraph, Table, TableStyle
+from reportlab.platypus import Image, Paragraph, Table, TableStyle
 from reportlab.pdfgen import canvas
 
 
@@ -39,6 +41,17 @@ def make_pdf(receipt):
                                ("BOTTOMPADDING",(0,0),(-1,-1),2)]))
         blocks.append(t)
 
+    logo_bytes = b64decode(Path(__file__).with_name("receipt_logo.b64").read_text().strip(), validate=True)
+    logo = BytesIO(logo_bytes)
+    iw, ih = ImageReader(logo).getSize()
+    logo.seek(0)
+    scale = min(32 * mm / iw, 19 * mm / ih)
+    mark = Image(logo, width=iw * scale, height=ih * scale)
+    mark.hAlign = "CENTER"
+    # drawOn is used directly, so put the logo in a centered table.
+    brand = Table([[mark]], colWidths=[inner])
+    brand.setStyle(TableStyle([("ALIGN", (0, 0), (-1, -1), "CENTER")]))
+    blocks.append(brand)
     line(receipt["business"], title)
     for key in ("address", "phone"):
         if receipt.get(key):
