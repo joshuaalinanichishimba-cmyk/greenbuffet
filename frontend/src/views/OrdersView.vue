@@ -19,6 +19,7 @@ import { ApiError, PendingApproval, api, type Receipt } from '../services/api'
 import { kwacha, kwachaShort, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
+import DigitalReceiptActions from '../components/DigitalReceiptActions.vue'
 
 interface Row {
   id: string; number: string; placed: string; customer: string; phone: string
@@ -57,6 +58,7 @@ function report(e: unknown, fallback: string) {
 const note = ref('')
 const busy = ref('')
 const receipt = ref<Receipt | null>(null)
+const receiptOrderId = ref('')
 
 const mayCancel = computed(() => session.can('orders.cancel'))
 // A cashier can ask for a refund; a manager approves it on the spot.
@@ -122,7 +124,9 @@ async function advance(row: Row) {
 async function show(row: Row) {
   try {
     // Opening a receipt here is a reprint, and is recorded as one.
-    receipt.value = await api.get<Receipt>(`/sales/orders/${row.id}/receipt?reprint=true`)
+    const result = await api.get<Receipt>(`/sales/orders/${row.id}/receipt?reprint=true`)
+    receiptOrderId.value = row.id
+    receipt.value = result
   } catch (e) {
     report(e, 'Could not open the receipt.')
   }
@@ -285,6 +289,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <div v-if="receipt.change_ngwee"><dt>Change</dt><dd>{{ kwacha(receipt.change_ngwee) }}</dd></div>
           <div v-if="receipt.vat_ngwee"><dt>VAT included</dt><dd>{{ kwacha(receipt.vat_ngwee) }}</dd></div>
         </dl>
+        <DigitalReceiptActions v-if="receiptOrderId && session.can('pos.use')" :key="receiptOrderId" :receipt="receipt" :order-id="receiptOrderId" />
       </section>
     </div>
 
