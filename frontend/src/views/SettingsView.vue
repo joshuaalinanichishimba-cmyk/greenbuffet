@@ -239,6 +239,17 @@ function when(iso: string) {
         </div>
       </section>
 
+      <section v-if="session.user.value?.role_id === 'owner'" class="card set">
+        <h2>Digital receipts</h2>
+        <p class="muted">Control the delivery methods available at the till. Changes apply to new receipt links; existing links keep their original expiry.</p>
+        <label class="switch"><input type="checkbox" :checked="values['receipt.whatsapp_enabled'] === 'true'" :disabled="!mayEdit" @change="values['receipt.whatsapp_enabled'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Allow WhatsApp receipts</label>
+        <label class="switch"><input type="checkbox" :checked="values['receipt.email_enabled'] === 'true'" :disabled="!mayEdit" @change="values['receipt.email_enabled'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Allow email receipts</label>
+        <label class="field">Receipt link validity (days)
+          <input v-model="values['receipt.link_days']" type="text" inputmode="numeric" :disabled="!mayEdit" />
+          <small class="muted">Choose 1–30 days. Printing is not affected.</small>
+        </label>
+      </section>
+
       <section class="card set">
         <h2>Service and loyalty</h2>
         <div class="grid-2">
