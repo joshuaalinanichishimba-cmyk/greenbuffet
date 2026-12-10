@@ -282,7 +282,7 @@ class Settings(BaseSettings):
 
     @property
     def demo_public_on(self) -> bool:
-        return len(self.DEMO_PUBLIC_PASSWORD.strip()) >= 10 and self.ENVIRONMENT != "production"
+        return len(self.DEMO_PUBLIC_PASSWORD.strip()) >= 10 and self.ENVIRONMENT in ("demo", "development", "test")
 
     @property
     def demo_on(self) -> bool:
