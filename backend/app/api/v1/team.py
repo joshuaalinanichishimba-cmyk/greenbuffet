@@ -20,7 +20,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from app.services.accounts import (
     two_step_required,
 )
 from app.services.audit import record
+from app.services import object_storage
 
 router = APIRouter(tags=["team"])
 
@@ -407,20 +408,49 @@ def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user
     side = min(image.size)
     left, top = (image.width - side) // 2, (image.height - side) // 2
     image = image.crop((left, top, left + side, top + side)).resize((320, 320))
-    folder = _uploads() / "user"
-    folder.mkdir(parents=True, exist_ok=True)
-    _remove_photo(db, user)
+    old_id = user.photo_id
     doc = Document(name=f"{user.name} photo.jpg", kind="photo", attached_to="user", attached_id=user.id,
                    path="", media_type="image/jpeg", is_primary=True, created_by=user.name)
     db.add(doc)
     db.flush()
-    image.save(folder / f"{doc.id}.jpg", "JPEG", quality=85)
     doc.path = f"user/{doc.id}.jpg"
-    doc.size_bytes = (folder / f"{doc.id}.jpg").stat().st_size
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=85)
+    content = buffer.getvalue()
+    try:
+        if object_storage.enabled():
+            object_storage.put(doc.path, content, "image/jpeg")
+        else:
+            folder = _uploads() / "user"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{doc.id}.jpg").write_bytes(content)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Photo storage is temporarily unavailable. Your previous photo has been kept.")
+    doc.size_bytes = len(content)
     user.photo_id = doc.id
     record(db, user.name, "users", "Profile photograph changed", "", user.id)
     db.commit()
+    if old_id:
+        old = db.get(Document, old_id)
+        if old and old.attached_to == "user" and old.attached_id == user.id:
+            _delete_photo_file(old.path)
+            db.delete(old)
+            db.commit()
     return {"photo_id": doc.id}
+
+
+def _delete_photo_file(relative: str) -> None:
+    # Cleanup failure must not invalidate a newly saved photo.
+    import logging
+    try:
+        if object_storage.enabled():
+            object_storage.delete(relative)
+        full = _uploads() / relative
+        if full.resolve().is_relative_to(_uploads().resolve()) and full.is_file():
+            full.unlink()
+    except Exception:
+        logging.getLogger(__name__).warning("Profile photo cleanup failed")
 
 
 def _remove_photo(db: Session, user: User) -> None:
@@ -428,12 +458,7 @@ def _remove_photo(db: Session, user: User) -> None:
         return
     old = db.get(Document, user.photo_id)
     if old:
-        full = _uploads() / old.path
-        try:
-            if full.resolve().is_relative_to(_uploads().resolve()) and full.exists():
-                full.unlink()
-        except OSError:
-            pass
+        _delete_photo_file(old.path)
         db.delete(old)
     user.photo_id = None
 
@@ -456,6 +481,14 @@ def photo(user_id: str, user: User = Depends(current_user), db: Session = Depend
     doc = db.get(Document, t.photo_id) if t.photo_id else None
     if not doc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photograph.")
+    if object_storage.enabled():
+        try:
+            content = object_storage.get(doc.path)
+        except Exception:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Photo storage is temporarily unavailable.")
+        if content is not None:
+            return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    # Read legacy photos from disk until migration is complete.
     full = _uploads() / doc.path
     if not full.resolve().is_relative_to(_uploads().resolve()) or not full.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photograph.")
