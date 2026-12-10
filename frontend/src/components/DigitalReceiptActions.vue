@@ -5,11 +5,15 @@ import { kwacha } from '../services/money'
 import { thermalReceiptPdf, saveThermalReceipt } from '../services/receiptPdf'
 const props = defineProps<{ receipt: Receipt; orderId: string }>()
 const phone = ref('')
+const email = ref('')
+const channel = ref<'whatsapp' | 'email'>('whatsapp')
+const emailAccepted = ref(false)
+watch(email, () => { emailAccepted.value = false })
 const consent = ref(false)
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
-watch(() => props.receipt.number, () => { phone.value = ''; consent.value = false; error.value = ''; notice.value = '' })
+watch(() => props.receipt.number, () => { phone.value = ''; email.value = ''; emailAccepted.value = false; consent.value = false; error.value = ''; notice.value = '' })
 function internationalPhone(raw: string): string | null {
   let n = raw.trim().replace(/[\s()-]/g, '')
   if (/^0[0-9]{9}$/.test(n)) n = '+260' + n.slice(1)
@@ -35,6 +39,24 @@ async function prepareWhatsApp() {
     notice.value = 'Receipt link prepared. Open WhatsApp, confirm the recipient and press Send. Delivery is not verified.'
   } catch (e) {
     error.value = e instanceof Error ? e.message : 'Could not prepare the receipt.'
+  } finally { busy.value = false }
+}
+async function sendEmail() {
+  error.value = ''; notice.value = ''
+  const recipient = email.value.trim()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || recipient.length > 160) {
+    error.value = 'Enter a valid customer email address.'; return
+  }
+  if (!consent.value || props.receipt.status !== 'paid' || busy.value || emailAccepted.value) return
+  busy.value = true
+  try {
+    const result = await api.post<{ delivery: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true, email: recipient })
+    if (result.delivery === 'accepted') {
+      emailAccepted.value = true
+      notice.value = 'Email accepted by the provider. The PDF receipt is attached; final delivery is not yet confirmed.'
+    } else { notice.value = 'Email status: ' + result.delivery }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Could not send the receipt. Check the delivery history before retrying.'
   } finally { busy.value = false }
 }
 async function sharePdf() {
@@ -76,15 +98,24 @@ async function sharePdf() {
         <small>{{ receipt.footer }}</small>
       </div>
     </details>
-    <label>Customer WhatsApp number <input v-model="phone" type="tel" autocomplete="off" placeholder="+260 97 000 0000" /></label>
+    <label>Delivery method
+      <select v-model="channel" :disabled="busy">
+        <option value="whatsapp">WhatsApp</option>
+        <option value="email">Email</option>
+      </select>
+    </label>
+    <label v-if="channel === 'whatsapp'">Customer WhatsApp number <input v-model="phone" :disabled="busy" type="tel" autocomplete="off" placeholder="+260 97 000 0000" /></label>
+    <label v-else>Customer email address <input v-model="email" :disabled="busy" type="email" autocomplete="off" maxlength="160" placeholder="customer@example.com" /></label>
     <label class="consent"><input v-model="consent" type="checkbox" /> Customer requested this receipt</label>
     <div class="actions">
-      <button type="button" class="btn-primary" :disabled="!consent || busy" @click="prepareWhatsApp">{{ busy ? 'Preparing…' : 'Prepare WhatsApp receipt' }}</button>
-      <a v-if="whatsappUrl" :href="whatsappUrl" target="_blank" rel="noopener noreferrer" class="btn-primary">Open WhatsApp &amp; send</a>
+      <button v-if="channel === 'whatsapp'" type="button" class="btn-primary" :disabled="!consent || busy" @click="prepareWhatsApp">{{ busy ? 'Preparing…' : 'Prepare WhatsApp receipt' }}</button>
+      <button v-if="channel === 'email'" type="button" class="btn-primary" :disabled="!consent || busy || emailAccepted" @click="sendEmail">{{ busy ? 'Sending…' : emailAccepted ? 'Email accepted' : 'Send receipt by email' }}</button>
+      <a v-if="channel === 'whatsapp' && whatsappUrl" :href="whatsappUrl" target="_blank" rel="noopener noreferrer" class="btn-primary">Open WhatsApp &amp; send</a>
       <button type="button" class="btn-quiet" :disabled="!consent || busy" @click="sharePdf">Share PDF</button>
       <button type="button" class="btn-quiet" @click="saveThermalReceipt(receipt)">Download PDF</button>
     </div>
-    <small>Use the restaurant's authorised WhatsApp account. Sharing requires internet; the POS cannot verify delivery.</small>
+    <small v-if="channel === 'whatsapp'">Use the restaurant's authorised WhatsApp account. Sharing requires internet; the POS cannot verify delivery.</small>
+    <small v-else>Confirm the address before sending. The email includes the PDF and a secure receipt link.</small>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
   </div>
