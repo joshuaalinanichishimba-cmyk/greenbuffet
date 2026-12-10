@@ -1083,6 +1083,14 @@ def _receipt_data(db: Session, found: Order) -> dict:
 # mobile money and card: matching what was typed against what arrived
 # --------------------------------------------------------------------------
 
+def _receipt_payment_confirmed(order: Order) -> bool:
+    payments = [p for p in order.payments if not p.is_refund]
+    return bool(order.status == "paid" and order.paid_at and payments
+                and all(p.status == "confirmed" and p.method != "account" for p in payments)
+                and sum(p.amount_ngwee for p in payments) >= order.total_ngwee
+                and not any(p.is_refund for p in order.payments))
+
+
 class ShareReceiptIn(BaseModel):
     consent: bool
     email: EmailStr | None = None
@@ -1099,11 +1107,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
     if "orders.cancel" not in user.role.permission_codes:
         if not found.shift or found.shift.opened_by_id != user.id:
             raise HTTPException(403, "Only your own till receipts can be shared.")
-    payments = [p for p in found.payments if not p.is_refund]
-    if (found.status != "paid" or not found.paid_at or not payments
-            or any(p.status != "confirmed" or p.method == "account" for p in payments)
-            or sum(p.amount_ngwee for p in payments) < found.total_ngwee
-            or any(p.is_refund for p in found.payments)):
+    if not _receipt_payment_confirmed(found):
         raise HTTPException(409, "Only fully confirmed, unrefunded payments may be shared.")
     from app.api.v1.settings_api import business_settings
     receipt_settings = business_settings(db)
@@ -1182,8 +1186,9 @@ def public_receipt(token: str, db: Session = Depends(get_db)):
         ReceiptShare.token_digest == hashlib.sha256(token.encode()).hexdigest(),
         ReceiptShare.revoked_at.is_(None), ReceiptShare.expires_at > datetime.now(timezone.utc)))
     saved = db.get(DigitalReceipt, share.order_id) if share else None
-    if saved is None:
-        raise HTTPException(404, "Receipt unavailable.")
+    order = db.get(Order, saved.order_id) if saved else None
+    if not order or not _receipt_payment_confirmed(order):
+        raise HTTPException(404, "Receipt unavailable.", headers={"Cache-Control": "private, no-store"})
     from app.services.digital_receipt_pdf import make_pdf
     return Response(make_pdf(json.loads(saved.snapshot)), media_type="application/pdf", headers={
         "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive",
