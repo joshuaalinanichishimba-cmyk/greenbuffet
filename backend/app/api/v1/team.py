@@ -117,11 +117,18 @@ def _duty_label(d: dict) -> str:
 
 
 def _card(u: User, e: Employee | None, p: dict, d: dict) -> dict:
+    department = e.department if e else ""
+    if u.role_id == "owner":
+        try:
+            selected = json.loads(u.preferences or "{}").get("owner_department")
+        except (ValueError, AttributeError):
+            selected = None
+        department = selected if selected in ("Owner", "Management") else (department or "Owner")
     return {
         "id": u.id, "name": u.name, "initials": _initials(u.name), "photo_id": u.photo_id,
         "role_id": u.role_id, "role_label": u.role.label,
         "job_title": (e.job_title if e and e.job_title else u.role.label),
-        "department": e.department if e else "",
+        "department": department,
         "employee_number": e.number if e else "",
         "presence": p, "duty": d, "duty_label": _duty_label(d),
         "account": _account_status(u),
@@ -311,6 +318,7 @@ class MyProfileIn(BaseModel):
     # Role, permissions, email, payroll and employment fields cannot be changed here.
     name: str | None = Field(default=None, min_length=2, max_length=80)
     phone: str | None = Field(default=None, max_length=24)
+    department: str | None = Field(default=None, max_length=20)
     preferred_name: str | None = Field(default=None, max_length=80)
     address: str | None = Field(default=None, max_length=200)
     emergency_name: str | None = Field(default=None, max_length=80)
@@ -349,6 +357,18 @@ def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db:
         prefs = json.loads(user.preferences or "{}")
     except ValueError:
         prefs = {}
+    if body.department is not None:
+        if user.role_id != "owner":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners may choose their own department.")
+        if body.department not in ("Owner", "Management"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose Owner or Management.")
+        employee = _employees_by_user(db, [user.id]).get(user.id)
+        old_department = prefs.get("owner_department") or (employee.department if employee else "") or "Owner"
+        if body.department != old_department or prefs.get("owner_department") != body.department:
+            changes_before["department"], changes_after["department"] = old_department, body.department
+            prefs["owner_department"] = body.department
+            if employee:
+                employee.department = body.department
     detail = dict(prefs.get("personal_details", {}))
     for key in ("preferred_name", "address", "emergency_name", "emergency_phone"):
         supplied = getattr(body, key)
