@@ -315,3 +315,5 @@ class ReceiptShare(Base, TimestampMixin):
     revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
     channel: Mapped[str] = mapped_column(String(16), nullable=False)
+    email_message_id: Mapped[str | None] = mapped_column(ForeignKey("email_messages.id"), nullable=True)
+    delivery_state: Mapped[str] = mapped_column(String(24), default="prepared", nullable=False)
