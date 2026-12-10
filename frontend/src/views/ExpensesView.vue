@@ -65,6 +65,8 @@ const today = () => new Date(Date.now() + 2 * 3600_000).toISOString().slice(0, 1
 const form = reactive({
   spent_on: today(), account_code: '', paid_from: '1005', payee: '', description: '', amount: '', reference: '',
 })
+const newCategory = ref('')
+const addingCategory = ref(false)
 const receipt = ref<File | null>(null)
 const fileInput = ref<HTMLInputElement | null>(null)
 
@@ -99,10 +101,32 @@ async function load() {
   }
 }
 
+async function addCategory() {
+  if (busy.value || !isOwner.value || newCategory.value.trim().length < 2) return
+  error.value = ''
+  busy.value = true
+  try {
+    const category = await api.post<Option>('/expenses/categories', { name: newCategory.value.trim() })
+    await load()
+    form.account_code = category.code
+    newCategory.value = ''
+    addingCategory.value = false
+    note.value = 'Spending category saved.'
+  } catch (e) {
+    fail(e, 'Could not add the category.')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function record() {
   error.value = ''
   note.value = ''
-  if (!amountNgwee.value) {
+  if (!form.account_code || form.description.trim().length < 3) {
+    error.value = 'Enter what the money was spent on and choose its accounting category.'
+    return
+  }
+  if (amountNgwee.value <= 0) {
     error.value = 'Enter the amount.'
     return
   }
@@ -297,7 +321,7 @@ onMounted(load)
         <div class="form">
           <label class="field">Date<input v-model="form.spent_on" type="date" :max="today()" /></label>
           <label class="field">
-            Spent on
+            Accounting category
             <select v-model="form.account_code">
               <option value="" disabled>Choose…</option>
               <option v-for="c in setup.categories" :key="c.code" :value="c.code">{{ c.name }}</option>
@@ -310,18 +334,26 @@ onMounted(load)
             </select>
           </label>
           <label class="field">Amount (K)<input v-model="form.amount" type="text" inputmode="decimal" placeholder="0.00" /></label>
-          <label class="field grow">What it was for<input v-model="form.description" type="text" maxlength="200" placeholder="Gas refill, 19 kg" /></label>
+          <label class="field grow">What did you spend on?<input v-model="form.description" type="text" maxlength="200" placeholder="Type any business expense, e.g. generator servicing" /></label>
+          <div v-if="isOwner && session.can('accounts.manage')" class="field grow">
+            <button v-if="!addingCategory" type="button" class="btn-quiet btn-small" @click="addingCategory = true">+ Add your own category</button>
+            <form v-else class="category-form" @submit.prevent="addCategory">
+              <label class="field">New category name<input v-model="newCategory" type="text" minlength="2" maxlength="80" required placeholder="e.g. Transport and delivery" /></label>
+              <div class="row"><button class="btn-primary btn-small" :disabled="busy || newCategory.trim().length < 2">Add category</button>
+              <button type="button" class="btn-quiet btn-small" :disabled="busy" @click="addingCategory = false; newCategory = ''">Cancel</button></div>
+            </form>
+          </div>
           <label class="field">Paid to<input v-model="form.payee" type="text" maxlength="80" placeholder="Shop or person" /></label>
           <label class="field">Receipt number<input v-model="form.reference" type="text" maxlength="40" /></label>
           <label class="field">
-            Receipt photo
-            <input ref="fileInput" type="file" accept="image/*,application/pdf" capture="environment"
+            Receipt photo or PDF (gallery, camera or files)
+            <input ref="fileInput" type="file" accept="image/*,application/pdf"
                    @change="receipt = ($event.target as HTMLInputElement).files?.[0] ?? null" />
           </label>
           <button class="btn-primary" :disabled="busy || !form.account_code || form.description.trim().length < 3" @click="record">Record</button>
         </div>
         <p class="muted small">
-          Up to {{ kwacha(setup.approval_over_ngwee) }} goes straight into the books.
+          Type any specific expense in the description. Select its accounting category, or add a new category if authorised. Up to {{ kwacha(setup.approval_over_ngwee) }} goes straight into the books.
           <b v-if="overLimit">This one is over that, so someone else approves it first.</b>
           Money from the till drawer is petty cash, recorded at the till instead.
         </p>
@@ -427,6 +459,9 @@ onMounted(load)
 </template>
 
 <style scoped>
+.category-form { display: grid; gap: .5rem; }
+.category-form .field { min-width: 0; }
+
 .card h3 { margin: 0 0 .8rem; }
 .add, .waiting { margin-bottom: 1.2rem; }
 .waiting { border-left: 4px solid var(--warn); }
