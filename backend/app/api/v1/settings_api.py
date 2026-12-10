@@ -69,6 +69,9 @@ BUSINESS_KEYS = {
     "business_vat_number": "",
     "vat_rate": "16",
     "receipt_footer": "Thank you. Prices include VAT.",
+    "receipt.whatsapp_enabled": "true",
+    "receipt.email_enabled": "true",
+    "receipt.link_days": "7",
     "service_note": "",
     # The demo's Settings screen: social handle, WhatsApp line, the topping
     # charge, the kitchen's base time, the stamp card, and opening hours.
@@ -138,6 +141,7 @@ OPTIONAL_NUMBERS = {
 
 # Numbers that must stay numbers, with the range that makes sense for each.
 WHOLE_NUMBERS = {
+    "receipt.link_days": (1, 30),
     "service.prep_minutes": (1, 120),
     "loyalty.stamps_needed": (1, 50),
     "menu.topping_charge_ngwee": (0, 100_000),
@@ -227,7 +231,7 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
     if "business_tpin" in body.values and body.values["business_tpin"].strip() \
             and not body.values["business_tpin"].strip().isdigit():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A TPIN is digits only.")
-    for flag in ("loyalty.enabled", "signin.show_accounts", "tax.vat_registered"):
+    for flag in ("loyalty.enabled", "signin.show_accounts", "tax.vat_registered", "receipt.whatsapp_enabled", "receipt.email_enabled"):
         if flag in body.values and body.values[flag] not in ("true", "false"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{flag} must be true or false.")
 
@@ -243,6 +247,8 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "payroll.dual_approval must be true or false.")
 
     current = business_settings(db)
+    if any(k.startswith("receipt.") and current.get(k) != v.strip() for k, v in body.values.items()) and user.role.id != "owner":
+        raise HTTPException(403, "Only owners can change receipt delivery settings.")
     controls = {k: v.strip() for k, v in body.values.items() if k in CONTROL_KEYS and current.get(k) != v.strip()}
     if controls:
         from fastapi.responses import JSONResponse
