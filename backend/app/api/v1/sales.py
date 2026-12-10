@@ -1096,7 +1096,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
     found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not found:
         raise HTTPException(404, "Order not found.")
-    if user.role.permission_codes and "orders.cancel" not in user.role.permission_codes:
+    if "orders.cancel" not in user.role.permission_codes:
         if not found.shift or found.shift.opened_by_id != user.id:
             raise HTTPException(403, "Only your own till receipts can be shared.")
     payments = [p for p in found.payments if not p.is_refund]
@@ -1145,7 +1145,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
             ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5),
             func.lower(EmailMessage.to) == str(body.email).lower(), ReceiptShare.delivery_state.in_(["accepted", "processing", "unknown"])))
         pending = db.scalar(select(ReceiptShare.id).where(ReceiptShare.order_id == order_id,
-            ReceiptShare.id != share.id, ReceiptShare.channel == "email", ReceiptShare.delivery_state == "processing",
+            ReceiptShare.id != share.id, ReceiptShare.channel == "email", ReceiptShare.delivery_state.in_(["processing", "unknown"]),
             ReceiptShare.created_at >= now - timedelta(minutes=5)))
         if duplicate or pending:
             db.rollback()
@@ -1159,7 +1159,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
             share.delivery_state = "accepted" if entry.delivery == "accepted" else entry.delivery
         except mail.EmailNotSent:
             share.delivery_state = "unknown"
-            share.revoked_at = datetime.now(timezone.utc)
+            # Preserve the link if the provider may already have accepted the email.
             db.commit()
             raise HTTPException(502, "Email acceptance could not be confirmed. Check delivery history before retrying.")
         db.commit()
@@ -1184,6 +1184,29 @@ def public_receipt(token: str, db: Session = Depends(get_db)):
         "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
         "Content-Disposition": 'inline; filename="GreenBuffet-Receipt.pdf"',
     })
+
+
+@router.get("/orders/{order_id}/receipt/shares")
+def receipt_share_history(order_id: str, db: Session = Depends(get_db),
+                          user: User = Depends(can_sell)):
+    found = db.get(Order, order_id)
+    if not found:
+        raise HTTPException(404, "Order not found.")
+    if "orders.cancel" not in user.role.permission_codes and (
+            not found.shift or found.shift.opened_by_id != user.id):
+        raise HTTPException(403, "Only your own till receipt history is available.")
+    from app.models.access import EmailMessage
+    rows = db.execute(select(ReceiptShare, EmailMessage).outerjoin(
+        EmailMessage, ReceiptShare.email_message_id == EmailMessage.id
+    ).where(ReceiptShare.order_id == order_id).order_by(
+        ReceiptShare.created_at.desc()).limit(100)).all()
+    return [{
+        "id": share.id, "channel": share.channel,
+        "state": message.delivery if message and message.delivery else share.delivery_state,
+        "created_at": share.created_at, "created_by": share.created_by,
+        "expires_at": share.expires_at, "revoked": share.revoked_at is not None,
+        "recipient": ("***@" + message.to.rsplit("@", 1)[-1]) if message and "@" in message.to else None,
+    } for share, message in rows]
 
 
 @router.delete("/orders/{order_id}/receipt/shares")
