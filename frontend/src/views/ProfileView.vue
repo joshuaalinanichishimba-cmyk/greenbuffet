@@ -88,22 +88,52 @@ function fail(e: unknown, fallback: string) {
   report(e, fallback)
 }
 
-// ---- the overview: my own contact details and photograph ----
+// ---- editable personal details (own account only) ----
 const editing = ref(false)
-const phone = ref('')
+const selfForm = reactive({
+  name: '', phone: '', preferred_name: '', address: '', emergency_name: '', emergency_phone: '',
+})
+function resetSelfForm() {
+  selfForm.name = profile.value?.name ?? ''
+  selfForm.phone = profile.value?.phone ?? ''
+  selfForm.preferred_name = profile.value?.personal_details?.preferred_name ?? ''
+  selfForm.address = profile.value?.personal_details?.address ?? ''
+  selfForm.emergency_name = profile.value?.personal_details?.emergency_name ?? ''
+  selfForm.emergency_phone = profile.value?.personal_details?.emergency_phone ?? ''
+}
+function startEditing() {
+  if (!isMe.value) return
+  resetSelfForm()
+  editing.value = true
+  notice.value = ''
+}
+function cancelEditing() {
+  resetSelfForm()
+  editing.value = false
+}
 watch(() => [profile.value?.id, route.query.edit], () => {
-  phone.value = profile.value?.phone ?? ''
+  resetSelfForm()
   editing.value = isMe.value && route.query.edit === '1'
 }, { immediate: true })
 
-async function savePhone() {
+async function saveMyProfile() {
+  if (!isMe.value || busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    profile.value = await api.put<Profile>('/profile/me', { phone: phone.value })
+    const saved = await api.put<Profile>('/profile/me', {
+      name: selfForm.name.trim(), phone: selfForm.phone.trim(),
+      preferred_name: selfForm.preferred_name.trim(), address: selfForm.address.trim(),
+      emergency_name: selfForm.emergency_name.trim(), emergency_phone: selfForm.emergency_phone.trim(),
+    })
+    profile.value = saved
+    if (session.user.value && session.user.value.id === saved.id) {
+      session.user.value = { ...session.user.value, name: saved.name }
+    }
     editing.value = false
-    notice.value = 'Saved.'
+    notice.value = 'Your profile details were saved.'
   } catch (e) {
-    fail(e, 'Could not save.')
+    fail(e, 'Could not save your profile. Check the fields and try again.')
   } finally {
     busy.value = false
   }
@@ -473,6 +503,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="who">
           <h1>{{ profile.name }}</h1>
           <p class="job">{{ profile.job_title }}<template v-if="profile.job_title !== profile.role_label"> · {{ profile.role_label }}</template><template v-if="profile.department"> · {{ profile.department }}</template></p>
+          <button v-if="isMe && !editing" class="btn btn-outline btn-sm profile-hero-edit" type="button" @click="startEditing"><Icon name="edit" :size="16" /> Edit my profile</button>
           <div class="tags">
             <span class="pill" :class="statusClass(profile.presence.status)">{{ profile.presence.label }}</span>
             <span class="pill" :class="profile.duty.on_duty ? '' : profile.duty.on_leave ? 'warn' : 'neutral'">{{ profile.duty_label }}</span>
@@ -529,9 +560,10 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <!-- ===== overview ===== -->
       <section v-if="tab === 'overview'" class="split">
         <div class="card">
-          <div class="card-head"><h3>Details</h3>
-            <button v-if="isMe && !editing" class="link" @click="editing = true">Edit contact</button>
+          <div class="card-head"><h3>Personal &amp; account details</h3>
+            <button v-if="isMe && !editing" class="btn btn-primary btn-sm" type="button" @click="startEditing"><Icon name="edit" :size="16" /> Edit my details</button>
           </div>
+          <p v-if="isMe" class="muted small profile-guide">You can update your own name, phone and personal information below. Business access and employment records are protected separately.</p>
           <dl class="facts">
             <dt>Staff number</dt><dd>{{ profile.employee_number || 'Not on the staff list' }}</dd>
             <dt>Job title</dt><dd>{{ profile.job_title }}</dd>
@@ -539,14 +571,13 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <dt>Department</dt><dd>{{ profile.department || '—' }}</dd>
             <dt>Email</dt><dd>{{ profile.email }}</dd>
             <dt>Phone</dt>
-            <dd>
-              <form v-if="editing" class="row" @submit.prevent="savePhone">
-                <input v-model="phone" class="input inline" inputmode="tel" maxlength="24" placeholder="0977 000000" />
-                <button class="btn btn-primary btn-sm" :disabled="busy">Save</button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="editing = false">Cancel</button>
-              </form>
-              <template v-else>{{ profile.phone || '—' }}</template>
-            </dd>
+            <dd>{{ profile.phone || 'Not added' }}</dd>
+            <template v-if="isMe">
+              <dt>Preferred name</dt><dd>{{ profile.personal_details?.preferred_name || 'Not added' }}</dd>
+              <dt>Address</dt><dd>{{ profile.personal_details?.address || 'Not added' }}</dd>
+              <dt>Emergency contact</dt><dd>{{ profile.personal_details?.emergency_name || 'Not added' }}</dd>
+              <dt>Emergency number</dt><dd>{{ profile.personal_details?.emergency_phone || 'Not added' }}</dd>
+            </template>
             <dt>Employment</dt><dd>{{ profile.employment_status }}<template v-if="profile.start_date"> since {{ new Date(profile.start_date).toLocaleDateString('en-ZM', { day: 'numeric', month: 'short', year: 'numeric' }) }}</template></dd>
             <dt>Account</dt><dd>{{ profile.account.label }}</dd>
             <dt>Online</dt><dd>{{ profile.presence.label }} · {{ profile.presence.status === 'online' ? 'active now' : `last active ${ago(profile.presence.last_active).toLowerCase()}` }}</dd>
@@ -559,7 +590,35 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             </dd>
             <dt>Account made</dt><dd>{{ profile.created_at ? clock(profile.created_at) : '—' }}<template v-if="profile.created_by"> by {{ profile.created_by }}</template></dd>
           </dl>
-          <p v-if="isMe" class="muted small note">You can change your photograph, phone, password and notices. Your role, pay, staff number and employment status are changed by an owner or manager.</p>
+          <form v-if="isMe && editing" class="profile-edit" aria-label="Edit my personal details" @submit.prevent="saveMyProfile">
+            <h4>Edit your details</h4>
+            <p class="muted small">The changes will appear on your profile after saving. Your role and payroll details cannot be edited here.</p>
+            <div class="profile-fields">
+              <label class="profile-field"><span>Full name <b aria-hidden="true">*</b></span>
+                <input v-model="selfForm.name" class="input" type="text" autocomplete="name" minlength="2" maxlength="80" required placeholder="Enter your full name" />
+              </label>
+              <label class="profile-field"><span>Phone number</span>
+                <input v-model="selfForm.phone" class="input" type="tel" autocomplete="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
+              </label>
+              <label class="profile-field"><span>Preferred name</span>
+                <input v-model="selfForm.preferred_name" class="input" type="text" maxlength="80" placeholder="Optional" />
+              </label>
+              <label class="profile-field"><span>Address</span>
+                <input v-model="selfForm.address" class="input" type="text" autocomplete="street-address" maxlength="200" placeholder="Optional" />
+              </label>
+              <label class="profile-field"><span>Emergency contact name</span>
+                <input v-model="selfForm.emergency_name" class="input" type="text" maxlength="80" placeholder="Optional" />
+              </label>
+              <label class="profile-field"><span>Emergency contact phone</span>
+                <input v-model="selfForm.emergency_phone" class="input" type="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
+              </label>
+            </div>
+            <div class="profile-form-actions">
+              <button class="btn btn-primary" type="submit" :disabled="busy || !selfForm.name.trim()">{{ busy ? 'Saving…' : 'Save my details' }}</button>
+              <button class="btn btn-ghost" type="button" :disabled="busy" @click="cancelEditing">Cancel</button>
+            </div>
+          </form>
+          <p v-if="isMe" class="muted small note">To change your email or password, use the Security section. Role, staff number, employment and pay remain managed through authorised business workflows.</p>
         </div>
         <div class="card">
           <div class="card-head"><h3>Responsibilities</h3>
@@ -1133,6 +1192,15 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }
 .facts dt { color: var(--muted); font-weight: 600; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.profile-hero-edit { justify-self: start; }
+.profile-guide { margin: .25rem 0 .9rem; }
+.profile-edit { margin-top: 1.1rem; border-top: 1px solid var(--line); padding-top: 1rem; display: grid; gap: .8rem; }
+.profile-edit h4 { margin: 0; font-size: 1.05rem; color: var(--ink); }
+.profile-edit p { margin: 0; }
+.profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .85rem; }
+.profile-field { display: grid; gap: .35rem; min-width: 0; font-weight: 650; font-size: .88rem; color: var(--ink); }
+.profile-field .input { width: 100%; min-width: 0; }
+.profile-form-actions { display: flex; gap: .55rem; flex-wrap: wrap; }
 .note { margin-top: 1rem; }
 .resp + .resp { margin-top: .8rem; }
 .resp b { font-size: .88rem; color: var(--brown); }
