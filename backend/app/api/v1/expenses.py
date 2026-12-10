@@ -154,6 +154,44 @@ def expense_setup(db: Session = Depends(get_db), user: User = Depends(can_see)):
     }
 
 
+class ExpenseCategoryIn(BaseModel):
+    name: str = Field(min_length=2, max_length=80)
+
+
+@router.post("/expenses/categories", status_code=status.HTTP_201_CREATED)
+def create_expense_category(body: ExpenseCategoryIn, db: Session = Depends(get_db),
+                            user: User = Depends(requires("accounts.manage"))):
+    """Create a reusable expense ledger account, never an unclassified posting."""
+    from sqlalchemy.exc import IntegrityError
+    import secrets
+
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can add spending categories.")
+    name = " ".join(body.name.split())
+    if len(name) < 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a category name.")
+    # Serialize creation so two owners cannot create the same name concurrently.
+    db.execute(select(Account.id).where(Account.code == "6900").with_for_update()).all()
+    existing = db.scalar(select(Account).where(Account.type == "expense", func.lower(Account.name) == name.lower()))
+    if existing:
+        if not existing.is_active or existing.code in NOT_HERE:
+            raise HTTPException(status.HTTP_409_CONFLICT, "This category already exists but is not available for spending.")
+        return {"code": existing.code, "name": existing.name, "description": existing.description}
+    # Eight characters, matching the existing expense account-code field.
+    account = Account(code="6X" + secrets.token_hex(3).upper(), name=name, type="expense",
+                      description="Custom spending category", is_cash=False, is_system=False,
+                      sort=730, created_by=user.name)
+    db.add(account)
+    try:
+        db.flush()
+        record(db, user.name, "money", "Spending category added", name, account.code)
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise HTTPException(status.HTTP_409_CONFLICT, "Could not allocate a category. Try again.")
+    return {"code": account.code, "name": account.name, "description": account.description}
+
+
 @router.get("/expenses", response_model=list[ExpenseOut])
 def list_expenses(
     status_: str | None = Query(None, alias="status"),
@@ -174,7 +212,7 @@ def list_expenses(
 @router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
 def record_expense(body: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(can_record)):
     account = account_by_code(db, body.account_code)
-    if not account or account.type != "expense" or account.code in NOT_HERE:
+    if not account or not account.is_active or account.type != "expense" or account.code in NOT_HERE:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose what the money was spent on from the list.")
     if body.paid_from not in PAID_FROM:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
