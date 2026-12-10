@@ -535,12 +535,12 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
           <button v-if="profile.can.restore" class="btn btn-primary btn-sm" :disabled="busy" @click="act('restore', undefined, 'Access restored.')">Restore access</button>
-          <button v-if="profile.can.archive" class="btn btn-ghost btn-sm" :disabled="busy" @click="asking = 'archive'">Archive</button>
+          <button v-if="profile.can.archive" class="btn btn-ghost btn-sm" :disabled="busy" @click="asking = 'archive'">Remove account</button>
         </div>
       </section>
 
       <form v-if="asking" class="card ask" @submit.prevent="act(asking, { reason }, asking === 'suspend' ? 'Suspended. Their devices were signed out.' : 'Archived.')">
-        <b>{{ asking === 'suspend' ? `Suspend ${profile.name}` : `Archive ${profile.name}` }}</b>
+        <b>{{ asking === 'suspend' ? `Suspend ${profile.name}` : `Remove ${profile.name} from the team` }}</b>
         <p class="muted small">
           {{ asking === 'suspend'
             ? 'They are signed out everywhere at once and cannot sign in until an owner or manager restores access.'
@@ -814,10 +814,11 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <p v-if="!data.logins.length" class="home-empty">No sign-ins recorded.</p>
         <div class="table-wrap">
           <table v-if="data.logins.length" class="table">
-            <thead><tr><th>When</th><th>Result</th><th>Device</th><th>Network address</th></tr></thead>
+            <thead><tr><th>Staff member</th><th>When</th><th>Result</th><th>Device</th><th>Network address</th></tr></thead>
             <tbody><tr v-for="(l, i) in data.logins" :key="i">
+              <td>{{ profile.name }}</td>
               <td>{{ clock(l.at) }}</td>
-              <td><span class="pill" :class="l.ok ? '' : 'danger'">{{ l.ok ? 'Signed in' : 'Failed' }}</span></td>
+              <td><span class="pill" :class="l.ok ? '' : 'danger'">{{ l.ok ? 'Signed in' : 'Failed sign-in' }}</span></td>
               <td>{{ l.device || '—' }}</td><td>{{ l.ip || '—' }}</td>
             </tr></tbody>
           </table>
@@ -837,7 +838,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <li v-for="s in data.sessions.open" :key="s.id" class="with-icon">
               <Icon :name="s.device === 'Phone' ? 'phone' : 'device'" />
               <div>
-                <b>{{ s.device }} · {{ s.browser }}</b> <span v-if="s.this_device" class="pill">This device</span>
+                <b>{{ profile.name }} · {{ s.device }} · {{ s.browser }}</b> <span v-if="s.this_device" class="pill">This device</span>
                 <p class="sub">Signed in {{ clock(s.started_at) }} · last seen {{ ago(s.last_seen_at).toLowerCase() }} · {{ s.ip || 'address unknown' }}</p>
               </div>
               <span class="right-col">
@@ -852,7 +853,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <p v-if="!data.sessions.ended.length" class="home-empty">None.</p>
           <ul class="home-list">
             <li v-for="s in data.sessions.ended" :key="s.id">
-              <div><b>{{ s.device }} · {{ s.browser }}</b><p class="sub">{{ clock(s.started_at) }} to {{ clock(s.ended_at) }}</p></div>
+              <div><b>{{ profile.name }} · {{ s.device }} · {{ s.browser }}</b><p class="sub">Signed in {{ clock(s.started_at) }} · session ended {{ clock(s.ended_at) }} · {{ s.ip || 'address unknown' }}</p></div>
               <span class="muted small">{{ s.reason }}</span>
             </li>
           </ul>
