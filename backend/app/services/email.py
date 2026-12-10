@@ -90,7 +90,64 @@ CHECK_EVERY_SECONDS = 20     # between two delivery checks of one message
 TEST_EMAILS_PER_10_MIN = 3
 
 
+def _reset_html(text: str) -> str | None:
+    """An email-client-safe reset message, not used for any other notification.
+
+    The secret stays only in the button and fallback href; HTML escaping
+    prevents user-controlled names from becoming markup.
+    """
+    import html
+    import re
+    match = re.search(r"https://[^\\s<>]+/reset-password#token=[^\\s<>]+", text)
+    if not match:
+        return None
+    url = html.escape(match.group(0), quote=True)
+    greeting = text.split("\\n", 1)[0].strip()
+    if not greeting.startswith("Hello ") or len(greeting) > 100:
+        greeting = "Hello,"
+    greeting = html.escape(greeting)
+    return (
+        '<!doctype html><html lang="en"><head><meta name="viewport" content="width=device-width,initial-scale=1">'
+        '<meta name="color-scheme" content="light"></head>'
+        '<body style="margin:0;padding:0;background:#f4f7f3;font-family:Arial,Helvetica,sans-serif;color:#173225">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background:#f4f7f3">'
+        '<tr><td align="center" style="padding:32px 12px">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" '
+        'style="max-width:560px;background:#ffffff;border:1px solid #d8e7dc;border-radius:14px">'
+        '<tr><td style="background:#14532d;color:white;padding:24px 28px;font-size:19px;font-weight:bold;'
+        'letter-spacing:.4px">THE GREEN BUFFET</td></tr>'
+        '<tr><td style="padding:30px 28px 12px">'
+        '<h1 style="font-size:25px;line-height:1.25;margin:0 0 24px;color:#153826">Reset your password</h1>'
+        f'<p style="font-size:16px;line-height:1.6;margin:0 0 14px">{greeting}</p>'
+        '<p style="font-size:16px;line-height:1.6;margin:0 0 26px">'
+        'We received a request to reset the password for your Green Buffet account.</p>'
+        '<table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%"><tr>'
+        f'<td align="center" bgcolor="#218642" style="border-radius:9px"><a href="{url}" '
+        'style="display:block;padding:16px 20px;background:#218642;border-radius:9px;'
+        'color:white;text-decoration:none;font-size:17px;font-weight:bold">'
+        'Reset password</a></td></tr></table>'
+        f'<p style="font-size:14px;line-height:1.6;margin:24px 0 12px;color:#485a4e">'
+        'This link can only be used once and expires in {RESET_MINUTES} minutes.</p>'
+        '<p style="font-size:13px;line-height:1.6;color:#485a4e;margin:0 0 8px">'
+        'If the button does not work, open this secure link in your browser:</p>'
+        f'<p style="font-size:12px;line-height:1.6;overflow-wrap:anywhere;word-break:break-word;margin:0 0 24px">'
+        f'<a style="color:#176b37" href="{url}">{url}</a></p>'
+        '<hr style="border:0;border-top:1px solid #e1ebe3;margin:0 0 20px">'
+        '<p style="font-size:14px;line-height:1.6;margin:0 0 18px">'
+        'If you did not request this, you can safely ignore this email. Your password has not changed.</p>'
+        '</td></tr>'
+        '<tr><td style="background:#eff6f0;padding:18px 28px;color:#476150;'
+        'font-size:12px;line-height:1.6">'
+        'This is an automated Green Buffet security message. Nobody at the restaurant '
+        'will ask you for your password or verification code.</td></tr>'
+        '</table></td></tr></table></body></html>'
+    )
+
+
 def _html(text: str) -> str:
+    reset_email = _reset_html(text)
+    if reset_email is not None:
+        return reset_email
     """The same words as the plain text, in the restaurant's colours: a green
     band with the name, the message, and a quiet footer. Addresses become
     links; a line that is only a code is shown large. No images or tracking."""
