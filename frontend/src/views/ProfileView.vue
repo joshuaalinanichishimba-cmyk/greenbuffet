@@ -91,15 +91,12 @@ function fail(e: unknown, fallback: string) {
 // ---- editable personal details (own account only) ----
 const editing = ref(false)
 const selfForm = reactive({
-  name: '', phone: '', preferred_name: '', address: '', emergency_name: '', emergency_phone: '',
+  name: '', phone: '', department: 'Owner',
 })
 function resetSelfForm() {
   selfForm.name = profile.value?.name ?? ''
   selfForm.phone = profile.value?.phone ?? ''
-  selfForm.preferred_name = profile.value?.personal_details?.preferred_name ?? ''
-  selfForm.address = profile.value?.personal_details?.address ?? ''
-  selfForm.emergency_name = profile.value?.personal_details?.emergency_name ?? ''
-  selfForm.emergency_phone = profile.value?.personal_details?.emergency_phone ?? ''
+  selfForm.department = profile.value?.department === 'Management' ? 'Management' : 'Owner'
 }
 function startEditing() {
   if (!isMe.value) return
@@ -123,8 +120,7 @@ async function saveMyProfile() {
   try {
     const saved = await api.put<Profile>('/profile/me', {
       name: selfForm.name.trim(), phone: selfForm.phone.trim(),
-      preferred_name: selfForm.preferred_name.trim(), address: selfForm.address.trim(),
-      emergency_name: selfForm.emergency_name.trim(), emergency_phone: selfForm.emergency_phone.trim(),
+      ...(profile.value?.role_id === 'owner' ? { department: selfForm.department } : {}),
     })
     profile.value = saved
     if (session.user.value && session.user.value.id === saved.id) {
@@ -563,7 +559,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <div class="card-head"><h3>Personal &amp; account details</h3>
             <button v-if="isMe && !editing" class="btn btn-primary btn-sm" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my details</button>
           </div>
-          <p v-if="isMe" class="muted small profile-guide">You can update your own name, phone and personal information below. Business access and employment records are protected separately.</p>
+          <p v-if="isMe" class="muted small profile-guide">Update your name and phone below. Owners can also choose their department. Role and business permissions are managed separately.</p>
           <dl class="facts">
             <dt>Staff number</dt><dd>{{ profile.employee_number || 'Not on the staff list' }}</dd>
             <dt>Job title</dt><dd>{{ profile.job_title }}</dd>
@@ -572,12 +568,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <dt>Email</dt><dd>{{ profile.email }}</dd>
             <dt>Phone</dt>
             <dd>{{ profile.phone || 'Not added' }}</dd>
-            <template v-if="isMe">
-              <dt>Preferred name</dt><dd>{{ profile.personal_details?.preferred_name || 'Not added' }}</dd>
-              <dt>Address</dt><dd>{{ profile.personal_details?.address || 'Not added' }}</dd>
-              <dt>Emergency contact</dt><dd>{{ profile.personal_details?.emergency_name || 'Not added' }}</dd>
-              <dt>Emergency number</dt><dd>{{ profile.personal_details?.emergency_phone || 'Not added' }}</dd>
-            </template>
+
             <dt>Employment</dt><dd>{{ profile.employment_status }}<template v-if="profile.start_date"> since {{ new Date(profile.start_date).toLocaleDateString('en-ZM', { day: 'numeric', month: 'short', year: 'numeric' }) }}</template></dd>
             <dt>Account</dt><dd>{{ profile.account.label }}</dd>
             <dt>Online</dt><dd>{{ profile.presence.label }} · {{ profile.presence.status === 'online' ? 'active now' : `last active ${ago(profile.presence.last_active).toLowerCase()}` }}</dd>
@@ -600,17 +591,11 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
               <label class="profile-field"><span>Phone number</span>
                 <input v-model="selfForm.phone" class="input" type="tel" autocomplete="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
               </label>
-              <label class="profile-field"><span>Preferred name</span>
-                <input v-model="selfForm.preferred_name" class="input" type="text" maxlength="80" placeholder="Optional" />
-              </label>
-              <label class="profile-field"><span>Address</span>
-                <input v-model="selfForm.address" class="input" type="text" autocomplete="street-address" maxlength="200" placeholder="Optional" />
-              </label>
-              <label class="profile-field"><span>Emergency contact name</span>
-                <input v-model="selfForm.emergency_name" class="input" type="text" maxlength="80" placeholder="Optional" />
-              </label>
-              <label class="profile-field"><span>Emergency contact phone</span>
-                <input v-model="selfForm.emergency_phone" class="input" type="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
+              <label v-if="profile.role_id === 'owner'" class="profile-field"><span>Department</span>
+                <select v-model="selfForm.department" class="input">
+                  <option value="Owner">Owner</option>
+                  <option value="Management">Management</option>
+                </select>
               </label>
             </div>
             <div class="profile-form-actions">
