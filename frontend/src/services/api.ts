@@ -1272,6 +1272,7 @@ export interface Profile extends TeamCard {
   can: Record<'edit_account' | 'edit_employment' | 'change_role' | 'suspend' | 'restore' | 'archive'
     | 'reset_password' | 'revoke_sessions' | 'reset_two_step', boolean>
   is_me: boolean
+  personal_details?: { preferred_name: string; address: string; emergency_name: string; emergency_phone: string }
   suspended_reason?: string
   archived_at?: string | null
   preferences?: { notify: Record<string, boolean>; labels: Record<string, string> }
