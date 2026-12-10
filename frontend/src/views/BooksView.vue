@@ -5,7 +5,14 @@ import { ApiError, api, type BalanceSheet, type CashFlow, type ProfitAndLoss, ty
 import { kwacha } from '../services/money'
 
 const tab = ref<'pl' | 'bs' | 'cash' | 'tb'>('pl')
-const month = ref(new Date().toISOString().slice(0, 7))
+const currentMonth = new Intl.DateTimeFormat('en-CA', { timeZone: 'Africa/Lusaka', year: 'numeric', month: '2-digit' }).formatToParts(new Date())
+const currentYear = Number(currentMonth.find(p => p.type === 'year')!.value)
+const month = ref(`${currentYear}-${currentMonth.find(p => p.type === 'month')!.value}`)
+const year = computed({
+  get: () => Number(month.value.slice(0, 4)),
+  set: (value: number) => { month.value = `${value}-${month.value.slice(5)}` },
+})
+const years = computed(() => Array.from({ length: 21 }, (_, i) => currentYear - 10 + i))
 const pl = ref<ProfitAndLoss | null>(null)
 const bs = ref<BalanceSheet | null>(null)
 const cash = ref<CashFlow | null>(null)
@@ -13,15 +20,9 @@ const tb = ref<TrialBalance | null>(null)
 const loading = ref(true)
 const error = ref('')
 
-const months = computed(() => {
-  const out: string[] = []
-  const now = new Date()
-  for (let back = 0; back < 12; back += 1) {
-    const when = new Date(now.getFullYear(), now.getMonth() - back, 1)
-    out.push(when.toISOString().slice(0, 7))
-  }
-  return out
-})
+const months = computed(() => Array.from({ length: 12 }, (_, i) =>
+  `${year.value}-${String(i + 1).padStart(2, '0')}`
+))
 
 function monthName(value: string) {
   const [year, mon] = value.split('-')
@@ -64,6 +65,12 @@ watch(month, load)
           receipt or delivery it came from.
         </p>
       </div>
+      <label class="field">
+        Year
+        <select v-model.number="year">
+          <option v-for="y in years" :key="y" :value="y">{{ y }}</option>
+        </select>
+      </label>
       <label class="field">
         Month
         <select v-model="month">
