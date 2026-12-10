@@ -296,3 +296,22 @@ class CardTerminal(Base, TimestampMixin):
     # The terminal (TID) or merchant number printed on the slip, for the bank.
     terminal_number: Mapped[str] = mapped_column(String(40), default="", nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
+class DigitalReceipt(Base, TimestampMixin):
+    """Customer-safe snapshot, created only for a confirmed sale."""
+    __tablename__ = "digital_receipts"
+    order_id: Mapped[str] = mapped_column(ForeignKey("orders.id"), primary_key=True)
+    snapshot: Mapped[str] = mapped_column(Text, nullable=False)
+
+
+class ReceiptShare(Base, TimestampMixin):
+    """Only a digest of the bearer link is kept; no customer phone number."""
+    __tablename__ = "receipt_shares"
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    order_id: Mapped[str] = mapped_column(ForeignKey("digital_receipts.order_id"), nullable=False, index=True)
+    token_digest: Mapped[str] = mapped_column(String(64), unique=True, nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    actor_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    channel: Mapped[str] = mapped_column(String(16), nullable=False)
