@@ -1105,6 +1105,12 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
             or sum(p.amount_ngwee for p in payments) < found.total_ngwee
             or any(p.is_refund for p in found.payments)):
         raise HTTPException(409, "Only fully confirmed, unrefunded payments may be shared.")
+    from app.api.v1.settings_api import business_settings
+    receipt_settings = business_settings(db)
+    channel = "email" if body.email else "whatsapp"
+    if receipt_settings[f"receipt.{channel}_enabled"] != "true":
+        raise HTTPException(403, "This receipt delivery method is disabled by the owners.")
+    days = max(1, min(30, int(receipt_settings["receipt.link_days"])))
     now = datetime.now(timezone.utc)
     recent = db.scalar(select(func.count(ReceiptShare.id)).where(
         ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5)))
@@ -1131,7 +1137,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
         pdf = make_pdf(json.loads(saved.snapshot))
     token = secrets.token_urlsafe(32)
     share = ReceiptShare(order_id=order_id, token_digest=hashlib.sha256(token.encode()).hexdigest(),
-                         expires_at=now + timedelta(days=7), actor_id=user.id,
+                         expires_at=now + timedelta(days=days), actor_id=user.id,
                          channel="email" if body.email else "whatsapp", created_by=user.name,
                          delivery_state="processing" if body.email else "prepared")
     db.add(share)
@@ -1153,7 +1159,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
         db.commit()
         try:
             entry = mail.send(db, str(body.email), f"Your Green Buffet receipt - {found.number}",
-                f"Thank you for choosing The Green Buffet. Your receipt {found.number} is attached.\\nView your receipt: {link}\\nThis link expires in seven days.",
+                f"Thank you for choosing The Green Buffet. Your receipt {found.number} is attached.\nView your receipt: {link}\nThis link expires in {days} day(s).",
                 "receipt", attachment=(f"GreenBuffet-Receipt-{found.number}.pdf", pdf))
             share.email_message_id = entry.id
             share.delivery_state = "accepted" if entry.delivery == "accepted" else entry.delivery
