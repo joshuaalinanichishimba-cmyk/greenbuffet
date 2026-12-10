@@ -1259,6 +1259,7 @@ export interface TeamCard {
 }
 
 export interface Profile extends TeamCard {
+  personal_details?: { preferred_name: string; address: string; emergency_name: string; emergency_phone: string }
   email: string
   phone: string
   employment_status: string

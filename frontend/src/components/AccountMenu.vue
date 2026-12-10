@@ -129,13 +129,14 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <button role="menuitem" @click="go('/profile')"><Icon name="user" :size="18" /> My profile</button>
+      <button role="menuitem" @click="go('/profile?edit=1')"><Icon name="settings" :size="18" /> Edit my details</button>
       <button role="menuitem" @click="go('/profile/preferences')"><Icon name="settings" :size="18" /> Account settings</button>
       <button role="menuitem" @click="go('/profile/security')"><Icon name="lock" :size="18" /> Security settings</button>
       <button role="menuitem" @click="go('/profile/notifications')"><Icon name="bell" :size="18" /> Notification preferences</button>
       <button role="menuitem" @click="go('/profile/activity')"><Icon name="chart" :size="18" /> My activity</button>
       <button role="menuitem" @click="go('/profile/attendance')"><Icon name="clock" :size="18" /> Attendance and shifts</button>
       <button v-if="session.can('tickets.report')" role="menuitem" @click="open = ''; reporting = true"><Icon name="alert" :size="18" /> Report a problem</button>
-      <button v-if="!install.installed.value" role="menuitem" @click="go('/install')"><Icon name="phone" :size="18" /> Install the app</button>
+      <button v-if="!install.installed.value" role="menuitem" @click="go('/install')"><Icon name="phone" :size="18" /> Install Green Buffet on this device</button>
       <hr />
       <button role="menuitem" @click="lock"><Icon name="lock" :size="18" /> Lock screen</button>
       <button role="menuitem" class="out" @click="signOut"><Icon name="logout" :size="18" /> Sign out</button>

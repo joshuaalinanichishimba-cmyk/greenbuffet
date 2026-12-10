@@ -231,6 +231,10 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     user = db.get(User, payload.get("sub"))
     if not user or not user.is_active:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "This account is disabled.")
+    from app.core.config import settings
+    from app.services.demo import is_seeded_demo_identity
+    if settings.secure_deployment and is_seeded_demo_identity(user):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This demonstration account is no longer available.")
     if payload.get("v", 0) != (user.token_version or 0):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Your session has ended. Sign in again.")
     path = request.url.path

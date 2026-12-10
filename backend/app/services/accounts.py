@@ -96,6 +96,12 @@ def start_session(db: Session, user: User, request: Request, method: str = "pass
                   till_id: str = "") -> tuple[str, datetime, UserSession]:
     """Opens a session for a successful sign-in and returns its token."""
     from app.core.config import settings
+    from app.services.demo import is_seeded_demo_identity
+    from fastapi import HTTPException, status
+    if settings.secure_deployment and is_seeded_demo_identity(user):
+        # No sign-in method may create a session for a script-created demo account
+        # in a real environment. Does not delete transaction or audit history.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "This demonstration account cannot sign in to the business system.")
 
     moment = now()
     device, browser = describe_device(request.headers.get("user-agent", ""))

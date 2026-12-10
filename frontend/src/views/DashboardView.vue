@@ -158,6 +158,16 @@ onBeforeUnmount(() => window.clearInterval(timer))
       </div>
     </div>
 
+    <section v-if="session.user.value?.role_id === 'owner' && session.user.value?.name?.trim().toLowerCase() === 'owner'" class="card complete-profile" aria-label="Complete your owner profile">
+      <div><b>Make your owner account yours</b><p>Your account is active, but your name still shows as “Owner”. Add your full name and contact information to make your account easier to recognize.</p></div>
+      <RouterLink to="/profile?edit=1" class="btn-primary">Complete my profile</RouterLink>
+    </section>
+    <nav v-if="session.user.value?.role_id === 'owner'" class="owner-shortcuts" aria-label="Owner quick links">
+      <RouterLink to="/profile?edit=1"><Icon name="user" :size="16" /> Edit my details</RouterLink>
+      <RouterLink to="/team"><Icon name="users" :size="16" /> Manage team</RouterLink>
+      <RouterLink to="/install"><Icon name="phone" :size="16" /> Install Green Buffet</RouterLink>
+    </nav>
+
     <p v-if="error" class="error">{{ error }}</p>
 
     <template v-if="data">
@@ -371,6 +381,14 @@ onBeforeUnmount(() => window.clearInterval(timer))
 </template>
 
 <style scoped>
+.complete-profile { display:flex; flex-wrap:wrap; gap:1rem; align-items:center; justify-content:space-between; padding:1rem 1.2rem; margin-bottom:1rem; border:1px solid var(--green); }
+.complete-profile div { flex:1 1 260px; }
+.complete-profile b { font-size:1.05rem; }
+.complete-profile p { color:var(--muted); margin:.25rem 0 0; }
+.owner-shortcuts { display:flex; flex-wrap:wrap; gap:.55rem; margin-bottom:1rem; }
+.owner-shortcuts a { display:flex; align-items:center; gap:.4rem; padding:.6rem .85rem; border:1px solid var(--line); border-radius:10px; color:var(--ink); text-decoration:none; background:var(--paper); font-weight:650; }
+.owner-shortcuts a:hover, .owner-shortcuts a:focus-visible { border-color:var(--green); }
+
 .head { display: flex; gap: 1rem; align-items: flex-end; justify-content: space-between; flex-wrap: wrap; margin-bottom: 1.2rem; }
 .head .lead { margin: .3rem 0 0; }
 .actions { display: flex; gap: .6rem; flex-wrap: wrap; }
