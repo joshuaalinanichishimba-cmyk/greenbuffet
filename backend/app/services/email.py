@@ -98,11 +98,11 @@ def _reset_html(text: str) -> str | None:
     """
     import html
     import re
-    match = re.search(r"https://[^\\s<>]+/reset-password#token=[^\\s<>]+", text)
+    match = re.search(r"https://[^\s<>]+/reset-password#token=[^\s<>]+", text)
     if not match:
         return None
     url = html.escape(match.group(0), quote=True)
-    greeting = text.split("\\n", 1)[0].strip()
+    greeting = text.split("\n", 1)[0].strip()
     if not greeting.startswith("Hello ") or len(greeting) > 100:
         greeting = "Hello,"
     greeting = html.escape(greeting)
