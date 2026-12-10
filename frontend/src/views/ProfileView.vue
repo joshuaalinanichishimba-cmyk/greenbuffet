@@ -136,6 +136,24 @@ async function saveMyProfile() {
 }
 
 const photoInput = ref<HTMLInputElement | null>(null)
+const photoDialog = ref<HTMLDialogElement | null>(null)
+const photoPreview = ref('')
+async function viewPhoto() {
+  const person = profile.value
+  if (!person?.photo_id) return
+  try {
+    const src = await securedImage(`/profile/photo/${person.id}?v=${encodeURIComponent(person.photo_id)}`)
+    if (profile.value?.id !== person.id || profile.value?.photo_id !== person.photo_id) return
+    photoPreview.value = src
+    photoDialog.value?.showModal()
+  } catch (e) {
+    fail(e, 'Could not open this photograph.')
+  }
+}
+watch(() => [profile.value?.id, profile.value?.photo_id], () => {
+  photoDialog.value?.close()
+  photoPreview.value = ''
+})
 async function choosePhoto(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
@@ -490,6 +508,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="pic">
           <Avatar :user-id="profile.id" :name="profile.name" :photo-id="profile.photo_id" :size="88"
                   :status="profile.presence.status" :suspended="profile.account.code === 'suspended' || profile.account.code === 'archived'" />
+          <button v-if="profile.photo_id" type="button" class="link small" @click="viewPhoto">View photo</button>
           <template v-if="isMe">
             <input ref="photoInput" type="file" accept="image/jpeg,image/png,image/webp" class="sr" @change="choosePhoto" />
             <button class="btn btn-ghost btn-sm" :disabled="busy" @click="photoInput?.click()"><Icon name="camera" :size="16" /> {{ profile.photo_id ? 'Change' : 'Add photo' }}</button>
@@ -1093,10 +1112,21 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       </div>
     </template>
     <ReportProblem v-if="reporting" @close="afterReport" />
+    <dialog ref="photoDialog" class="photo-dialog" aria-label="Profile photograph" @click.self="photoDialog?.close()">
+      <div class="photo-dialog-content">
+        <button type="button" class="btn btn-outline btn-sm" autofocus @click="photoDialog?.close()">Close</button>
+        <img v-if="photoPreview" :src="photoPreview" :alt="profile?.name || 'Profile photograph'" />
+      </div>
+    </dialog>
   </AppShell>
 </template>
 
 <style scoped>
+.photo-dialog { width: min(90vw, 540px); max-height: 90vh; padding: 1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); }
+.photo-dialog::backdrop { background: rgba(0,0,0,.65); }
+.photo-dialog-content { display: grid; gap: .75rem; justify-items: end; }
+.photo-dialog img { width: 100%; max-height: 72vh; object-fit: contain; }
+
 .plain { list-style: none; margin: 0 0 0.8rem; padding: 0; display: grid; gap: 0.4rem; }
 .plain li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); margin-bottom: 0; }
 .plainset { border: 0; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
