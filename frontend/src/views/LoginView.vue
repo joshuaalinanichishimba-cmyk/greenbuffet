@@ -98,10 +98,7 @@ async function withPasskey() {
 }
 
 // ---- demonstration server only ------------------------------------------------
-interface DemoAccount { name: string; email: string; password?: string }
-interface Kind { id: string; label: string; accounts: DemoAccount[] }
 const demo = ref(false)
-const demoKinds = ref<Kind[]>([])
 // The hosted test system's made-up accounts and their password, shown on
 // this page when the server is set to (DEMO_PUBLIC_PASSWORD). Never a real
 // person's account: the server decides which are listed.
@@ -121,21 +118,15 @@ function signInAs(a: { email: string }) {
   submit()
 }
 async function loadDemo() {
-  loadShown()
   try {
     const h = await api.get<{ environment?: string }>('/health')
     demo.value = h.environment === 'demo'
-    if (demo.value) demoKinds.value = (await api.signInRoles()).filter((k: Kind) => k.accounts.length)
+    // Never request the public demonstration credentials outside a confirmed demo environment.
+    if (demo.value) await loadShown()
   } catch {
     demo.value = false
   }
 }
-function useDemo(a: DemoAccount) {
-  email.value = a.email
-  password.value = a.password ?? ''
-  window.setTimeout(() => document.getElementById('password')?.focus(), 0)
-}
-
 onMounted(() => {
   // People prepared for offline on this device can use the offline sign-in
   // when the server cannot be reached.
@@ -334,8 +325,10 @@ async function submit() {
       </button>
       <p v-if="busy && serverWaking" class="alert info" role="status"><Icon name="info" :size="18" />
         <span>The server is starting after a quiet spell. This can take up to a minute; keep this page open.</span></p>
-      <RouterLink to="/forgot-password" class="forgot">Forgot your password or PIN?</RouterLink>
-      <RouterLink to="/activate" class="forgot">First time? Use your access code</RouterLink>
+      <nav class="signin-links" aria-label="Sign-in assistance">
+        <RouterLink to="/forgot-password" class="forgot">Forgot your password or PIN?</RouterLink>
+        <RouterLink to="/activate" class="forgot">First time? Activate your account</RouterLink>
+      </nav>
     </form>
 
     <div v-if="canPasskey && mode === 'password'" class="passkey">
@@ -345,27 +338,15 @@ async function submit() {
       <p class="muted-note">Fingerprint, face or your device’s PIN, if you have set up a passkey.</p>
     </div>
 
-    <section v-if="shown" class="shown" aria-labelledby="shown-title">
-      <h2 id="shown-title">Demo accounts</h2>
-      <p class="muted-note">Made-up staff and data for trying the system. Every account below uses the password
-        <code class="pw">{{ shown.password }}</code>. Tap one to sign in.</p>
+    <details v-if="demo && shown" class="shown">
+      <summary>Try a demo account</summary>
+      <p class="muted-note">Only for this demonstration system. Choose a test role to explore with made-up data; no password needs to be entered.</p>
       <ul class="shown-list">
         <li v-for="a in shown.accounts" :key="a.email">
           <button type="button" class="shown-account" :disabled="busy" @click="signInAs(a)">
             <span class="shown-role">{{ a.role_label }}</span>
             <span class="shown-email">{{ a.email }}</span>
           </button>
-        </li>
-      </ul>
-    </section>
-
-    <details v-if="demo && demoKinds.length" class="help">
-      <summary>Demonstration accounts</summary>
-      <p class="muted-note">Made-up staff for trying the system. Pick one to fill in its email.</p>
-      <ul class="demo-list">
-        <li v-for="k in demoKinds" :key="k.id">
-          <span class="kind">{{ k.label }}</span>
-          <button v-for="a in k.accounts" :key="a.email" type="button" class="linkish" @click="useDemo(a)">{{ a.name }}</button>
         </li>
       </ul>
     </details>
@@ -447,9 +428,10 @@ async function submit() {
   font-weight: 600; cursor: pointer; font-family: inherit; }
 .secondary-btn:hover:not(:disabled) { border-color: var(--green); }
 
-.shown { margin-top: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line); }
-.shown h2 { font-size: 1.05rem; margin: 0 0 0.35rem; }
-.shown .pw { font-weight: 700; color: var(--ink); padding: 0.1rem 0.35rem; border-radius: 6px; background: var(--leaf); user-select: all; }
+.shown { margin-top: .75rem; padding: .75rem .85rem; border: 1px solid var(--line); border-radius: 12px; }
+.shown summary { cursor: pointer; min-height: 32px; font-weight: 700; color: var(--ink); }
+.shown[open] summary { margin-bottom: .65rem; }
+.shown-account:focus-visible, .secondary-btn:focus-visible { outline: 3px solid var(--green); outline-offset: 2px; }
 .shown-list { list-style: none; margin: 0.6rem 0 0; padding: 0; display: grid; gap: 0.45rem; }
 .shown-account {
   width: 100%; display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; text-align: left;
@@ -460,7 +442,8 @@ async function submit() {
 .shown-role { font-weight: 700; color: var(--green-deep); }
 .shown-email { color: var(--muted); font-size: 0.9rem; overflow-wrap: anywhere; text-align: right; }
 
-.forgot { justify-self: center; color: var(--green-deep); font-weight: 600; font-size: .92rem; min-height: 40px; display: inline-flex; align-items: center; }
+.signin-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 0 .9rem; }
+.forgot { color: var(--green-deep); font-weight: 600; font-size: .88rem; min-height: 40px; display: inline-flex; align-items: center; text-align: center; }
 .code { letter-spacing: .35em; font-weight: 800; font-size: 1.35rem; text-align: center; }
 .trust { display: flex; gap: .6rem; align-items: flex-start; font-weight: 500; font-size: .92rem; }
 .trust input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
@@ -469,7 +452,9 @@ async function submit() {
 .install { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 40px;
   color: var(--muted); font-size: .85rem; text-decoration: none; }
 .install:hover { color: var(--green-deep); }
-.demo-list { list-style: none; padding: 0 !important; display: grid; gap: .35rem; }
-.demo-list li { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
-.demo-list .kind { font-weight: 600; color: var(--ink); min-width: 7em; }
+@media (max-width: 480px) {
+  .shown-account { align-items: flex-start; flex-direction: column; gap: .2rem; }
+  .shown-email { text-align: left; }
+  .signin-links { flex-direction: column; align-items: center; }
+}
 </style>
