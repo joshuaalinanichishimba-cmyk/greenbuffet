@@ -288,6 +288,8 @@ def _profile(db: Session, viewer: User, t: User) -> dict:
             prefs = json.loads(t.preferences or "{}")
         except ValueError:
             prefs = {}
+        out["personal_details"] = {key: str(prefs.get("personal_details", {}).get(key, "")) for key in
+                                   ("preferred_name", "address", "emergency_name", "emergency_phone")}
         out["preferences"] = {
             "notify": {k: prefs.get("notify", {}).get(k, k != "every_sign_in") is True for k in OPTIONAL_KINDS},
             "labels": OPTIONAL_KINDS,
@@ -306,17 +308,36 @@ def my_profile(user: User = Depends(current_user), db: Session = Depends(get_db)
 
 
 class MyProfileIn(BaseModel):
-    # Only what a person may change about themselves. Role, pay, status and
-    # employee number are not here, so they cannot be sent.
+    # Role, permissions, email, payroll and employment fields cannot be changed here.
+    name: str | None = Field(default=None, min_length=2, max_length=80)
     phone: str | None = Field(default=None, max_length=24)
+    preferred_name: str | None = Field(default=None, max_length=80)
+    address: str | None = Field(default=None, max_length=200)
+    emergency_name: str | None = Field(default=None, max_length=80)
+    emergency_phone: str | None = Field(default=None, max_length=24)
     notify: dict[str, bool] | None = None
 
 
 @router.put("/profile/me")
 def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     changes_before, changes_after = {}, {}
+    actor = user.name  # Preserve who performed the update, even when their name changes.
+    if body.name is not None:
+        new_name = " ".join(body.name.split())
+        if len(new_name) < 2 or len(new_name) > 80:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter your full name (2–80 characters).")
+        if any(ord(c) < 32 for c in new_name):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The name contains invalid characters.")
+        if new_name != user.name:
+            changes_before["name"], changes_after["name"] = user.name, new_name
+            user.name = new_name
+            employee = _employees_by_user(db, [user.id]).get(user.id)
+            if employee and employee.name == actor:
+                employee.name = new_name
     if body.phone is not None:
         phone = "".join(ch for ch in body.phone if ch.isdigit() or ch in "+ ").strip()
+        if len(phone) > 24 or (phone and len("".join(c for c in phone if c.isdigit())) < 9):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid contact number.")
         e = _employees_by_user(db, [user.id]).get(user.id)
         old = e.phone if e and e.phone else user.phone
         if phone != old:
@@ -324,19 +345,32 @@ def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db:
             user.phone = phone
             if e:
                 e.phone = phone
+    try:
+        prefs = json.loads(user.preferences or "{}")
+    except ValueError:
+        prefs = {}
+    detail = dict(prefs.get("personal_details", {}))
+    for key in ("preferred_name", "address", "emergency_name", "emergency_phone"):
+        supplied = getattr(body, key)
+        if supplied is None:
+            continue
+        cleaned = " ".join(supplied.split())
+        if key == "emergency_phone" and cleaned and len("".join(c for c in cleaned if c.isdigit())) < 9:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid emergency contact number.")
+        if cleaned != detail.get(key, ""):
+            changes_before[key], changes_after[key] = detail.get(key, ""), cleaned
+            detail[key] = cleaned
     if body.notify is not None:
-        try:
-            prefs = json.loads(user.preferences or "{}")
-        except ValueError:
-            prefs = {}
         current = prefs.get("notify", {})
         wanted = {k: bool(v) for k, v in body.notify.items() if k in OPTIONAL_KINDS}
         if wanted != {k: current.get(k, True) for k in wanted}:
             changes_before["notify"], changes_after["notify"] = current, {**current, **wanted}
             prefs["notify"] = {**current, **wanted}
-            user.preferences = json.dumps(prefs)
+    if any(k in changes_after for k in ("preferred_name", "address", "emergency_name", "emergency_phone")):
+        prefs["personal_details"] = detail
     if changes_after:
-        record(db, user.name, "users", "Own profile changed", ", ".join(changes_after), user.id,
+        user.preferences = json.dumps(prefs)
+        record(db, actor, "users", "Own profile changed", ", ".join(changes_after), user.id,
                before=changes_before, after=changes_after)
         db.commit()
     return _profile(db, user, user)
