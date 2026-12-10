@@ -18,6 +18,7 @@ import {
 import { busy as saleOpenForUpdates } from '../services/appUpdate'
 import { myPass } from '../services/offlineDevice'
 import { saveThermalReceipt } from '../services/receiptPdf'
+import DigitalReceiptActions from '../components/DigitalReceiptActions.vue'
 import { printDirect, receiptBytes, ticketBytes, thermalNote } from '../services/thermal'
 
 type CartLine = {
@@ -1284,9 +1285,10 @@ function startNextOrder() {
             {{ receipt.payments.filter((p) => !p.is_refund).map((p) => p.label).join(' + ') }}
             <template v-if="receipt.change_ngwee">· change {{ kwacha(receipt.change_ngwee) }}</template>
           </p>
+          <DigitalReceiptActions :receipt="receipt" />
           <div class="row">
-            <button class="btn-primary" @click="printReceipt">Print the receipt</button>
-            <button class="btn-quiet" @click="startNextOrder">Next order</button>
+            <button class="btn-quiet" @click="printReceipt">Print receipt</button>
+            <button class="btn-primary" @click="startNextOrder">Skip / next order</button>
           </div>
         </section>
 
