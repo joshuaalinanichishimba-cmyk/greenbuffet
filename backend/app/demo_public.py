@@ -24,7 +24,7 @@ log = logging.getLogger("greenbuffet")
 
 
 def run() -> int:
-    if not settings.demo_public_on:
+    if settings.secure_deployment or not settings.demo_public_on:
         return 0
     password = settings.DEMO_PUBLIC_PASSWORD.strip()
     changed = 0
