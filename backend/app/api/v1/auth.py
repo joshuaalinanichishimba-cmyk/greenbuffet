@@ -1183,7 +1183,7 @@ def demo_sign_in(body: DemoSignInIn, request: Request, response: Response,
 def demo_public(db: Session = Depends(get_db)) -> dict:
     """The demo accounts and their password, for the sign-in page, when the
     hosted test system shows them (DEMO_PUBLIC_PASSWORD). Made-up accounts only."""
-    if not settings.demo_public_on:
+    if settings.secure_deployment or not settings.demo_public_on:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No demo accounts are shown on this system.")
     return {"password": settings.DEMO_PUBLIC_PASSWORD.strip(),
             "accounts": [{"name": u.name, "email": u.email, "role_id": u.role_id, "role_label": u.role.label}
