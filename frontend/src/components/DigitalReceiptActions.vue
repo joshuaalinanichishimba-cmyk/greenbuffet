@@ -13,6 +13,25 @@ const consent = ref(false)
 const error = ref('')
 const notice = ref('')
 const busy = ref(false)
+const historyBusy = ref(false)
+const historyError = ref('')
+const history = ref<{ id: string; channel: string; state: string; created_at: string; created_by: string; expires_at: string; revoked: boolean; recipient: string | null }[]>([])
+async function loadHistory() {
+  historyBusy.value = true; historyError.value = ''
+  const id = props.orderId
+  try {
+    const rows = await api.get<typeof history.value>(`/sales/orders/${encodeURIComponent(id)}/receipt/shares`)
+    if (id === props.orderId) history.value = rows
+  } catch (e) { historyError.value = e instanceof Error ? e.message : 'Could not load receipt history.' }
+  finally { historyBusy.value = false }
+}
+function stateLabel(state: string) {
+  return ({ prepared: 'Link prepared — sending not verified', accepted: 'Accepted by email provider', processing: 'Processing', unknown: 'Acceptance unconfirmed', delivered: 'Delivered', failed: 'Failed', bounced: 'Bounced' } as Record<string, string>)[state] || state
+}
+function displayDate(value: string) {
+  return new Intl.DateTimeFormat('en-ZM', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lusaka' }).format(new Date(value))
+}
+watch(() => props.orderId, () => { history.value = []; historyError.value = '' })
 watch(() => props.receipt.number, () => { phone.value = ''; email.value = ''; emailAccepted.value = false; consent.value = false; error.value = ''; notice.value = '' })
 function internationalPhone(raw: string): string | null {
   let n = raw.trim().replace(/[\s()-]/g, '')
@@ -118,6 +137,18 @@ async function sharePdf() {
     <small v-else>Confirm the address before sending. The email includes the PDF and a secure receipt link.</small>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
+    <details>
+      <summary>Receipt delivery history</summary>
+      <button type="button" class="btn-quiet" :disabled="historyBusy" @click="loadHistory">{{ historyBusy ? 'Loading…' : 'Load / refresh history' }}</button>
+      <p v-if="historyError" role="alert">{{ historyError }}</p>
+      <p v-if="!history.length && !historyBusy">No delivery attempts loaded.</p>
+      <div v-for="row in history" :key="row.id" class="history-row">
+        <b>{{ row.channel === 'email' ? 'Email' : 'WhatsApp' }} · {{ stateLabel(row.state) }}</b>
+        <small>{{ displayDate(row.created_at) }} · {{ row.created_by }}</small>
+        <small v-if="row.recipient">{{ row.recipient }}</small>
+        <small>{{ row.revoked ? 'Link revoked' : 'Link expires ' + displayDate(row.expires_at) }}</small>
+      </div>
+    </details>
   </div>
 </template>
 <style scoped>
@@ -129,5 +160,6 @@ async function sharePdf() {
 .paper small { display:block; }
 .item { display:flex; justify-content:space-between; gap:.75rem; margin:.5rem 0; }
 .item span:last-child { white-space:nowrap; }
+.history-row { display:grid; gap:.25rem; padding:.65rem 0; border-bottom:1px solid var(--line, #aaa); }
 .total { border-top:1px solid #777; padding-top:.6rem; }
 </style>
