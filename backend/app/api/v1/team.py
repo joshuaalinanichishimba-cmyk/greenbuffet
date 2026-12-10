@@ -220,12 +220,12 @@ def _tabs(viewer: User, target: User) -> list[str]:
     me = viewer.id == target.id
     allowed = {
         "overview": True,
-        "activity": me or _can(viewer, "team.view"),
-        "attendance": me or _can(viewer, "team.view", "hr.view", "attendance.manage"),
-        "permissions": me or _can(viewer, "team.view", "roles.manage", "staff.manage"),
-        "logins": me or _can(viewer, "security.manage"),
-        "sessions": me or _can(viewer, "security.manage"),
-        "employment": me or _can(viewer, "hr.view", "hr.manage"),
+        "activity": _can(viewer, "audit.view", "team.view"),
+        "attendance": (me and _can(viewer, "attendance.clock", "attendance.manage", "hr.manage")) or _can(viewer, "team.view", "hr.view", "attendance.manage"),
+        "permissions": _can(viewer, "roles.manage", "staff.manage"),
+        "logins": _can(viewer, "security.manage"),
+        "sessions": _can(viewer, "security.manage"),
+        "employment": _can(viewer, "hr.view", "hr.manage"),
         "payroll": me or _can(viewer, "payroll.view"),
         "security": me or _can(viewer, "security.manage"),
     }
@@ -295,8 +295,6 @@ def _profile(db: Session, viewer: User, t: User) -> dict:
             prefs = json.loads(t.preferences or "{}")
         except ValueError:
             prefs = {}
-        out["personal_details"] = {key: str(prefs.get("personal_details", {}).get(key, "")) for key in
-                                   ("preferred_name", "address", "emergency_name", "emergency_phone")}
         out["preferences"] = {
             "notify": {k: prefs.get("notify", {}).get(k, k != "every_sign_in") is True for k in OPTIONAL_KINDS},
             "labels": OPTIONAL_KINDS,
@@ -319,10 +317,6 @@ class MyProfileIn(BaseModel):
     name: str | None = Field(default=None, min_length=2, max_length=80)
     phone: str | None = Field(default=None, max_length=24)
     department: str | None = Field(default=None, max_length=20)
-    preferred_name: str | None = Field(default=None, max_length=80)
-    address: str | None = Field(default=None, max_length=200)
-    emergency_name: str | None = Field(default=None, max_length=80)
-    emergency_phone: str | None = Field(default=None, max_length=24)
     notify: dict[str, bool] | None = None
 
 
@@ -369,25 +363,12 @@ def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db:
             prefs["owner_department"] = body.department
             if employee:
                 employee.department = body.department
-    detail = dict(prefs.get("personal_details", {}))
-    for key in ("preferred_name", "address", "emergency_name", "emergency_phone"):
-        supplied = getattr(body, key)
-        if supplied is None:
-            continue
-        cleaned = " ".join(supplied.split())
-        if key == "emergency_phone" and cleaned and len("".join(c for c in cleaned if c.isdigit())) < 9:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid emergency contact number.")
-        if cleaned != detail.get(key, ""):
-            changes_before[key], changes_after[key] = detail.get(key, ""), cleaned
-            detail[key] = cleaned
     if body.notify is not None:
         current = prefs.get("notify", {})
         wanted = {k: bool(v) for k, v in body.notify.items() if k in OPTIONAL_KINDS}
         if wanted != {k: current.get(k, True) for k in wanted}:
             changes_before["notify"], changes_after["notify"] = current, {**current, **wanted}
             prefs["notify"] = {**current, **wanted}
-    if any(k in changes_after for k in ("preferred_name", "address", "emergency_name", "emergency_phone")):
-        prefs["personal_details"] = detail
     if changes_after:
         user.preferences = json.dumps(prefs)
         record(db, actor, "users", "Own profile changed", ", ".join(changes_after), user.id,
