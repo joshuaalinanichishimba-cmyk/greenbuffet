@@ -5,9 +5,13 @@ what was ordered; the server decides what it costs, whether the choices were
 allowed, and whether the money adds up.
 """
 import re
+import hashlib
+import json
+import secrets
 from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
+from fastapi.responses import Response
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -19,7 +23,7 @@ from app.models.access import User
 from app.models.menu import OptionItem, Product, ProductOptionGroup
 from app.models.sales import (
     CASH_KINDS, METHOD_LABELS, ORDER_TYPES, PAYMENT_METHODS, CashMovement, IdempotencyKey, Order,
-    OrderLine, OrderLineOption, Payment, Shift,
+    OrderLine, OrderLineOption, Payment, Shift, DigitalReceipt, ReceiptShare,
 )
 from app.schemas.sales import (
     CancelIn, DayTotals, MethodTotal, OrderIn, OrderLineOut, OrderOut, PaymentIn, PaymentOut,
@@ -1019,6 +1023,10 @@ def receipt(
     if reprint:
         record(db, user.name, "sales", "Receipt reprinted", found.number, found.number)
         db.commit()
+    return _receipt_data(db, found)
+
+
+def _receipt_data(db: Session, found: Order) -> dict:
     when = (found.paid_at or found.created_at).astimezone(LUSAKA)
     from app.api.v1.settings_api import business_settings
 
@@ -1074,6 +1082,84 @@ def receipt(
 # --------------------------------------------------------------------------
 # mobile money and card: matching what was typed against what arrived
 # --------------------------------------------------------------------------
+
+class ShareReceiptIn(BaseModel):
+    consent: bool
+
+
+@router.post("/orders/{order_id}/receipt/share")
+def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get_db),
+                  user: User = Depends(can_sell)):
+    if not body.consent:
+        raise HTTPException(422, "Customer consent is required.")
+    found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+    if not found:
+        raise HTTPException(404, "Order not found.")
+    if user.role.permission_codes and "orders.cancel" not in user.role.permission_codes:
+        if not found.shift or found.shift.opened_by_id != user.id:
+            raise HTTPException(403, "Only your own till receipts can be shared.")
+    payments = [p for p in found.payments if not p.is_refund]
+    if (found.status != "paid" or not found.paid_at or not payments
+            or any(p.status != "confirmed" or p.method == "account" for p in payments)
+            or sum(p.amount_ngwee for p in payments) < found.total_ngwee
+            or any(p.is_refund for p in found.payments)):
+        raise HTTPException(409, "Only fully confirmed, unrefunded payments may be shared.")
+    now = datetime.now(timezone.utc)
+    recent = db.scalar(select(func.count(ReceiptShare.id)).where(
+        ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5)))
+    if recent >= 5:
+        raise HTTPException(429, "Too many receipt links. Try again in five minutes.")
+    saved = db.get(DigitalReceipt, order_id)
+    if saved is None:
+        snapshot = _receipt_data(db, found)
+        snapshot.pop("customer", None)
+        for item in snapshot["lines"]:
+            item.pop("note", None)
+        for payment in snapshot["payments"]:
+            payment.pop("reference", None)
+        saved = DigitalReceipt(order_id=order_id, snapshot=json.dumps(snapshot), created_by=user.name)
+        db.add(saved)
+        db.flush()
+    token = secrets.token_urlsafe(32)
+    share = ReceiptShare(order_id=order_id, token_digest=hashlib.sha256(token.encode()).hexdigest(),
+                         expires_at=now + timedelta(days=7), actor_id=user.id,
+                         channel="whatsapp", created_by=user.name)
+    db.add(share)
+    record(db, user.name, "sales", "Receipt link created", found.number, found.number)
+    db.commit()
+    return {"url": settings.APP_URL.rstrip("/") + "/api/v1/sales/receipt-link/" + token,
+            "expires_at": share.expires_at}
+
+
+@router.get("/receipt-link/{token}", include_in_schema=False)
+def public_receipt(token: str, db: Session = Depends(get_db)):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+        raise HTTPException(404, "Receipt unavailable.")
+    share = db.scalar(select(ReceiptShare).where(
+        ReceiptShare.token_digest == hashlib.sha256(token.encode()).hexdigest(),
+        ReceiptShare.revoked_at.is_(None), ReceiptShare.expires_at > datetime.now(timezone.utc)))
+    saved = db.get(DigitalReceipt, share.order_id) if share else None
+    if saved is None:
+        raise HTTPException(404, "Receipt unavailable.")
+    from app.services.digital_receipt_pdf import make_pdf
+    return Response(make_pdf(json.loads(saved.snapshot)), media_type="application/pdf", headers={
+        "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive",
+        "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
+        "Content-Disposition": 'inline; filename="GreenBuffet-Receipt.pdf"',
+    })
+
+
+@router.delete("/orders/{order_id}/receipt/shares")
+def revoke_receipt_links(order_id: str, db: Session = Depends(get_db),
+                         user: User = Depends(can_cancel)):
+    shares = db.scalars(select(ReceiptShare).where(
+        ReceiptShare.order_id == order_id, ReceiptShare.revoked_at.is_(None))).all()
+    for share in shares:
+        share.revoked_at = datetime.now(timezone.utc)
+    record(db, user.name, "sales", "Receipt links revoked", order_id, order_id)
+    db.commit()
+    return {"revoked": len(shares)}
+
 
 @router.get("/payments/unconfirmed")
 def unconfirmed_payments(
