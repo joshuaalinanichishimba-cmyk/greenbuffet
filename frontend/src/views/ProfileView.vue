@@ -124,7 +124,7 @@ async function saveMyProfile() {
     })
     profile.value = saved
     if (session.user.value && session.user.value.id === saved.id) {
-      session.user.value = { ...session.user.value, name: saved.name }
+      session.update({ ...session.user.value, name: saved.name })
     }
     editing.value = false
     notice.value = 'Your profile details were saved.'
@@ -160,7 +160,7 @@ async function choosePhoto(event: Event) {
   busy.value = true
   try {
     const { photo_id } = await api.uploadPhoto(file)
-    if (session.user.value) session.user.value = { ...session.user.value, photo_id }
+    if (session.user.value) session.update({ ...session.user.value, photo_id })
     await load()
   } catch (e) {
     fail(e, 'Could not store the photograph.')
@@ -173,7 +173,7 @@ async function removePhoto() {
   busy.value = true
   try {
     await api.del('/profile/me/photo')
-    if (session.user.value) session.user.value = { ...session.user.value, photo_id: null }
+    if (session.user.value) session.update({ ...session.user.value, photo_id: null })
     await load()
   } catch (e) {
     fail(e, 'Could not remove the photograph.')
