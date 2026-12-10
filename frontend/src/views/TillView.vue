@@ -1285,7 +1285,7 @@ function startNextOrder() {
             {{ receipt.payments.filter((p) => !p.is_refund).map((p) => p.label).join(' + ') }}
             <template v-if="receipt.change_ngwee">· change {{ kwacha(receipt.change_ngwee) }}</template>
           </p>
-          <DigitalReceiptActions :receipt="receipt" />
+          <DigitalReceiptActions v-if="placed" :receipt="receipt" :order-id="placed.id" />
           <div class="row">
             <button class="btn-quiet" @click="printReceipt">Print receipt</button>
             <button class="btn-primary" @click="startNextOrder">Skip / next order</button>
