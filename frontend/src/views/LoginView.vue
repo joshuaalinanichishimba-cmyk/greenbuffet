@@ -338,6 +338,25 @@ async function submit() {
       <p class="muted-note">Fingerprint, face or your device’s PIN, if you have set up a passkey.</p>
     </div>
 
+    <section class="signin-support" aria-label="Sign-in support and app installation">
+      <h2 class="support-heading">Help &amp; installation</h2>
+    <details class="help signin-help">
+      <summary>Need help signing in?</summary>
+      <ul>
+        <li>Forgot your password: use <b>Forgot your password or PIN?</b> above. With an email address, the link goes there; without one, your manager is told.</li>
+        <li>No email, or no access to it any more: ask your manager or an owner. They check who you are and give you a one-time access code.</li>
+        <li>New here: use <b>First time? Use your access code</b> with the code your manager gave you.</li>
+        <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
+      </ul>
+    </details>
+
+    <div class="extras">
+      <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="secondary"
+        @click="session.needsOfflineUnlock.value = true"><Icon name="alert" :size="18" /> Offline sign-in</RouterLink>
+      <RouterLink to="/install" class="install"><Icon name="phone" :size="18" /> {{ install.installed.value ? 'App installation & device guide' : 'Install the app on this device' }}</RouterLink>
+    </div>
+    </section>
+
     <details v-if="demo && shown" class="shown">
       <summary>Try a demo account</summary>
       <p class="muted-note">Only for this demonstration system. Choose a test role to explore with made-up data; no password needs to be entered.</p>
@@ -351,21 +370,6 @@ async function submit() {
       </ul>
     </details>
 
-    <details class="help">
-      <summary>Need help signing in?</summary>
-      <ul>
-        <li>Forgot your password: use <b>Forgot your password or PIN?</b> above. With an email address, the link goes there; without one, your manager is told.</li>
-        <li>No email, or no access to it any more: ask your manager or an owner. They check who you are and give you a one-time access code.</li>
-        <li>New here: use <b>First time? Use your access code</b> with the code your manager gave you.</li>
-        <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
-      </ul>
-    </details>
-
-    <div class="extras">
-      <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="secondary"
-        @click="session.needsOfflineUnlock.value = true"><Icon name="alert" :size="18" /> Offline sign-in</RouterLink>
-      <RouterLink v-if="!install.installed.value" to="/install" class="install"><Icon name="phone" :size="16" /> Install the app on this device</RouterLink>
-    </div>
   </AuthLayout>
 
   <AuthLayout v-else title="Enter your sign-in code" icon="mail"
@@ -448,10 +452,15 @@ async function submit() {
 .trust { display: flex; gap: .6rem; align-items: flex-start; font-weight: 500; font-size: .92rem; }
 .trust input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
 .trust small { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: .15rem; }
+.signin-support { display: grid; gap: .55rem; margin-top: .65rem; padding: .8rem .9rem; border: 1px solid var(--line); background: var(--leaf-soft); border-radius: 12px; }
+.support-heading { margin: 0; font-size: .9rem; font-weight: 750; color: var(--ink); }
+.signin-help { margin: 0; padding-top: .3rem; }
+.signin-help summary { cursor: pointer; color: var(--green-deep); font-size: .9rem; font-weight: 650; min-height: 40px; display: flex; align-items: center; }
+.signin-help summary:focus-visible, .install:focus-visible { outline: 3px solid var(--green); outline-offset: 2px; border-radius: 6px; }
 .extras { display: grid; gap: .4rem; }
 .install { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 40px;
-  color: var(--muted); font-size: .85rem; text-decoration: none; }
-.install:hover { color: var(--green-deep); }
+  color: var(--green-deep); font-size: .88rem; font-weight: 650; text-decoration: none; border: 1px solid var(--line); border-radius: 9px; background: var(--paper); padding: .45rem .6rem; }
+.install:hover { border-color: var(--green); }
 @media (max-width: 480px) {
   .shown-account { align-items: flex-start; flex-direction: column; gap: .2rem; }
   .shown-email { text-align: left; }
