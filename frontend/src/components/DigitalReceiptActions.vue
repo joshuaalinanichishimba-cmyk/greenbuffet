@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
+import { ref, watch, onMounted } from 'vue'
+import logo from '../assets/logo-full.png'
 import { api, type Receipt } from '../services/api'
 import { kwacha } from '../services/money'
 import { thermalReceiptPdf, saveThermalReceipt } from '../services/receiptPdf'
@@ -7,6 +8,22 @@ const props = defineProps<{ receipt: Receipt; orderId: string }>()
 const phone = ref('')
 const email = ref('')
 const channel = ref<'whatsapp' | 'email'>('whatsapp')
+const whatsappEnabled = ref(false)
+const emailEnabled = ref(false)
+const settingsReady = ref(false)
+const settingsError = ref('')
+async function loadDeliverySettings() {
+  settingsReady.value = false; settingsError.value = ''
+  try {
+    const s = await api.settings()
+    whatsappEnabled.value = s.values['receipt.whatsapp_enabled'] === 'true'
+    emailEnabled.value = s.values['receipt.email_enabled'] === 'true'
+    if (!whatsappEnabled.value && emailEnabled.value) channel.value = 'email'
+    if (!emailEnabled.value && whatsappEnabled.value) channel.value = 'whatsapp'
+    settingsReady.value = true
+  } catch { settingsError.value = 'Could not load receipt delivery settings.' }
+}
+onMounted(loadDeliverySettings)
 const emailAccepted = ref(false)
 watch(email, () => { emailAccepted.value = false })
 const consent = ref(false)
@@ -47,13 +64,13 @@ async function prepareWhatsApp() {
   error.value = ''; notice.value = ''; whatsappUrl.value = ''
   const n = internationalPhone(phone.value)
   if (!n) { error.value = 'Enter a valid phone number, including country code for international customers.'; return }
-  if (!consent.value || props.receipt.status !== 'paid' || busy.value) return
+  if (!settingsReady.value || !whatsappEnabled.value || !consent.value || props.receipt.status !== 'paid' || busy.value) return
   busy.value = true
   try {
-    const result = await api.post<{ url: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true })
+    const result = await api.post<{ url: string; expires_at: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true })
     const link = new URL(result.url)
     if (link.protocol !== 'https:' || link.hostname !== 'pos.thegreenbuffet.com') throw new Error('Receipt link is not on the official domain.')
-    const text = [props.receipt.business, 'Thank you for choosing The Green Buffet.', 'Order / receipt: ' + props.receipt.number, 'Amount: ' + kwacha(props.receipt.total_ngwee), 'Payment status: Paid', 'View or save your receipt: ' + link.href, 'This link is valid for 7 days.'].join('\n')
+    const text = [props.receipt.business, 'Thank you for choosing The Green Buffet.', 'Order / receipt: ' + props.receipt.number, 'Amount: ' + kwacha(props.receipt.total_ngwee), 'Payment status: Paid', 'View or save your receipt: ' + link.href, 'Link expires: ' + displayDate(result.expires_at) + ' (Zambia time).'].join('\n')
     whatsappUrl.value = 'https://wa.me/' + n.slice(1) + '?text=' + encodeURIComponent(text)
     notice.value = 'Receipt link prepared. Open WhatsApp, confirm the recipient and press Send. Delivery is not verified.'
   } catch (e) {
@@ -66,7 +83,7 @@ async function sendEmail() {
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || recipient.length > 160) {
     error.value = 'Enter a valid customer email address.'; return
   }
-  if (!consent.value || props.receipt.status !== 'paid' || busy.value || emailAccepted.value) return
+  if (!settingsReady.value || !emailEnabled.value || !consent.value || props.receipt.status !== 'paid' || busy.value || emailAccepted.value) return
   busy.value = true
   try {
     const result = await api.post<{ delivery: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true, email: recipient })
@@ -101,6 +118,7 @@ async function sharePdf() {
     <details>
       <summary>Preview digital receipt</summary>
       <div class="paper">
+        <img :src="logo" alt="The Green Buffet" class="receipt-logo" />
         <strong>{{ receipt.business }}</strong>
         <div>SALES RECEIPT · {{ receipt.number }}</div>
         <small>{{ receipt.address }} {{ receipt.phone }}</small>
@@ -117,10 +135,14 @@ async function sharePdf() {
         <small>{{ receipt.footer }}</small>
       </div>
     </details>
+    <p v-if="settingsError" role="alert">{{ settingsError }} <button type="button" class="btn-quiet" @click="loadDeliverySettings">Retry</button></p>
+    <p v-else-if="!settingsReady">Loading delivery options…</p>
+    <p v-else-if="!whatsappEnabled && !emailEnabled">Digital delivery is disabled by the owners.</p>
+    <template v-if="settingsReady && (whatsappEnabled || emailEnabled)">
     <label>Delivery method
       <select v-model="channel" :disabled="busy">
-        <option value="whatsapp">WhatsApp</option>
-        <option value="email">Email</option>
+        <option v-if="whatsappEnabled" value="whatsapp">WhatsApp</option>
+        <option v-if="emailEnabled" value="email">Email</option>
       </select>
     </label>
     <label v-if="channel === 'whatsapp'">Customer WhatsApp number <input v-model="phone" :disabled="busy" type="tel" autocomplete="off" placeholder="+260 97 000 0000" /></label>
@@ -135,6 +157,7 @@ async function sharePdf() {
     </div>
     <small v-if="channel === 'whatsapp'">Use the restaurant's authorised WhatsApp account. Sharing requires internet; the POS cannot verify delivery.</small>
     <small v-else>Confirm the address before sending. The email includes the PDF and a secure receipt link.</small>
+    </template>
     <p v-if="error" role="alert">{{ error }}</p>
     <p v-if="notice" role="status">{{ notice }}</p>
     <details>
@@ -158,6 +181,7 @@ async function sharePdf() {
 .actions { display:flex; flex-wrap:wrap; gap:.5rem; }
 .paper { background:white; color:#171717; padding:1rem; margin:.75rem 0; border:1px solid #ccc; max-width:26rem; overflow-wrap:anywhere; }
 .paper small { display:block; }
+.receipt-logo { display:block; max-width:160px; max-height:70px; object-fit:contain; margin:0 auto .75rem; }
 .item { display:flex; justify-content:space-between; gap:.75rem; margin:.5rem 0; }
 .item span:last-child { white-space:nowrap; }
 .history-row { display:grid; gap:.25rem; padding:.65rem 0; border-bottom:1px solid var(--line, #aaa); }
