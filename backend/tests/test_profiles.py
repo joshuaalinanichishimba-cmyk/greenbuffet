@@ -114,6 +114,25 @@ def test_each_cashier_and_cook_has_a_profile(owner):
         assert "payroll" in me["tabs"] and "security" in me["tabs"]
 
 
+@pytest.mark.parametrize("role", ["cashier", "kitchen"])
+def test_restricted_staff_profile_sections(owner, role):
+    staff = make_user(owner, role)
+    token = staff["token"]
+    profile = api("GET", "/profile/me", token).json()
+    assert {"overview", "attendance", "security", "payroll"} <= set(profile["tabs"])
+    for section in ("activity", "permissions", "logins", "sessions", "employment"):
+        assert section not in profile["tabs"], section
+        assert api("GET", f"/team/{staff['id']}/{section}", token).status_code == 403, section
+        assert api("GET", f"/team/{staff['id']}/{section}", owner).status_code == 200, section
+    assert "personal_details" not in profile
+    saved = api("PUT", "/profile/me", token, json={"phone": "0977 123456", "address": "Test address",
+                "emergency_phone": "0977 111222", "emergency_name": "Test contact"})
+    assert saved.status_code == 200
+    assert "personal_details" not in saved.json()
+    assert saved.json()["phone"] == "0977 123456"
+    assert api("PUT", "/profile/me", token, json={"department": "Management"}).status_code == 403
+
+
 # ---- 3-5. presence follows the heartbeat, not the session ------------------------
 
 def test_presence_follows_real_connection(owner):

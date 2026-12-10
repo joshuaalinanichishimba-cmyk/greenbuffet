@@ -22,7 +22,8 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
+from app.services import object_storage
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, inspect as sa_inspect, select, text
 from sqlalchemy.orm import Session
@@ -798,12 +799,19 @@ def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Session = D
     # new one replaced the last, on every report (fixed in 1.35.0).
     doc = Document(id=new_id(), name=f"{t.number} screenshot", kind="photo", attached_to="ticket",
                    attached_id=t.id, media_type="image/jpeg", size_bytes=0, created_by=user.name, path="")
-    folder = UPLOADS / "ticket"
-    folder.mkdir(parents=True, exist_ok=True)
     out = BytesIO()
     image.save(out, "JPEG", quality=85)
-    (folder / f"{doc.id}.jpg").write_bytes(out.getvalue())
-    doc.path, doc.size_bytes = f"ticket/{doc.id}.jpg", out.tell()
+    content = out.getvalue()
+    doc.path, doc.size_bytes = f"ticket/{doc.id}.jpg", len(content)
+    try:
+        if object_storage.enabled():
+            object_storage.put(doc.path, content, "image/jpeg")
+        else:
+            folder = UPLOADS / "ticket"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{doc.id}.jpg").write_bytes(content)
+    except Exception:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screenshot storage is temporarily unavailable. Try again.")
     db.add(doc)
     t.updated_at = now()
     record(db, user.name, "it", "Screenshot added to a problem report", t.number, t.id)
@@ -818,6 +826,15 @@ def screenshot(ticket_id: str, doc_id: str, db: Session = Depends(get_db), user:
     doc = next((d for d in _shots(db, t.id) if d.id == doc_id), None)
     if not doc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture.")
+    if object_storage.enabled():
+        try:
+            content = object_storage.get(doc.path)
+        except Exception:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screenshot storage is temporarily unavailable.")
+        if content is not None:
+            if len(content) > 8 * 1024 * 1024:
+                raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Stored screenshot exceeds the download limit.")
+            return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
     full = UPLOADS / doc.path
     if not full.resolve().is_relative_to(UPLOADS.resolve()) or not full.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "That picture is no longer on disk.")

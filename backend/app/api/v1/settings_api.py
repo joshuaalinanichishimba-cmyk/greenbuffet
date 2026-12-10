@@ -12,7 +12,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -24,6 +24,7 @@ from app.models.access import Setting, User
 from app.models.files import ATTACH_TO, KINDS, Document
 from app.models.base import new_id
 from app.services.audit import record
+from app.services import object_storage
 
 router = APIRouter(prefix="/settings", tags=["settings"])
 
@@ -55,6 +56,8 @@ MAX_BYTES = 8 * 1024 * 1024
 ALLOWED = {
     "image/jpeg": ".jpg", "image/png": ".png", "image/webp": ".webp",
     "application/pdf": ".pdf",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+    "text/csv": ".csv",
 }
 
 BUSINESS_KEYS = {
@@ -347,15 +350,21 @@ def upload(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Kind must be one of: {', '.join(KINDS)}")
     if attached_to not in ATTACH_TO:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown thing to attach this to.")
-    if file.content_type not in ALLOWED:
+    media_type = file.content_type or ""
+    suffix = Path(file.filename or "").suffix.lower()
+    if suffix == ".csv" and media_type in ("text/plain", "application/vnd.ms-excel", "application/octet-stream"):
+        media_type = "text/csv"
+    if suffix == ".xlsx" and media_type == "application/octet-stream":
+        media_type = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    if media_type not in ALLOWED:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_ENTITY,
-            "Only JPEG, PNG, WebP images and PDF files can be stored.",
+            "Only JPEG, PNG, WebP, PDF, XLSX and CSV files can be stored.",
         )
 
     # A plain def, not async: FastAPI runs it on a worker thread, so the
     # database and disk work here never holds up the event loop.
-    content = file.file.read()
+    content = file.file.read(MAX_BYTES + 1)
     if len(content) > MAX_BYTES:
         raise HTTPException(
             status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
@@ -363,6 +372,32 @@ def upload(
         )
     if not content:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That file is empty.")
+
+    if media_type in ("text/csv", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"):
+        if attached_to not in ("business", "expense") or user.role_id != "owner":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners can attach spreadsheets to business or spending records.")
+        if suffix != ALLOWED[media_type]:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The spreadsheet filename does not match its format.")
+        if media_type == "text/csv":
+            try:
+                decoded = content.decode("utf-8-sig")
+                if "\\x00" in decoded:
+                    raise ValueError("binary data")
+            except (UnicodeError, ValueError):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Save the CSV as UTF-8 text.")
+        else:
+            from io import BytesIO
+            from zipfile import ZipFile, BadZipFile
+            try:
+                with ZipFile(BytesIO(content)) as archive:
+                    members = archive.infolist()
+                    names = set(archive.namelist())
+                    if (len(members) > 2000 or sum(m.file_size for m in members) > 64 * 1024 * 1024
+                            or not {"[Content_Types].xml", "xl/workbook.xml"} <= names
+                            or any("vbaproject" in n.lower() or n.lower().startswith("xl/externallinks/") for n in names)):
+                        raise ValueError("unsupported workbook")
+            except (BadZipFile, ValueError, OSError):
+                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Use a valid XLSX workbook without macros or external workbook links.")
 
     safe_name = "".join(
         c for c in (file.filename or "file") if c.isalnum() or c in " .,-_()[]&+"
@@ -373,18 +408,24 @@ def upload(
     # the one before (fixed in 1.35.0).
     doc = Document(
         id=new_id(), name=safe_name, kind=kind, attached_to=attached_to,
-        attached_id=attached_id or None, media_type=file.content_type,
+        attached_id=attached_id or None, media_type=media_type,
         size_bytes=len(content), note=note.strip()[:300], created_by=user.name, path="",
     )
-    folder = UPLOADS / attached_to
-    folder.mkdir(parents=True, exist_ok=True)
-    name = f"{doc.id}{ALLOWED[file.content_type]}"
-    (folder / name).write_bytes(content)
+    name = f"{doc.id}{ALLOWED[media_type]}"
     doc.path = f"{attached_to}/{name}"
+    try:
+        if object_storage.enabled():
+            object_storage.put(doc.path, content, media_type)
+        else:
+            folder = UPLOADS / attached_to
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / name).write_bytes(content)
+    except Exception:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage is temporarily unavailable. Please try again.")
 
     # A photograph gets a small copy, so a list of dishes does not pull
     # several megabytes over the counter's wifi.
-    if file.content_type.startswith("image/"):
+    if media_type.startswith("image/"):
         try:
             from io import BytesIO
 
@@ -395,8 +436,14 @@ def upload(
             if image.mode not in ("RGB", "L"):
                 image = image.convert("RGB")
             thumb_name = f"{doc.id}-small.jpg"
-            image.save(folder / thumb_name, "JPEG", quality=82)
-            doc.thumb_path = f"{attached_to}/{thumb_name}"
+            thumb_path = f"{attached_to}/{thumb_name}"
+            if object_storage.enabled():
+                buffer = BytesIO()
+                image.save(buffer, "JPEG", quality=82)
+                object_storage.put(thumb_path, buffer.getvalue(), "image/jpeg")
+            else:
+                image.save(folder / thumb_name, "JPEG", quality=82)
+            doc.thumb_path = thumb_path
         except Exception:
             # A thumbnail is a convenience; the original is what matters.
             doc.thumb_path = None
@@ -429,6 +476,20 @@ def read_file(
     if not _is_dish_photo(doc) and not _sees_all_documents(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"{user.role.label} accounts cannot open this file.")
     relative = doc.thumb_path if (thumb and doc.thumb_path) else doc.path
+    media = "image/jpeg" if (thumb and doc.thumb_path) else doc.media_type
+    if object_storage.enabled():
+        try:
+            content = object_storage.get(relative)
+        except Exception:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage is temporarily unavailable.")
+        if content is not None:
+            if len(content) > MAX_BYTES:
+                raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Stored file exceeds the download limit.")
+            from urllib.parse import quote
+            return Response(content, media_type=media, headers={
+                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(doc.name, safe=""),
+                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+            })
     full = UPLOADS / relative
     # Never let a stored path reach outside the uploads folder.
     if not full.resolve().is_relative_to(UPLOADS.resolve()) or not full.exists():
@@ -445,15 +506,23 @@ def delete_file(
     doc = db.get(Document, file_id)
     if not doc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
-    for relative in (doc.path, doc.thumb_path):
-        if not relative:
-            continue
-        full = UPLOADS / relative
-        if full.exists() and full.resolve().is_relative_to(UPLOADS.resolve()):
-            full.unlink()
+    # Remove authorized database access first; retain files if the transaction fails.
+    paths = (doc.path, doc.thumb_path)
     record(db, user.name, "settings", "File removed", doc.name, doc.attached_id or doc.attached_to)
     db.delete(doc)
     db.commit()
+    import logging
+    for relative in paths:
+        if not relative:
+            continue
+        try:
+            if object_storage.enabled():
+                object_storage.delete(relative)
+            full = UPLOADS / relative
+            if full.exists() and full.resolve().is_relative_to(UPLOADS.resolve()):
+                full.unlink()
+        except Exception:
+            logging.getLogger(__name__).warning("Document storage cleanup failed; administrator review needed")
 
 
 # ---------------------------------------------------------------------------

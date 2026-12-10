@@ -129,11 +129,11 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <button role="menuitem" @click="go('/profile')"><Icon name="user" :size="18" /> My profile</button>
-      <button role="menuitem" @click="go('/profile/preferences')"><Icon name="settings" :size="18" /> Account settings</button>
-      <button role="menuitem" @click="go('/profile/security')"><Icon name="lock" :size="18" /> Security settings</button>
+      <button role="menuitem" @click="go('/profile/preferences')"><Icon name="settings" :size="18" /> Appearance & preferences</button>
+      <button role="menuitem" @click="go('/profile/security')"><Icon name="lock" :size="18" /> {{ session.can('security.manage') ? 'Security settings' : 'My password & security' }}</button>
       <button role="menuitem" @click="go('/profile/notifications')"><Icon name="bell" :size="18" /> Notification preferences</button>
-      <button role="menuitem" @click="go('/profile/activity')"><Icon name="chart" :size="18" /> My activity</button>
-      <button role="menuitem" @click="go('/profile/attendance')"><Icon name="clock" :size="18" /> Attendance and shifts</button>
+      <button v-if="session.canAny('audit.view', 'team.view')" role="menuitem" @click="go('/profile/activity')"><Icon name="chart" :size="18" /> My activity</button>
+      <button v-if="session.canAny('attendance.clock', 'attendance.manage', 'hr.manage', 'hr.view', 'team.view')" role="menuitem" @click="go('/profile/attendance')"><Icon name="clock" :size="18" /> Attendance and shifts</button>
       <button v-if="session.can('tickets.report')" role="menuitem" @click="open = ''; reporting = true"><Icon name="alert" :size="18" /> Report a problem</button>
       <button v-if="!install.installed.value" role="menuitem" @click="go('/install')"><Icon name="phone" :size="18" /> Install the app</button>
       <hr />
@@ -159,6 +159,7 @@ onBeforeUnmount(() => {
   background: var(--danger); color: #fff; font-size: .7rem; line-height: 18px; text-align: center;
 }
 .drop {
+  max-height: min(75vh, 660px); overflow-y: auto; overscroll-behavior: contain;
   position: absolute; top: calc(100% + 8px); right: 0; z-index: 60; width: min(320px, calc(100vw - 24px));
   background: var(--paper); color: var(--ink); border: 1px solid var(--line); border-radius: 14px;
   box-shadow: var(--shadow); padding: .5rem; display: grid; gap: 2px;

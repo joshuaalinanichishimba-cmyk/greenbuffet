@@ -88,28 +88,72 @@ function fail(e: unknown, fallback: string) {
   report(e, fallback)
 }
 
-// ---- the overview: my own contact details and photograph ----
+// ---- editable personal details (own account only) ----
 const editing = ref(false)
-const phone = ref('')
+const selfForm = reactive({
+  name: '', phone: '', department: 'Owner',
+})
+function resetSelfForm() {
+  selfForm.name = profile.value?.name ?? ''
+  selfForm.phone = profile.value?.phone ?? ''
+  selfForm.department = profile.value?.department === 'Management' ? 'Management' : 'Owner'
+}
+function startEditing() {
+  if (!isMe.value) return
+  resetSelfForm()
+  editing.value = true
+  notice.value = ''
+}
+function cancelEditing() {
+  resetSelfForm()
+  editing.value = false
+}
 watch(() => [profile.value?.id, route.query.edit], () => {
-  phone.value = profile.value?.phone ?? ''
+  resetSelfForm()
   editing.value = isMe.value && route.query.edit === '1'
 }, { immediate: true })
 
-async function savePhone() {
+async function saveMyProfile() {
+  if (!isMe.value || busy.value) return
   busy.value = true
+  error.value = ''
   try {
-    profile.value = await api.put<Profile>('/profile/me', { phone: phone.value })
+    const saved = await api.put<Profile>('/profile/me', {
+      name: selfForm.name.trim(), phone: selfForm.phone.trim(),
+      ...(profile.value?.role_id === 'owner' ? { department: selfForm.department } : {}),
+    })
+    profile.value = saved
+    if (session.user.value && session.user.value.id === saved.id) {
+      session.user.value = { ...session.user.value, name: saved.name }
+    }
     editing.value = false
-    notice.value = 'Saved.'
+    notice.value = 'Your profile details were saved.'
   } catch (e) {
-    fail(e, 'Could not save.')
+    fail(e, 'Could not save your profile. Check the fields and try again.')
   } finally {
     busy.value = false
   }
 }
 
 const photoInput = ref<HTMLInputElement | null>(null)
+const photoDialog = ref<HTMLDialogElement | null>(null)
+const photoPreview = ref('')
+async function viewPhoto() {
+  const person = profile.value
+  if (!person?.photo_id) return
+  try {
+    const src = await securedImage(`/profile/photo/${person.id}?v=${encodeURIComponent(person.photo_id)}`)
+    if (profile.value?.id !== person.id || profile.value?.photo_id !== person.photo_id) return
+    photoPreview.value = src
+    photoDialog.value?.showModal()
+  } catch (e) {
+    fail(e, 'Could not open this photograph.')
+  }
+}
+watch(() => [profile.value?.id, profile.value?.photo_id], () => {
+  photoDialog.value?.close()
+  photoPreview.value = ''
+})
 async function choosePhoto(event: Event) {
   const file = (event.target as HTMLInputElement).files?.[0]
   if (!file) return
@@ -225,7 +269,8 @@ async function loadTab() {
       if (profile.value.can.change_role && !roles.value.length) roles.value = await api.roles()
     }
     if (t === 'logins') data.value.logins = await api.get(`/team/${id}/logins`)
-    if (t === 'sessions' || t === 'security') data.value.sessions = await api.get(`/team/${id}/sessions`)
+    if (t === 'sessions' || (t === 'security' && tabs.value.includes('sessions'))) data.value.sessions = await api.get(`/team/${id}/sessions`)
+    else if (t === 'security') delete data.value.sessions
     if (t === 'security' && isMe.value) {
       data.value.trusted = await api.get('/auth/trusted')
       const myRole = session.user.value?.role_id
@@ -249,7 +294,10 @@ async function loadTab() {
 
 watch(() => [route.fullPath], async () => {
   notice.value = ''
-  if (!profile.value || profile.value.id !== (userId.value || session.user.value?.id)) await load()
+  if (!profile.value || profile.value.id !== (userId.value || session.user.value?.id)) {
+    data.value = {}
+    await load()
+  }
   await loadTab()
 }, { immediate: true })
 
@@ -464,6 +512,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="pic">
           <Avatar :user-id="profile.id" :name="profile.name" :photo-id="profile.photo_id" :size="88"
                   :status="profile.presence.status" :suspended="profile.account.code === 'suspended' || profile.account.code === 'archived'" />
+          <button v-if="profile.photo_id" type="button" class="link small" @click="viewPhoto">View photo</button>
           <template v-if="isMe">
             <input ref="photoInput" type="file" accept="image/jpeg,image/png,image/webp" class="sr" @change="choosePhoto" />
             <button class="btn btn-ghost btn-sm" :disabled="busy" @click="photoInput?.click()"><Icon name="camera" :size="16" /> {{ profile.photo_id ? 'Change' : 'Add photo' }}</button>
@@ -473,6 +522,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="who">
           <h1>{{ profile.name }}</h1>
           <p class="job">{{ profile.job_title }}<template v-if="profile.job_title !== profile.role_label"> · {{ profile.role_label }}</template><template v-if="profile.department"> · {{ profile.department }}</template></p>
+          <button v-if="isMe && !editing" class="btn btn-outline btn-sm profile-hero-edit" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my profile</button>
           <div class="tags">
             <span class="pill" :class="statusClass(profile.presence.status)">{{ profile.presence.label }}</span>
             <span class="pill" :class="profile.duty.on_duty ? '' : profile.duty.on_leave ? 'warn' : 'neutral'">{{ profile.duty_label }}</span>
@@ -489,12 +539,12 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
           <button v-if="profile.can.restore" class="btn btn-primary btn-sm" :disabled="busy" @click="act('restore', undefined, 'Access restored.')">Restore access</button>
-          <button v-if="profile.can.archive" class="btn btn-ghost btn-sm" :disabled="busy" @click="asking = 'archive'">Archive</button>
+          <button v-if="profile.can.archive" class="btn btn-ghost btn-sm" :disabled="busy" @click="asking = 'archive'">Remove account</button>
         </div>
       </section>
 
       <form v-if="asking" class="card ask" @submit.prevent="act(asking, { reason }, asking === 'suspend' ? 'Suspended. Their devices were signed out.' : 'Archived.')">
-        <b>{{ asking === 'suspend' ? `Suspend ${profile.name}` : `Archive ${profile.name}` }}</b>
+        <b>{{ asking === 'suspend' ? `Suspend ${profile.name}` : `Remove ${profile.name} from the team` }}</b>
         <p class="muted small">
           {{ asking === 'suspend'
             ? 'They are signed out everywhere at once and cannot sign in until an owner or manager restores access.'
@@ -529,9 +579,10 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <!-- ===== overview ===== -->
       <section v-if="tab === 'overview'" class="split">
         <div class="card">
-          <div class="card-head"><h3>Details</h3>
-            <button v-if="isMe && !editing" class="link" @click="editing = true">Edit contact</button>
+          <div class="card-head"><h3>Personal &amp; account details</h3>
+            <button v-if="isMe && !editing" class="btn btn-primary btn-sm" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my details</button>
           </div>
+          <p v-if="isMe" class="muted small profile-guide">Update your name and phone below. Owners can also choose their department. Role and business permissions are managed separately.</p>
           <dl class="facts">
             <dt>Staff number</dt><dd>{{ profile.employee_number || 'Not on the staff list' }}</dd>
             <dt>Job title</dt><dd>{{ profile.job_title }}</dd>
@@ -539,14 +590,8 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <dt>Department</dt><dd>{{ profile.department || '—' }}</dd>
             <dt>Email</dt><dd>{{ profile.email }}</dd>
             <dt>Phone</dt>
-            <dd>
-              <form v-if="editing" class="row" @submit.prevent="savePhone">
-                <input v-model="phone" class="input inline" inputmode="tel" maxlength="24" placeholder="0977 000000" />
-                <button class="btn btn-primary btn-sm" :disabled="busy">Save</button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="editing = false">Cancel</button>
-              </form>
-              <template v-else>{{ profile.phone || '—' }}</template>
-            </dd>
+            <dd>{{ profile.phone || 'Not added' }}</dd>
+
             <dt>Employment</dt><dd>{{ profile.employment_status }}<template v-if="profile.start_date"> since {{ new Date(profile.start_date).toLocaleDateString('en-ZM', { day: 'numeric', month: 'short', year: 'numeric' }) }}</template></dd>
             <dt>Account</dt><dd>{{ profile.account.label }}</dd>
             <dt>Online</dt><dd>{{ profile.presence.label }} · {{ profile.presence.status === 'online' ? 'active now' : `last active ${ago(profile.presence.last_active).toLowerCase()}` }}</dd>
@@ -559,7 +604,29 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             </dd>
             <dt>Account made</dt><dd>{{ profile.created_at ? clock(profile.created_at) : '—' }}<template v-if="profile.created_by"> by {{ profile.created_by }}</template></dd>
           </dl>
-          <p v-if="isMe" class="muted small note">You can change your photograph, phone, password and notices. Your role, pay, staff number and employment status are changed by an owner or manager.</p>
+          <form v-if="isMe && editing" class="profile-edit" aria-label="Edit my personal details" @submit.prevent="saveMyProfile">
+            <h4>Edit your details</h4>
+            <p class="muted small">The changes will appear on your profile after saving. Your role and payroll details cannot be edited here.</p>
+            <div class="profile-fields">
+              <label class="profile-field"><span>Full name <b aria-hidden="true">*</b></span>
+                <input v-model="selfForm.name" class="input" type="text" autocomplete="name" minlength="2" maxlength="80" required placeholder="Enter your full name" />
+              </label>
+              <label class="profile-field"><span>Phone number</span>
+                <input v-model="selfForm.phone" class="input" type="tel" autocomplete="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
+              </label>
+              <label v-if="profile.role_id === 'owner'" class="profile-field"><span>Department</span>
+                <select v-model="selfForm.department" class="input">
+                  <option value="Owner">Owner</option>
+                  <option value="Management">Management</option>
+                </select>
+              </label>
+            </div>
+            <div class="profile-form-actions">
+              <button class="btn btn-primary" type="submit" :disabled="busy || !selfForm.name.trim()">{{ busy ? 'Saving…' : 'Save my details' }}</button>
+              <button class="btn btn-ghost" type="button" :disabled="busy" @click="cancelEditing">Cancel</button>
+            </div>
+          </form>
+          <p v-if="isMe" class="muted small note">To change your email or password, use the Security section. Role, staff number, employment and pay remain managed through authorised business workflows.</p>
         </div>
         <div class="card">
           <div class="card-head"><h3>Responsibilities</h3>
@@ -751,10 +818,11 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <p v-if="!data.logins.length" class="home-empty">No sign-ins recorded.</p>
         <div class="table-wrap">
           <table v-if="data.logins.length" class="table">
-            <thead><tr><th>When</th><th>Result</th><th>Device</th><th>Network address</th></tr></thead>
+            <thead><tr><th>Staff member</th><th>When</th><th>Result</th><th>Device</th><th>Network address</th></tr></thead>
             <tbody><tr v-for="(l, i) in data.logins" :key="i">
+              <td>{{ profile.name }}</td>
               <td>{{ clock(l.at) }}</td>
-              <td><span class="pill" :class="l.ok ? '' : 'danger'">{{ l.ok ? 'Signed in' : 'Failed' }}</span></td>
+              <td><span class="pill" :class="l.ok ? '' : 'danger'">{{ l.ok ? 'Signed in' : 'Failed sign-in' }}</span></td>
               <td>{{ l.device || '—' }}</td><td>{{ l.ip || '—' }}</td>
             </tr></tbody>
           </table>
@@ -774,7 +842,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <li v-for="s in data.sessions.open" :key="s.id" class="with-icon">
               <Icon :name="s.device === 'Phone' ? 'phone' : 'device'" />
               <div>
-                <b>{{ s.device }} · {{ s.browser }}</b> <span v-if="s.this_device" class="pill">This device</span>
+                <b>{{ profile.name }} · {{ s.device }} · {{ s.browser }}</b> <span v-if="s.this_device" class="pill">This device</span>
                 <p class="sub">Signed in {{ clock(s.started_at) }} · last seen {{ ago(s.last_seen_at).toLowerCase() }} · {{ s.ip || 'address unknown' }}</p>
               </div>
               <span class="right-col">
@@ -789,7 +857,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <p v-if="!data.sessions.ended.length" class="home-empty">None.</p>
           <ul class="home-list">
             <li v-for="s in data.sessions.ended" :key="s.id">
-              <div><b>{{ s.device }} · {{ s.browser }}</b><p class="sub">{{ clock(s.started_at) }} to {{ clock(s.ended_at) }}</p></div>
+              <div><b>{{ profile.name }} · {{ s.device }} · {{ s.browser }}</b><p class="sub">Signed in {{ clock(s.started_at) }} · session ended {{ clock(s.ended_at) }} · {{ s.ip || 'address unknown' }}</p></div>
               <span class="muted small">{{ s.reason }}</span>
             </li>
           </ul>
@@ -1049,10 +1117,21 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       </div>
     </template>
     <ReportProblem v-if="reporting" @close="afterReport" />
+    <dialog ref="photoDialog" class="photo-dialog" aria-label="Profile photograph" @click.self="photoDialog?.close()">
+      <div class="photo-dialog-content">
+        <button type="button" class="btn btn-outline btn-sm" autofocus @click="photoDialog?.close()">Close</button>
+        <img v-if="photoPreview" :src="photoPreview" :alt="profile?.name || 'Profile photograph'" />
+      </div>
+    </dialog>
   </AppShell>
 </template>
 
 <style scoped>
+.photo-dialog { width: min(90vw, 540px); max-height: 90vh; padding: 1rem; border: 1px solid var(--line); border-radius: 16px; background: var(--paper); color: var(--ink); }
+.photo-dialog::backdrop { background: rgba(0,0,0,.65); }
+.photo-dialog-content { display: grid; gap: .75rem; justify-items: end; }
+.photo-dialog img { width: 100%; max-height: 72vh; object-fit: contain; }
+
 .plain { list-style: none; margin: 0 0 0.8rem; padding: 0; display: grid; gap: 0.4rem; }
 .plain li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); margin-bottom: 0; }
 .plainset { border: 0; margin: 0; padding: 0; display: grid; gap: 0.35rem; }
@@ -1133,6 +1212,15 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 .facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: .55rem 1.25rem; margin: 0; }
 .facts dt { color: var(--muted); font-weight: 600; }
 .facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.profile-hero-edit { justify-self: start; }
+.profile-guide { margin: .25rem 0 .9rem; }
+.profile-edit { margin-top: 1.1rem; border-top: 1px solid var(--line); padding-top: 1rem; display: grid; gap: .8rem; }
+.profile-edit h4 { margin: 0; font-size: 1.05rem; color: var(--ink); }
+.profile-edit p { margin: 0; }
+.profile-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr)); gap: .85rem; }
+.profile-field { display: grid; gap: .35rem; min-width: 0; font-weight: 650; font-size: .88rem; color: var(--ink); }
+.profile-field .input { width: 100%; min-width: 0; }
+.profile-form-actions { display: flex; gap: .55rem; flex-wrap: wrap; }
 .note { margin-top: 1rem; }
 .resp + .resp { margin-top: .8rem; }
 .resp b { font-size: .88rem; color: var(--brown); }

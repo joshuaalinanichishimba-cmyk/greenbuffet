@@ -164,8 +164,20 @@ async function removeFile(doc: StoredFile) {
 function openFile(doc: StoredFile) {
   const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
   fetch(`${base}/settings/files/${doc.id}`, { headers: authHeaders() })
-    .then((r) => r.blob())
-    .then((blob) => window.open(URL.createObjectURL(blob), '_blank'))
+    .then((r) => {
+      if (!r.ok) throw new Error('File unavailable')
+      return r.blob()
+    })
+    .then((blob) => {
+      const url = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = url
+      link.download = doc.name
+      document.body.appendChild(link)
+      link.click()
+      link.remove()
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    })
     .catch(() => (error.value = 'Could not open that file.'))
 }
 
@@ -425,9 +437,9 @@ function when(iso: string) {
       <div class="toolbar">
         <label v-if="mayEdit" class="btn-quiet btn-small upload">
           {{ working ? 'Storing…' : 'Store a file' }}
-          <input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" @change="addFile" />
+          <input type="file" :accept="session.user.value?.role_id === 'owner' ? 'image/jpeg,image/png,image/webp,application/pdf,.xlsx,.csv' : 'image/jpeg,image/png,image/webp,application/pdf'" :disabled="working" @change="addFile" />
         </label>
-        <span class="muted">Images and PDFs, up to 8 MB. Dish photographs are added on the Menu screen.</span>
+        <span class="muted">Images and PDFs, up to 8 MB. Owners can also store XLSX and CSV files as attachments (not imported transactions). Dish photographs are added on the Menu screen.</span>
       </div>
       <p v-if="!documents.length" class="muted">Nothing stored yet.</p>
       <ul v-else class="files">
@@ -439,7 +451,7 @@ function when(iso: string) {
             <small class="muted">{{ d.kind }} · {{ size(d.size_bytes) }} · {{ when(d.at) }}<template v-if="d.by"> · {{ d.by }}</template></small>
           </span>
           <span class="row">
-            <button class="btn-quiet btn-small" @click="openFile(d)">Open</button>
+            <button class="btn-quiet btn-small" @click="openFile(d)">Download</button>
             <button v-if="mayEdit" class="btn-quiet btn-small" @click="removeFile(d)">Remove</button>
           </span>
         </li>

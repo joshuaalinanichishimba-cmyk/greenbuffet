@@ -56,3 +56,5 @@ cbor2==6.3.0
 pyasn1==0.6.5
 pyasn1_modules==0.4.2
 pyOpenSSL==26.5.1
+# Private S3-compatible file storage (Cloudflare R2)
+boto3>=1.35,<2

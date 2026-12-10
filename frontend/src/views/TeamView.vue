@@ -35,7 +35,8 @@ const FILTERS: { id: string; label: string; test: (p: TeamCard) => boolean }[] =
   { id: 'cashier', label: 'Cashiers', test: (p) => p.role_id === 'cashier' },
   { id: 'kitchen', label: 'Kitchen', test: (p) => p.role_id === 'kitchen' },
   { id: 'accountant', label: 'Accountants', test: (p) => p.role_id === 'accountant' },
-  { id: 'suspended', label: 'Suspended', test: (p) => p.account.code === 'suspended' || p.account.code === 'archived' },
+  { id: 'suspended', label: 'Suspended', test: (p) => p.account.code === 'suspended' },
+  { id: 'archived', label: 'Removed', test: (p) => p.account.code === 'archived' },
 ]
 
 async function load() {
@@ -56,10 +57,19 @@ const shown = computed(() => {
   const q = query.value.trim().toLowerCase()
   const order = { online: 0, away: 1, lost: 2, unknown: 3, offline: 4 }
   return people.value
+    .filter((p) => showArchived.value || p.account.code !== 'archived')
     .filter(f.test)
     .filter((p) => !q || [p.name, p.job_title, p.department, p.role_label, p.employee_number].join(' ').toLowerCase().includes(q))
     .sort((a, b) => order[a.presence.status] - order[b.presence.status] || a.name.localeCompare(b.name))
 })
+
+async function selectFilter(id: string) {
+  filter.value = id
+  if (id === 'archived' && !showArchived.value) {
+    showArchived.value = true
+    await load()
+  }
+}
 
 function lastSeen(p: TeamCard) {
   if (p.presence.status === 'online') return 'Active now'
@@ -94,7 +104,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
     </div>
 
     <div class="filters" role="tablist" aria-label="Filter the team">
-      <button v-for="f in FILTERS" :key="f.id" role="tab" class="chip" :aria-pressed="filter === f.id" @click="filter = f.id">
+      <button v-for="f in FILTERS" :key="f.id" role="tab" class="chip" :aria-pressed="filter === f.id" @click="selectFilter(f.id)">
         {{ f.label }} <span class="n">{{ counts[f.id] }}</span>
       </button>
     </div>
@@ -118,6 +128,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
             <span v-if="p.account.code !== 'active'" class="pill" :class="p.account.code === 'new' ? 'warn' : 'danger'">{{ p.account.label }}</span>
           </div>
           <span class="seen">{{ lastSeen(p) }}<template v-if="p.duty.till_open"> · till open</template></span>
+          <span v-if="session.can('security.manage') && p.role_id !== 'owner' && p.id !== session.user.value?.id" class="manage-hint">{{ p.account.code === 'archived' ? 'Open profile to restore access' : 'Open profile to manage or remove access' }}</span>
         </div>
       </RouterLink>
     </div>
@@ -125,6 +136,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
 </template>
 
 <style scoped>
+.manage-hint { font-size: .82rem; font-weight: 600; color: var(--green-deep); white-space: normal; }
+
 .tools { display: flex; gap: 1rem; align-items: center; flex-wrap: wrap; margin: 1rem 0 .75rem; }
 .search {
   display: flex; align-items: center; gap: .55rem; flex: 1 1 320px; min-width: 0; max-width: 520px;

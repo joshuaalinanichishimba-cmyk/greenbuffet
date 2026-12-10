@@ -90,35 +90,53 @@ CHECK_EVERY_SECONDS = 20     # between two delivery checks of one message
 TEST_EMAILS_PER_10_MIN = 3
 
 
-def _html(text: str) -> str:
-    """The same words as the plain text, in the restaurant's colours: a green
-    band with the name, the message, and a quiet footer. Addresses become
-    links; a line that is only a code is shown large. No images or tracking."""
+def _html(text: str, subject: str = "") -> str:
+    """Accessible, mobile-friendly transactional mail with escaped content.
+    Keep the exact plain-text message and token fragments intact."""
     import html
     import re
+    from urllib.parse import urlsplit
+
+    titles = {"/reset-password": "Reset password", "/activate": "Activate account",
+              "/not-me": "Secure my account", "/profile/security": "Review security"}
+    app = urlsplit(settings.APP_URL)
     body = []
     for para in text.strip().split("\n\n"):
         lines = []
         for line in para.split("\n"):
-            safe = html.escape(line)
-            safe = re.sub(r"(https://[^\s<]+)", r'<a href="\1" style="color:#1f7a3a;word-break:break-all">\1</a>', safe)
-            m = re.fullmatch(r"(Your code is: )(\d{6})", line.strip())
-            if m:
-                safe = (f'{html.escape(m.group(1))}<span style="font-size:28px;font-weight:800;letter-spacing:6px;'
-                        f'color:#14532d">{m.group(2)}</span>')
-            lines.append(safe)
-        body.append(f'<p style="margin:0 0 14px">{"<br>".join(lines)}</p>')
+            stripped = line.strip()
+            code = re.fullmatch(r"Your code is: (\d{6})", stripped)
+            if code:
+                lines.append('<span style="display:block;padding:16px;background:#eef6ef;border:1px solid #c9dfce;'
+                             'border-radius:8px;text-align:center;color:#14532d">Your code is:<br>'
+                             f'<strong style="font-size:30px;letter-spacing:6px">{code.group(1)}</strong></span>')
+                continue
+            if stripped.startswith("https://") and not any(ch.isspace() for ch in stripped):
+                link = urlsplit(stripped)
+                if link.scheme == app.scheme and link.netloc == app.netloc and link.path in titles:
+                    href = html.escape(stripped, quote=True)
+                    label = titles[link.path]
+                    lines.append(f'<a href="{href}" style="display:inline-block;background:#14532d;color:#ffffff;'
+                                 'padding:13px 22px;border-radius:7px;font-weight:bold;text-decoration:none">'
+                                 f'{label}</a><br><span style="font-size:12px;color:#52645a;word-break:break-all">{href}</span>')
+                    continue
+            lines.append(html.escape(line))
+        body.append(f'<p style="margin:0 0 16px">{"<br>".join(lines)}</p>')
+    heading = html.escape(subject or "Account notification")
     return (
-        '<!doctype html><html><body style="margin:0;background:#f4f1ea;font-family:Arial,Helvetica,sans-serif;color:#1f2a22">'
-        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f1ea;padding:24px 12px">'
-        '<tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
-        'style="max-width:560px;background:#ffffff;border-radius:14px;overflow:hidden;border:1px solid #e3dccd">'
-        '<tr><td style="background:#14532d;color:#ffffff;padding:18px 24px;font-size:18px;font-weight:800;letter-spacing:1px">'
-        'THE GREEN BUFFET</td></tr>'
-        f'<tr><td style="padding:24px;font-size:15px;line-height:1.5">{"".join(body)}</td></tr>'
-        '<tr><td style="padding:14px 24px;background:#f7f5ef;color:#6b6b60;font-size:12px">'
-        "An automatic message from The Green Buffet's system. Nobody at the restaurant will ever ask you for a "
-        "code or your password.</td></tr></table></td></tr></table></body></html>"
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta name="viewport" content="width=device-width,initial-scale=1"></head>'
+        '<body style="margin:0;background:#f4f1ea;font-family:Arial,Helvetica,sans-serif;color:#1f2a22">'
+        '<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f1ea">'
+        '<tr><td align="center" style="padding:24px 12px"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" '
+        'style="max-width:560px;background:#ffffff;border-radius:14px;border:1px solid #e3dccd">'
+        '<tr><td style="background:#14532d;color:#ffffff;padding:20px 24px;font-size:18px;font-weight:bold">'
+        'THE GREEN BUFFET<br><span style="font-size:12px;font-weight:normal">Business Management System</span></td></tr>'
+        f'<tr><td style="padding:24px;font-size:15px;line-height:1.6;overflow-wrap:anywhere">'
+        f'<h1 style="font-size:22px;line-height:1.3;margin:0 0 20px;color:#14532d">{heading}</h1>{"".join(body)}</td></tr>'
+        '<tr><td style="padding:16px 24px;background:#f7f5ef;color:#52645a;font-size:12px;line-height:1.5">'
+        "Automated message from The Green Buffet. Never share your password or verification codes with anyone."
+        '</td></tr></table></td></tr></table></body></html>'
     )
 
 
@@ -170,6 +188,11 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
         db.flush()
         raise EmailNotSent("Email is not set up yet, so the code cannot be sent. Ask IT.")
     redirect = settings.email_test_recipient
+    if settings.ENVIRONMENT == "production" and is_test_address(db, to):
+        entry.status, entry.delivery, entry.failure = "skipped", "skipped", "test_address"
+        entry.error = "Demonstration recipient suppressed in production"
+        db.flush()
+        raise EmailNotSent("This account needs a real email address. Ask an owner or IT.")
     if redirect and is_test_address(db, to):
         # Sandbox testing: mail for made-up addresses goes to one test inbox,
         # clearly marked with the account it was for. Real addresses are not
@@ -189,12 +212,12 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
     message["Message-ID"] = make_msgid(domain=from_address().partition("@")[2] or "greenbuffet.local")
     message["X-Correlation-ID"] = entry.correlation_id
     message.set_content(text + FOOTER)
-    message.add_alternative(_html(text), subtype="html")
+    message.add_alternative(_html(text, subject), subtype="html")
     try:
         if mode == "brevo":
             import httpx
             payload = {"sender": {"name": settings.EMAIL_FROM_NAME, "email": from_address()},
-                       "to": [{"email": to}], "subject": subject, "htmlContent": _html(text),
+                       "to": [{"email": to}], "subject": subject, "htmlContent": _html(text, subject),
                        "textContent": text + FOOTER,
                        "headers": {"X-Correlation-ID": entry.correlation_id},
                        "tags": [f"gb-{purpose[:20]}"]}
@@ -446,7 +469,7 @@ def send_code(db: Session, user: User, purpose: str, email: str, code: str) -> N
     }[purpose]
     # The code is in the body only: subjects are kept in the provider's logs.
     send(db, email, what[0], (
-        f"Hello {user.name.split()[0]},\n\n{what[1]}\n\nYour code is: {code}\n\n"
+        f"Hello {user.name},\n\n{what[1]}\n\nYour code is: {code}\n\n"
         f"It works once, for {CODE_MINUTES} minutes. Never tell this code to anyone, "
         "including staff or IT: nobody at the restaurant will ever ask for it.\n\n"
         "If you did not ask for this, change your password and tell an owner."), purpose)
@@ -457,7 +480,7 @@ def send_reset(db: Session, user: User, token: str) -> None:
     # so it cannot end up in a web server's log or a proxy's.
     link = f"{settings.APP_URL.rstrip('/')}/reset-password#token={token}"
     send(db, user.email, "Reset your Green Buffet password", (
-        f"Hello {user.name.split()[0]},\n\nSomeone asked to reset the password for this account.\n\n"
+        f"Hello {user.name},\n\nSomeone asked to reset the password for this account.\n\n"
         f"Choose a new password here (the link works once, for {RESET_MINUTES} minutes):\n{link}\n\n"
         "If you did not ask for this, ignore this email; your password has not changed."), "reset")
 
@@ -468,7 +491,7 @@ def send_invite(db: Session, user: User, code: str, made_by: str, hours: int) ->
     account = user.email or ""
     link = f"{settings.APP_URL.rstrip('/')}/activate#account={quote(account)}&code={quote(code)}"
     send(db, account, "Your Green Buffet owner account", (
-        f"Hello {user.name.split()[0]},\n\n{made_by} has set up an owner account for you at The Green Buffet.\n\n"
+        f"Hello {user.name},\n\n{made_by} has set up an owner account for you at The Green Buffet.\n\n"
         f"Open this link to choose your own password (it works once, for {hours} hours):\n{link}\n\n"
         "Nobody else knows or will ever be told your password. After this, signing in also asks for a "
         "code sent to this address.\n\nIf you did not expect this, ignore this email and tell the restaurant."),
@@ -565,7 +588,7 @@ def send_alert(db: Session, user: User, title: str, body: str) -> None:
     if not user.email_verified_at or not configured():
         return
     _notify(db, user.email, f"Security notice: {title}",
-            f"Hello {user.name.split()[0]},\n\n{title}.\n{body}\n\n"
+            f"Hello {user.name},\n\n{title}.\n{body}\n\n"
             "If this was not you, change your password and tell an owner straight away.")
 
 
@@ -581,7 +604,7 @@ def send_new_device(db: Session, user: User, device: str, browser: str, when: st
         return
     link = f"{settings.APP_URL.rstrip('/')}/not-me#token={token}"
     _notify(db, user.email, "New sign-in to your Green Buffet account", (
-        f"Hello {user.name.split()[0]},\n\nYour account was just signed in to from a device it has not used before:\n\n"
+        f"Hello {user.name},\n\nYour account was just signed in to from a device it has not used before:\n\n"
         f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
         f"  Approximate location: {_where(where)}\n"
         "  Result: signed in\n  Why you are told: this device has not signed in to your account before\n\n"
@@ -600,7 +623,7 @@ def send_sign_in_notice(db: Session, user: User, device: str, browser: str, when
         return
     link = f"{settings.APP_URL.rstrip('/')}/not-me#token={token}"
     _notify(db, user.email, "Sign-in to your Green Buffet account", (
-        f"Hello {user.name.split()[0]},\n\nYour account was just signed in to.\n\n"
+        f"Hello {user.name},\n\nYour account was just signed in to.\n\n"
         f"  Device: {device}, {browser}\n  When: {when} (Lusaka time)\n  Network address: {ip or 'unknown'}\n"
         f"  Approximate location: {_where(where)}\n"
         f"  Result: {result}\n  Why you are told: {why}\n\n"
@@ -614,5 +637,5 @@ def send_owner_alert(db: Session, owner: User, title: str, body: str) -> None:
     if not owner.email_verified_at or not configured():
         return
     _notify(db, owner.email, f"Security notice: {title}",
-            f"Hello {owner.name.split()[0]},\n\n{title}.\n{body}\n\n"
+            f"Hello {owner.name},\n\n{title}.\n{body}\n\n"
             "You can see every account's sign-ins under Team, and end a person's sessions from there.")

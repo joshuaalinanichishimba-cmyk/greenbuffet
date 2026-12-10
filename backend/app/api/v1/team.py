@@ -20,7 +20,7 @@ import json
 from datetime import date, datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, UploadFile, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
@@ -38,6 +38,7 @@ from app.services.accounts import (
     two_step_required,
 )
 from app.services.audit import record
+from app.services import object_storage
 
 router = APIRouter(tags=["team"])
 
@@ -117,11 +118,18 @@ def _duty_label(d: dict) -> str:
 
 
 def _card(u: User, e: Employee | None, p: dict, d: dict) -> dict:
+    department = e.department if e else ""
+    if u.role_id == "owner":
+        try:
+            selected = json.loads(u.preferences or "{}").get("owner_department")
+        except (ValueError, AttributeError):
+            selected = None
+        department = selected if selected in ("Owner", "Management") else (department or "Owner")
     return {
         "id": u.id, "name": u.name, "initials": _initials(u.name), "photo_id": u.photo_id,
         "role_id": u.role_id, "role_label": u.role.label,
         "job_title": (e.job_title if e and e.job_title else u.role.label),
-        "department": e.department if e else "",
+        "department": department,
         "employee_number": e.number if e else "",
         "presence": p, "duty": d, "duty_label": _duty_label(d),
         "account": _account_status(u),
@@ -213,12 +221,12 @@ def _tabs(viewer: User, target: User) -> list[str]:
     me = viewer.id == target.id
     allowed = {
         "overview": True,
-        "activity": me or _can(viewer, "team.view"),
-        "attendance": me or _can(viewer, "team.view", "hr.view", "attendance.manage"),
-        "permissions": me or _can(viewer, "team.view", "roles.manage", "staff.manage"),
-        "logins": me or _can(viewer, "security.manage"),
-        "sessions": me or _can(viewer, "security.manage"),
-        "employment": me or _can(viewer, "hr.view", "hr.manage"),
+        "activity": _can(viewer, "audit.view", "team.view"),
+        "attendance": (me and _can(viewer, "attendance.clock", "attendance.manage", "hr.manage")) or _can(viewer, "team.view", "hr.view", "attendance.manage"),
+        "permissions": _can(viewer, "roles.manage", "staff.manage"),
+        "logins": _can(viewer, "security.manage"),
+        "sessions": _can(viewer, "security.manage"),
+        "employment": _can(viewer, "hr.view", "hr.manage"),
         "payroll": me or _can(viewer, "payroll.view"),
         "security": me or _can(viewer, "security.manage"),
     }
@@ -306,17 +314,33 @@ def my_profile(user: User = Depends(current_user), db: Session = Depends(get_db)
 
 
 class MyProfileIn(BaseModel):
-    # Only what a person may change about themselves. Role, pay, status and
-    # employee number are not here, so they cannot be sent.
+    # Role, permissions, email, payroll and employment fields cannot be changed here.
+    name: str | None = Field(default=None, min_length=2, max_length=80)
     phone: str | None = Field(default=None, max_length=24)
+    department: str | None = Field(default=None, max_length=20)
     notify: dict[str, bool] | None = None
 
 
 @router.put("/profile/me")
 def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     changes_before, changes_after = {}, {}
+    actor = user.name  # Preserve who performed the update, even when their name changes.
+    if body.name is not None:
+        new_name = " ".join(body.name.split())
+        if len(new_name) < 2 or len(new_name) > 80:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter your full name (2–80 characters).")
+        if any(ord(c) < 32 for c in new_name):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The name contains invalid characters.")
+        if new_name != user.name:
+            changes_before["name"], changes_after["name"] = user.name, new_name
+            user.name = new_name
+            employee = _employees_by_user(db, [user.id]).get(user.id)
+            if employee and employee.name == actor:
+                employee.name = new_name
     if body.phone is not None:
         phone = "".join(ch for ch in body.phone if ch.isdigit() or ch in "+ ").strip()
+        if len(phone) > 24 or (phone and len("".join(c for c in phone if c.isdigit())) < 9):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid contact number.")
         e = _employees_by_user(db, [user.id]).get(user.id)
         old = e.phone if e and e.phone else user.phone
         if phone != old:
@@ -324,19 +348,31 @@ def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db:
             user.phone = phone
             if e:
                 e.phone = phone
+    try:
+        prefs = json.loads(user.preferences or "{}")
+    except ValueError:
+        prefs = {}
+    if body.department is not None:
+        if user.role_id != "owner":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners may choose their own department.")
+        if body.department not in ("Owner", "Management"):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose Owner or Management.")
+        employee = _employees_by_user(db, [user.id]).get(user.id)
+        old_department = prefs.get("owner_department") or (employee.department if employee else "") or "Owner"
+        if body.department != old_department or prefs.get("owner_department") != body.department:
+            changes_before["department"], changes_after["department"] = old_department, body.department
+            prefs["owner_department"] = body.department
+            if employee:
+                employee.department = body.department
     if body.notify is not None:
-        try:
-            prefs = json.loads(user.preferences or "{}")
-        except ValueError:
-            prefs = {}
         current = prefs.get("notify", {})
         wanted = {k: bool(v) for k, v in body.notify.items() if k in OPTIONAL_KINDS}
         if wanted != {k: current.get(k, True) for k in wanted}:
             changes_before["notify"], changes_after["notify"] = current, {**current, **wanted}
             prefs["notify"] = {**current, **wanted}
-            user.preferences = json.dumps(prefs)
     if changes_after:
-        record(db, user.name, "users", "Own profile changed", ", ".join(changes_after), user.id,
+        user.preferences = json.dumps(prefs)
+        record(db, actor, "users", "Own profile changed", ", ".join(changes_after), user.id,
                before=changes_before, after=changes_after)
         db.commit()
     return _profile(db, user, user)
@@ -372,20 +408,49 @@ def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user
     side = min(image.size)
     left, top = (image.width - side) // 2, (image.height - side) // 2
     image = image.crop((left, top, left + side, top + side)).resize((320, 320))
-    folder = _uploads() / "user"
-    folder.mkdir(parents=True, exist_ok=True)
-    _remove_photo(db, user)
+    old_id = user.photo_id
     doc = Document(name=f"{user.name} photo.jpg", kind="photo", attached_to="user", attached_id=user.id,
                    path="", media_type="image/jpeg", is_primary=True, created_by=user.name)
     db.add(doc)
     db.flush()
-    image.save(folder / f"{doc.id}.jpg", "JPEG", quality=85)
     doc.path = f"user/{doc.id}.jpg"
-    doc.size_bytes = (folder / f"{doc.id}.jpg").stat().st_size
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=85)
+    content = buffer.getvalue()
+    try:
+        if object_storage.enabled():
+            object_storage.put(doc.path, content, "image/jpeg")
+        else:
+            folder = _uploads() / "user"
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / f"{doc.id}.jpg").write_bytes(content)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Photo storage is temporarily unavailable. Your previous photo has been kept.")
+    doc.size_bytes = len(content)
     user.photo_id = doc.id
     record(db, user.name, "users", "Profile photograph changed", "", user.id)
     db.commit()
+    if old_id:
+        old = db.get(Document, old_id)
+        if old and old.attached_to == "user" and old.attached_id == user.id:
+            _delete_photo_file(old.path)
+            db.delete(old)
+            db.commit()
     return {"photo_id": doc.id}
+
+
+def _delete_photo_file(relative: str) -> None:
+    # Cleanup failure must not invalidate a newly saved photo.
+    import logging
+    try:
+        if object_storage.enabled():
+            object_storage.delete(relative)
+        full = _uploads() / relative
+        if full.resolve().is_relative_to(_uploads().resolve()) and full.is_file():
+            full.unlink()
+    except Exception:
+        logging.getLogger(__name__).warning("Profile photo cleanup failed")
 
 
 def _remove_photo(db: Session, user: User) -> None:
@@ -393,12 +458,7 @@ def _remove_photo(db: Session, user: User) -> None:
         return
     old = db.get(Document, user.photo_id)
     if old:
-        full = _uploads() / old.path
-        try:
-            if full.resolve().is_relative_to(_uploads().resolve()) and full.exists():
-                full.unlink()
-        except OSError:
-            pass
+        _delete_photo_file(old.path)
         db.delete(old)
     user.photo_id = None
 
@@ -421,6 +481,14 @@ def photo(user_id: str, user: User = Depends(current_user), db: Session = Depend
     doc = db.get(Document, t.photo_id) if t.photo_id else None
     if not doc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photograph.")
+    if object_storage.enabled():
+        try:
+            content = object_storage.get(doc.path)
+        except Exception:
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Photo storage is temporarily unavailable.")
+        if content is not None:
+            return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store"})
+    # Read legacy photos from disk until migration is complete.
     full = _uploads() / doc.path
     if not full.resolve().is_relative_to(_uploads().resolve()) or not full.exists():
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photograph.")
