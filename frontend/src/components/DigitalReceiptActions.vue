@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import type { Receipt } from '../services/api'
+import { api, type Receipt } from '../services/api'
 import { kwacha } from '../services/money'
 import { thermalReceiptPdf, saveThermalReceipt } from '../services/receiptPdf'
-const props = defineProps<{ receipt: Receipt }>()
+const props = defineProps<{ receipt: Receipt; orderId: string }>()
 const phone = ref('')
 const consent = ref(false)
 const error = ref('')
@@ -18,16 +18,24 @@ function internationalPhone(raw: string): string | null {
   else if (n.startsWith('00')) n = '+' + n.slice(2)
   return /^\+[1-9][0-9]{7,14}$/.test(n) ? n : null
 }
-function openWhatsApp() {
-  error.value = ''; notice.value = ''
+const whatsappUrl = ref('')
+watch([phone, consent, () => props.orderId], () => { whatsappUrl.value = '' })
+async function prepareWhatsApp() {
+  error.value = ''; notice.value = ''; whatsappUrl.value = ''
   const n = internationalPhone(phone.value)
   if (!n) { error.value = 'Enter a valid phone number, including country code for international customers.'; return }
-  if (!consent.value) { error.value = 'Confirm the customer requested this receipt.'; return }
-  if (props.receipt.status !== 'paid') return
-  const text = [props.receipt.business, 'Thank you for choosing The Green Buffet.', 'Order / receipt: ' + props.receipt.number, 'Amount: ' + kwacha(props.receipt.total_ngwee), 'Payment status: Paid', 'We look forward to serving you again.'].join('\n')
-  const url = 'https://wa.me/' + n.slice(1) + '?text=' + encodeURIComponent(text)
-  window.open(url, '_blank', 'noopener,noreferrer')
-  notice.value = 'WhatsApp opened with a payment summary. Confirm the recipient and press Send there. To send the full receipt, attach the downloaded PDF manually.'
+  if (!consent.value || props.receipt.status !== 'paid' || busy.value) return
+  busy.value = true
+  try {
+    const result = await api.post<{ url: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true })
+    const link = new URL(result.url)
+    if (link.protocol !== 'https:' || link.hostname !== 'pos.thegreenbuffet.com') throw new Error('Receipt link is not on the official domain.')
+    const text = [props.receipt.business, 'Thank you for choosing The Green Buffet.', 'Order / receipt: ' + props.receipt.number, 'Amount: ' + kwacha(props.receipt.total_ngwee), 'Payment status: Paid', 'View or save your receipt: ' + link.href, 'This link is valid for 7 days.'].join('\n')
+    whatsappUrl.value = 'https://wa.me/' + n.slice(1) + '?text=' + encodeURIComponent(text)
+    notice.value = 'Receipt link prepared. Open WhatsApp, confirm the recipient and press Send. Delivery is not verified.'
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Could not prepare the receipt.'
+  } finally { busy.value = false }
 }
 async function sharePdf() {
   error.value = ''; notice.value = ''
@@ -71,7 +79,8 @@ async function sharePdf() {
     <label>Customer WhatsApp number <input v-model="phone" type="tel" autocomplete="off" placeholder="+260 97 000 0000" /></label>
     <label class="consent"><input v-model="consent" type="checkbox" /> Customer requested this receipt</label>
     <div class="actions">
-      <button type="button" class="btn-primary" :disabled="!consent || busy" @click="openWhatsApp">Open WhatsApp</button>
+      <button type="button" class="btn-primary" :disabled="!consent || busy" @click="prepareWhatsApp">{{ busy ? 'Preparing…' : 'Prepare WhatsApp receipt' }}</button>
+      <a v-if="whatsappUrl" :href="whatsappUrl" target="_blank" rel="noopener noreferrer" class="btn-primary">Open WhatsApp &amp; send</a>
       <button type="button" class="btn-quiet" :disabled="!consent || busy" @click="sharePdf">Share PDF</button>
       <button type="button" class="btn-quiet" @click="saveThermalReceipt(receipt)">Download PDF</button>
     </div>
