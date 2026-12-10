@@ -12,6 +12,7 @@ body: who, why, whether it went.
 """
 from __future__ import annotations
 
+import base64
 import hashlib
 import hmac
 import secrets
@@ -168,7 +169,8 @@ def _category(status_code: int, body: str) -> str:
     return "provider_rejected"
 
 
-def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
+def send(db: Session, to: str, subject: str, text: str, purpose: str,
+         attachment: tuple[str, bytes] | None = None) -> EmailMessage:
     """Sends one email and logs the attempt with its evidence. Raises
     EmailNotSent. The log keeps who, why and what the provider said: never the
     body, a code, a link or the key."""
@@ -187,6 +189,10 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
         entry.error = "Email is not set up on this server"
         db.flush()
         raise EmailNotSent("Email is not set up yet, so the code cannot be sent. Ask IT.")
+    if purpose == 'receipt' and (settings.EMAIL_TEST_MODE or settings.email_test_recipient or mode not in ('brevo', 'smtp', 'file')):
+        entry.status, entry.delivery, entry.failure = 'skipped', 'skipped', 'unsafe_configuration'
+        db.flush()
+        raise EmailNotSent('Receipt email is unavailable in this configuration.')
     redirect = settings.email_test_recipient
     if settings.ENVIRONMENT == "production" and is_test_address(db, to):
         entry.status, entry.delivery, entry.failure = "skipped", "skipped", "test_address"
@@ -213,6 +219,8 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
     message["X-Correlation-ID"] = entry.correlation_id
     message.set_content(text + FOOTER)
     message.add_alternative(_html(text, subject), subtype="html")
+    if attachment:
+        message.add_attachment(attachment[1], maintype="application", subtype="pdf", filename=attachment[0])
     try:
         if mode == "brevo":
             import httpx
@@ -221,19 +229,22 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
                        "textContent": text + FOOTER,
                        "headers": {"X-Correlation-ID": entry.correlation_id},
                        "tags": [f"gb-{purpose[:20]}"]}
+            if attachment:
+                payload["attachment"] = [{"name": attachment[0], "content": base64.b64encode(attachment[1]).decode("ascii")}]
             r = None
-            for attempt in (1, 2):
+            max_attempts = 1 if purpose == "receipt" else 2
+            for attempt in range(1, max_attempts + 1):
                 entry.attempts = attempt
                 try:
                     r = httpx.post(BREVO_URL, timeout=20, headers=_brevo_headers(), json=payload)
                 except httpx.TransportError as exc:
                     # A network failure: once more, then give up (a person can ask again).
-                    if attempt == 2:
+                    if attempt == max_attempts:
                         entry.failure = "network"
                         raise RuntimeError(f"Could not reach Brevo: {type(exc).__name__}") from exc
                     time.sleep(1)
                     continue
-                if r.status_code >= 500 and attempt == 1:
+                if r.status_code >= 500 and attempt < max_attempts:
                     time.sleep(1)
                     continue
                 break
@@ -278,6 +289,7 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str) -> None:
     finally:
         entry.ms = int((time.perf_counter() - started) * 1000)
     db.flush()
+    return entry
 
 
 def _brevo_headers() -> dict:
