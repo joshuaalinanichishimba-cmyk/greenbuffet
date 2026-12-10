@@ -6,7 +6,7 @@ against production.
 """
 import uuid
 
-from test_profiles import api, make_user
+from test_profiles import api, make_user, owner  # noqa: F401
 
 
 def test_self_service_profile_round_trip(owner):
