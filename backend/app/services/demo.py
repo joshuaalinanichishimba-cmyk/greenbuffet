@@ -50,14 +50,23 @@ _AUTH_ALLOWED = ("/api/v1/auth/logout", "/api/v1/auth/lock", "/api/v1/auth/unloc
 _SAFE = ("GET", "HEAD", "OPTIONS")
 
 
-def is_demo_account(db: Session, user: User) -> bool:
-    """Made by a script, never by a person. Only counts while the demo link is
-    switched on, so nothing changes for anyone on a system without one."""
-    if not settings.demo_on or user.created_by not in MADE_BY_SCRIPTS:
+def is_seeded_demo_identity(user: User) -> bool:
+    """Identify script-created test identities without depending on demo-mode flags.
+
+    Used to deny known demo identities access to the real restaurant. Preserve
+    the rows and their audit trails instead of destructively deleting them.
+    A matching email alone is NOT sufficient: creator provenance must match.
+    """
+    if user.created_by not in MADE_BY_SCRIPTS:
         return False
     domain = (user.email or "").strip().lower().rpartition("@")[2]
     listed = {d.strip().lower() for d in settings.EMAIL_TEST_DOMAINS.split(",") if d.strip()}
     return bool(domain) and (domain in listed or any(domain.endswith("." + d) for d in listed))
+
+
+def is_demo_account(db: Session, user: User) -> bool:
+    """Allow sandbox demo behavior only when enabled and for seeded identities."""
+    return settings.demo_on and is_seeded_demo_identity(user)
 
 
 def blocked(method: str, path: str) -> bool:
