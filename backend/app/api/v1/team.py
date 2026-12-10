@@ -417,16 +417,9 @@ def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=85)
     content = buffer.getvalue()
-    try:
-        if object_storage.enabled():
-            object_storage.put(doc.path, content, "image/jpeg")
-        else:
-            folder = _uploads() / "user"
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"{doc.id}.jpg").write_bytes(content)
-    except Exception:
-        db.rollback()
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Photo storage is temporarily unavailable. Your previous photo has been kept.")
+    # Avatars are bounded, compressed images, stored transactionally in the
+    # existing PostgreSQL database. No temporary filesystem or bucket needed.
+    doc.avatar_bytes = content
     doc.size_bytes = len(content)
     user.photo_id = doc.id
     record(db, user.name, "users", "Profile photograph changed", "", user.id)
@@ -479,8 +472,10 @@ def photo(user_id: str, user: User = Depends(current_user), db: Session = Depend
     if t.id != user.id and not _can(user, "team.view", "staff.manage", "hr.view", "security.manage"):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Not available.")
     doc = db.get(Document, t.photo_id) if t.photo_id else None
-    if not doc:
+    if not doc or doc.attached_to != "user" or doc.attached_id != t.id:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No photograph.")
+    if doc.avatar_bytes is not None:
+        return Response(doc.avatar_bytes, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
     if object_storage.enabled():
         try:
             content = object_storage.get(doc.path)
