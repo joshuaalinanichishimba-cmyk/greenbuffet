@@ -12,7 +12,7 @@ from datetime import date, datetime, time, timedelta, timezone
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, status
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, EmailStr
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -1085,6 +1085,7 @@ def _receipt_data(db: Session, found: Order) -> dict:
 
 class ShareReceiptIn(BaseModel):
     consent: bool
+    email: EmailStr | None = None
 
 
 @router.post("/orders/{order_id}/receipt/share")
@@ -1120,15 +1121,51 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
         saved = DigitalReceipt(order_id=order_id, snapshot=json.dumps(snapshot), created_by=user.name)
         db.add(saved)
         db.flush()
+    if body.email:
+        if len(str(body.email)) > 160:
+            raise HTTPException(422, "Email address is too long.")
+        from app.services import email as mail
+        if settings.ENVIRONMENT != "production" or settings.EMAIL_MODE.lower() != "brevo" or not mail.configured():
+            raise HTTPException(503, "Live receipt email is not configured.")
+        from app.services.digital_receipt_pdf import make_pdf
+        pdf = make_pdf(json.loads(saved.snapshot))
     token = secrets.token_urlsafe(32)
     share = ReceiptShare(order_id=order_id, token_digest=hashlib.sha256(token.encode()).hexdigest(),
                          expires_at=now + timedelta(days=7), actor_id=user.id,
-                         channel="whatsapp", created_by=user.name)
+                         channel="email" if body.email else "whatsapp", created_by=user.name,
+                         delivery_state="processing" if body.email else "prepared")
     db.add(share)
     record(db, user.name, "sales", "Receipt link created", found.number, found.number)
+    link = settings.APP_URL.rstrip("/") + "/api/v1/sales/receipt-link/" + token
+    if body.email:
+        from app.models.access import EmailMessage
+        # Persist the attempt before contacting the provider. A repeat request
+        # for the same recipient within five minutes cannot send another email.
+        duplicate = db.scalar(select(ReceiptShare.id).join(EmailMessage, ReceiptShare.email_message_id == EmailMessage.id).where(
+            ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5),
+            func.lower(EmailMessage.to) == str(body.email).lower(), ReceiptShare.delivery_state.in_(["accepted", "processing", "unknown"])))
+        pending = db.scalar(select(ReceiptShare.id).where(ReceiptShare.order_id == order_id,
+            ReceiptShare.id != share.id, ReceiptShare.channel == "email", ReceiptShare.delivery_state == "processing",
+            ReceiptShare.created_at >= now - timedelta(minutes=5)))
+        if duplicate or pending:
+            db.rollback()
+            raise HTTPException(409, "A recent receipt email already exists or is being processed.")
+        db.commit()
+        try:
+            entry = mail.send(db, str(body.email), f"Your Green Buffet receipt - {found.number}",
+                f"Thank you for choosing The Green Buffet. Your receipt {found.number} is attached.\\nView your receipt: {link}\\nThis link expires in seven days.",
+                "receipt", attachment=(f"GreenBuffet-Receipt-{found.number}.pdf", pdf))
+            share.email_message_id = entry.id
+            share.delivery_state = "accepted" if entry.delivery == "accepted" else entry.delivery
+        except mail.EmailNotSent:
+            share.delivery_state = "unknown"
+            share.revoked_at = datetime.now(timezone.utc)
+            db.commit()
+            raise HTTPException(502, "Email acceptance could not be confirmed. Check delivery history before retrying.")
+        db.commit()
+        return {"delivery": share.delivery_state, "expires_at": share.expires_at}
     db.commit()
-    return {"url": settings.APP_URL.rstrip("/") + "/api/v1/sales/receipt-link/" + token,
-            "expires_at": share.expires_at}
+    return {"url": link, "expires_at": share.expires_at}
 
 
 @router.get("/receipt-link/{token}", include_in_schema=False)
