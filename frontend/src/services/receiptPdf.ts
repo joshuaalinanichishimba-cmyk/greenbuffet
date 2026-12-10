@@ -2,7 +2,7 @@ import type { Receipt } from './api'
 import { kwacha } from './money'
 
 /** Generate a real thermal-size PDF, independent of browser print headers. */
-export function saveThermalReceipt(r: Receipt): void {
+export function thermalReceiptPdf(r: Receipt): File {
   let narrow = false
   try { narrow = JSON.parse(localStorage.getItem('gb-thermal') || '{}').columns === 32 } catch { /* default 80 mm */ }
   const width = (narrow ? 58 : 80) * 72 / 25.4
@@ -20,16 +20,17 @@ export function saveThermalReceipt(r: Receipt): void {
   }
   const rule = () => line('-'.repeat(cols))
   line(r.business, true, true)
-  line('ORDER # ' + r.number, true, true)
+  line('DIGITAL SALES RECEIPT', true, true)
   if (r.address) line(r.address, false, true)
   if (r.phone) line('Tel: ' + r.phone, false, true)
   if (r.tpin) line('TPIN: ' + r.tpin, false, true)
   rule()
   line('SALES RECEIPT', true, true)
-  line('Receipt: ' + r.number)
+  line('Order / receipt: ' + r.number)
   line(r.at)
   line(r.order_type)
-  if (r.status !== 'paid') line('Status: ' + r.status)
+  line('Status: ' + r.status.toUpperCase())
+  if (r.served_by) line('Served by: ' + r.served_by)
   rule()
   pair('ITEM', 'AMOUNT', true)
   for (const item of r.lines) {
@@ -50,9 +51,8 @@ export function saveThermalReceipt(r: Receipt): void {
     pair('Including VAT', kwacha(r.total_ngwee))
   }
   rule()
-  if (r.served_by) line('Served by: ' + r.served_by)
   line(r.footer || 'Thank you for dining with Green Buffet.', false, true)
-  line('ORDER # ' + r.number, true, true)
+  line('We look forward to serving you again.', false, true)
   const font = Math.min(8, (width - 2 * margin) / (cols * .6))
   const step = font + 3
   const height = rows.length * step + 2 * margin + 5
@@ -67,10 +67,15 @@ export function saveThermalReceipt(r: Receipt): void {
   objects.forEach((obj, i) => { offsets.push(pdf.length); pdf += (i + 1) + ' 0 obj\n' + obj + '\nendobj\n' })
   const start = pdf.length
   pdf += 'xref\n0 7\n0000000000 65535 f \n' + offsets.slice(1).map(n => String(n).padStart(10, '0') + ' 00000 n \n').join('') + 'trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n' + start + '\n%%EOF\n'
-  const url = URL.createObjectURL(new Blob([pdf], { type: 'application/pdf' }))
+  return new File([pdf], 'GreenBuffet-Receipt-' + r.number.replace(/[^a-zA-Z0-9_-]/g, '-') + '.pdf', { type: 'application/pdf' })
+}
+
+export function saveThermalReceipt(r: Receipt): void {
+  const file = thermalReceiptPdf(r)
+  const url = URL.createObjectURL(file)
   const a = document.createElement('a')
   a.href = url
-  a.download = 'Green-Buffet-' + r.number.replace(/[^a-zA-Z0-9_-]/g, '-') + '.pdf'
+  a.download = file.name
   document.body.appendChild(a)
   a.click()
   a.remove()
