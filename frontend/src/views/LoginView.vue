@@ -97,51 +97,11 @@ async function withPasskey() {
   }
 }
 
-// ---- demonstration server only ------------------------------------------------
-interface DemoAccount { name: string; email: string; password?: string }
-interface Kind { id: string; label: string; accounts: DemoAccount[] }
-const demo = ref(false)
-const demoKinds = ref<Kind[]>([])
-// The hosted test system's made-up accounts and their password, shown on
-// this page when the server is set to (DEMO_PUBLIC_PASSWORD). Never a real
-// person's account: the server decides which are listed.
-const shown = ref<{ password: string; accounts: { name: string; email: string; role_label: string }[] } | null>(null)
-async function loadShown() {
-  try {
-    const r = await api.get<{ password: string; accounts: { name: string; email: string; role_label: string }[] }>('/auth/demo/public')
-    shown.value = r.accounts.length ? r : null
-  } catch {
-    shown.value = null
-  }
-}
-function signInAs(a: { email: string }) {
-  if (!shown.value || busy.value) return
-  email.value = a.email
-  password.value = shown.value.password
-  submit()
-}
-async function loadDemo() {
-  loadShown()
-  try {
-    const h = await api.get<{ environment?: string }>('/health')
-    demo.value = h.environment === 'demo'
-    if (demo.value) demoKinds.value = (await api.signInRoles()).filter((k: Kind) => k.accounts.length)
-  } catch {
-    demo.value = false
-  }
-}
-function useDemo(a: DemoAccount) {
-  email.value = a.email
-  password.value = a.password ?? ''
-  window.setTimeout(() => document.getElementById('password')?.focus(), 0)
-}
-
 onMounted(() => {
   // People prepared for offline on this device can use the offline sign-in
   // when the server cannot be reached.
   loadDevice().catch(() => undefined)
   setUpTill()
-  loadDemo()
 })
 
 // What went wrong, in words for staff, saying only what the answer shows
@@ -282,8 +242,7 @@ async function submit() {
 <template>
   <AuthLayout v-if="!ticket" title="Staff sign in" lead="Welcome back. Sign in to access your Green Buffet workspace.">
     <ConnectionStatus />
-    <p v-if="demo" class="alert warn" role="note"><Icon name="info" :size="18" />
-      <span>Demonstration server. Made-up staff and sales only; nothing here is real.</span></p>
+
 
     <div v-if="till?.quick_login" class="modes" role="tablist" aria-label="How to sign in">
       <button type="button" role="tab" :aria-selected="mode === 'pin'" :class="{ on: mode === 'pin' }"
@@ -345,31 +304,6 @@ async function submit() {
       <p class="muted-note">Fingerprint, face or your device’s PIN, if you have set up a passkey.</p>
     </div>
 
-    <section v-if="shown" class="shown" aria-labelledby="shown-title">
-      <h2 id="shown-title">Demo accounts</h2>
-      <p class="muted-note">Made-up staff and data for trying the system. Every account below uses the password
-        <code class="pw">{{ shown.password }}</code>. Tap one to sign in.</p>
-      <ul class="shown-list">
-        <li v-for="a in shown.accounts" :key="a.email">
-          <button type="button" class="shown-account" :disabled="busy" @click="signInAs(a)">
-            <span class="shown-role">{{ a.role_label }}</span>
-            <span class="shown-email">{{ a.email }}</span>
-          </button>
-        </li>
-      </ul>
-    </section>
-
-    <details v-if="demo && demoKinds.length" class="help">
-      <summary>Demonstration accounts</summary>
-      <p class="muted-note">Made-up staff for trying the system. Pick one to fill in its email.</p>
-      <ul class="demo-list">
-        <li v-for="k in demoKinds" :key="k.id">
-          <span class="kind">{{ k.label }}</span>
-          <button v-for="a in k.accounts" :key="a.email" type="button" class="linkish" @click="useDemo(a)">{{ a.name }}</button>
-        </li>
-      </ul>
-    </details>
-
     <details class="help">
       <summary>Need help signing in?</summary>
       <ul>
@@ -383,7 +317,7 @@ async function submit() {
     <div class="extras">
       <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="secondary"
         @click="session.needsOfflineUnlock.value = true"><Icon name="alert" :size="18" /> Offline sign-in</RouterLink>
-      <RouterLink v-if="!install.installed.value" to="/install" class="install"><Icon name="phone" :size="16" /> Install the app on this device</RouterLink>
+      <RouterLink v-if="!install.installed.value" to="/install" class="install install-guide"><Icon name="phone" :size="18" /> <span><b>Install Green Buffet</b><small>Add this system to your phone, tablet or computer.</small></span></RouterLink>
     </div>
   </AuthLayout>
 
@@ -472,4 +406,7 @@ async function submit() {
 .demo-list { list-style: none; padding: 0 !important; display: grid; gap: .35rem; }
 .demo-list li { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
 .demo-list .kind { font-weight: 600; color: var(--ink); min-width: 7em; }
+.install-guide { display:flex; align-items:center; gap:.65rem; padding:.85rem 1rem; border:1px solid var(--line); border-radius:12px; text-decoration:none; }
+.install-guide span { display:grid; gap:.15rem; text-align:left; }
+.install-guide small { font-size:.78rem; font-weight:400; opacity:.85; }
 </style>
