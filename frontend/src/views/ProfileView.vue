@@ -503,7 +503,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="who">
           <h1>{{ profile.name }}</h1>
           <p class="job">{{ profile.job_title }}<template v-if="profile.job_title !== profile.role_label"> · {{ profile.role_label }}</template><template v-if="profile.department"> · {{ profile.department }}</template></p>
-          <button v-if="isMe && !editing" class="btn btn-outline btn-sm profile-hero-edit" type="button" @click="startEditing"><Icon name="edit" :size="16" /> Edit my profile</button>
+          <button v-if="isMe && !editing" class="btn btn-outline btn-sm profile-hero-edit" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my profile</button>
           <div class="tags">
             <span class="pill" :class="statusClass(profile.presence.status)">{{ profile.presence.label }}</span>
             <span class="pill" :class="profile.duty.on_duty ? '' : profile.duty.on_leave ? 'warn' : 'neutral'">{{ profile.duty_label }}</span>
@@ -561,7 +561,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <section v-if="tab === 'overview'" class="split">
         <div class="card">
           <div class="card-head"><h3>Personal &amp; account details</h3>
-            <button v-if="isMe && !editing" class="btn btn-primary btn-sm" type="button" @click="startEditing"><Icon name="edit" :size="16" /> Edit my details</button>
+            <button v-if="isMe && !editing" class="btn btn-primary btn-sm" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my details</button>
           </div>
           <p v-if="isMe" class="muted small profile-guide">You can update your own name, phone and personal information below. Business access and employment records are protected separately.</p>
           <dl class="facts">
