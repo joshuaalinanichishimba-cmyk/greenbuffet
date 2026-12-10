@@ -9,7 +9,7 @@ employee — so a photograph can be found from the thing it belongs to.
 """
 from __future__ import annotations
 
-from sqlalchemy import Boolean, ForeignKey, Integer, String
+from sqlalchemy import Boolean, ForeignKey, Integer, LargeBinary, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base, TimestampMixin, new_id
@@ -31,6 +31,8 @@ class Document(Base, TimestampMixin):
 
     # Where it sits under backend/uploads, kept relative so the folder can move.
     path: Mapped[str] = mapped_column(String(240), nullable=False)
+    # Small compressed account avatars only; durable even on ephemeral hosts.
+    avatar_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     thumb_path: Mapped[str | None] = mapped_column(String(240), nullable=True)
     media_type: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
