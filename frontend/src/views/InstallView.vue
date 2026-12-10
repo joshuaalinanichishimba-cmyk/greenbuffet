@@ -63,9 +63,8 @@ async function installNow() {
   <main class="screen">
     <div class="card">
       <img :src="logo" alt="The Green Buffet" class="logo" width="140" height="48" />
-      <h1>Put the system on your phone</h1>
-      <p class="lead">It opens from your home screen like any other app, full screen, and the till keeps
-        working for cash sales when the internet drops.</p>
+      <h1>Install Green Buffet on your device</h1>
+      <p class="lead">Open Green Buffet directly from your home screen or desktop. It works like an app, and approved devices can continue permitted cash operations during a connection interruption.</p>
 
       <div v-if="install.installed.value" class="state good" role="status">
         <Icon name="phone" :size="20" />
@@ -97,7 +96,7 @@ async function installNow() {
       </div>
 
       <ol v-if="device === 'iphone'" class="steps">
-        <li>Open this page in <b>Safari</b>. Other browsers on iPhone cannot add it to the home screen.</li>
+        <li>Open this page in <b>Safari</b>. If you are using an in-app browser, choose Open in Safari first.</li>
         <li>Tap the <b>Share</b> button: the square with an arrow pointing up, at the bottom of the screen
           (at the top on iPad).</li>
         <li>Scroll down and tap <b>Add to Home Screen</b>.</li>
@@ -127,7 +126,7 @@ async function installNow() {
         <div>
           <b>On a phone?</b>
           <span>Point the phone's camera at this code to open this page there, then follow the steps for
-            that phone. The phone must be on the restaurant's Wi-Fi.</span>
+            that phone. When using the public HTTPS site, a normal internet connection is sufficient. For a private local address, connect to the restaurant's network.</span>
           <code>{{ phoneAddress }}</code>
           <small v-if="others.length" class="muted">Other addresses of this computer: {{ others.join(', ') }}</small>
           <small v-if="!phoneCanInstall" class="warn-text">This address starts with http, so the phone can use
@@ -137,9 +136,8 @@ async function installNow() {
 
       <ul class="gets">
         <li><b>Full screen.</b> No address bar, more room for the till and the kitchen board.</li>
-        <li><b>Works offline for cash.</b> The screens are kept on the device; cash sales wait and send
-          themselves when the connection is back.</li>
-        <li><b>Updates itself.</b> A new version is picked up the next time it opens with the internet on.</li>
+        <li><b>Offline cash operations where approved.</b> Previously authorized staff can continue supported cash operations under the restaurant's offline rules; pending sales synchronize when connected.</li>
+        <li><b>Safe updates.</b> New versions are downloaded when connected and applied without interrupting an open sale.</li>
         <li><b>Same sign-in.</b> Each person still signs in with their own account.</li>
       </ul>
 
