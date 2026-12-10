@@ -103,7 +103,7 @@ watch(() => [profile.value?.id, route.query.edit], () => {
   syncDetails()
   editing.value = isMe.value && route.query.edit === '1'
 }, { immediate: true })
-function cancelEdit() { syncDetails(); editing.value = false }
+function cancelEdit() { syncDetails(); editing.value = false; if (route.query.edit) void router.replace({ path: '/profile' }) }
 async function saveDetails() {
   busy.value = true
   error.value = ''
@@ -114,6 +114,7 @@ async function saveDetails() {
       session.user.value = { ...session.user.value, name: updated.name }
     }
     editing.value = false
+    if (route.query.edit) void router.replace({ path: '/profile' })
     notice.value = 'Your personal details were saved.'
   } catch (e) {
     fail(e, 'Could not save your profile.')
@@ -498,7 +499,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           </p>
           <p v-if="profile.suspended_reason && profile.account.code !== 'active'" class="reason">Reason: {{ profile.suspended_reason }}</p>
         </div>
-        <div v-if="isMe" class="acts"><button class="btn btn-primary" type="button" @click="editing = true; router.replace({ query: { ...route.query, edit: '1' } })"><Icon name="user" :size="16" /> Edit my profile</button></div>
+        <div v-if="isMe" class="acts"><button class="btn btn-primary" type="button" @click="router.push({ path: '/profile', query: { edit: '1' } })"><Icon name="user" :size="16" /> Edit my profile</button></div>
         <div v-if="!isMe" class="acts">
           <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
