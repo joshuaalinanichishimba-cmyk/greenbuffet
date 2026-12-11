@@ -1135,8 +1135,12 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
         if len(str(body.email)) > 160:
             raise HTTPException(422, "Email address is too long.")
         from app.services import email as mail
-        if settings.ENVIRONMENT != "production" or settings.EMAIL_MODE.lower() != "brevo" or not mail.configured():
-            raise HTTPException(503, "Live receipt email is not configured.")
+        # A customer receipt goes only through a real provider (or the test
+        # file sink on a test machine), never while sandbox redirection is on.
+        mode = settings.EMAIL_MODE.lower()
+        sandbox = settings.EMAIL_TEST_MODE or bool(settings.email_test_recipient)
+        if not mail.configured() or sandbox or mode not in ("brevo", "smtp", "file"):
+            raise HTTPException(503, "Receipt email is not available on this server yet. Use WhatsApp, or print.")
         from app.services.digital_receipt_pdf import make_pdf
         pdf = make_pdf(json.loads(saved.snapshot))
     token = secrets.token_urlsafe(32)
@@ -1145,6 +1149,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
                          channel="email" if body.email else "whatsapp", created_by=user.name,
                          delivery_state="processing" if body.email else "prepared")
     db.add(share)
+    db.flush()
     record(db, user.name, "sales", "Receipt link created", found.number, found.number)
     link = settings.APP_URL.rstrip("/") + "/api/v1/sales/receipt-link/" + token
     if body.email:
@@ -1153,7 +1158,8 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
         # for the same recipient within five minutes cannot send another email.
         duplicate = db.scalar(select(ReceiptShare.id).join(EmailMessage, ReceiptShare.email_message_id == EmailMessage.id).where(
             ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5),
-            func.lower(EmailMessage.to) == str(body.email).lower(), ReceiptShare.delivery_state.in_(["accepted", "processing", "unknown"])))
+            func.lower(EmailMessage.to) == str(body.email).lower(),
+            ReceiptShare.delivery_state.notin_(["failed", "skipped", "rejected", "bounced", "invalid"])))
         pending = db.scalar(select(ReceiptShare.id).where(ReceiptShare.order_id == order_id,
             ReceiptShare.id != share.id, ReceiptShare.channel == "email", ReceiptShare.delivery_state.in_(["processing", "unknown"]),
             ReceiptShare.created_at >= now - timedelta(minutes=5)))
