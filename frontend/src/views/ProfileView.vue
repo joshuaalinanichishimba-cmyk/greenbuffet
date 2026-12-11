@@ -20,7 +20,7 @@ import SignInMethods from '../components/auth/SignInMethods.vue'
 import { useUnsavedChanges } from '../services/unsaved'
 import { securedImage } from '../services/files'
 import { START_PAGES, chime, noticeSound, startPage, textSize, theme } from '../services/preferences'
-import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type Profile, type Role } from '../services/api'
+import { ApiError, PendingApproval, api, type DeviceSession, type Notice, type PersonalDetails, type Profile, type Role } from '../services/api'
 import { kwacha } from '../services/money'
 import { ago, clock } from '../services/presence'
 import { forgetTrust, session } from '../stores/session'
@@ -88,25 +88,67 @@ function fail(e: unknown, fallback: string) {
   report(e, fallback)
 }
 
-// ---- the overview: my own contact details and photograph ----
+// ---- the overview: my own details and photograph (1.42.0) ----
+// One "Edit my details" button opens every field a person may change about
+// themselves, in plain groups; Save sends them in one go.
 const editing = ref(false)
-const phone = ref('')
+const BLANK: PersonalDetails = { preferred_name: '', alt_phone: '', address: '', town: '', date_of_birth: '',
+  emergency_name: '', emergency_phone: '', emergency_relation: '' }
+const form = reactive({ name: '', phone: '', job_title: '', department: '', details: { ...BLANK } })
+const formError = ref('')
+function fillForm() {
+  const p = profile.value
+  form.name = p?.name ?? ''
+  form.phone = p?.phone ?? ''
+  form.job_title = p?.job_title ?? ''
+  form.department = p?.department ?? ''
+  form.details = { ...BLANK, ...(p?.details ?? {}) }
+}
 watch(() => [profile.value?.id, route.query.edit], () => {
-  phone.value = profile.value?.phone ?? ''
+  fillForm()
   editing.value = isMe.value && route.query.edit === '1'
 }, { immediate: true })
+function startEditing() { fillForm(); formError.value = ''; editing.value = true }
+function cancelEditing() { fillForm(); formError.value = ''; editing.value = false }
 
-async function savePhone() {
+const myDetails = computed(() => profile.value?.details ?? BLANK)
+// How complete my profile is: the few things that help in an emergency.
+const completeness = computed(() => {
+  const p = profile.value
+  if (!p) return { done: 0, total: 0, missing: [] as string[] }
+  const d = myDetails.value
+  const items: [string, boolean][] = [
+    ['photograph', !!p.photo_id], ['phone number', !!p.phone], ['home address', !!d.address],
+    ['emergency contact', !!(d.emergency_name && d.emergency_phone)],
+  ]
+  return { done: items.filter(([, ok]) => ok).length, total: items.length,
+    missing: items.filter(([, ok]) => !ok).map(([n]) => n) }
+})
+
+async function saveDetails() {
+  formError.value = ''
+  if (form.name.trim().split(/\s+/).join(' ').length < 3) {
+    formError.value = 'Your full name needs at least 3 letters.'
+    return
+  }
   busy.value = true
   try {
-    profile.value = await api.put<Profile>('/profile/me', { phone: phone.value })
+    const body: Record<string, unknown> = { name: form.name, phone: form.phone, details: form.details }
+    if (profile.value?.can_edit_work) Object.assign(body, { job_title: form.job_title, department: form.department })
+    profile.value = await api.put<Profile>('/profile/me', body)
+    const me = session.user.value
+    if (me && profile.value && me.name !== profile.value.name) session.update({ ...me, name: profile.value.name })
     editing.value = false
-    notice.value = 'Saved.'
+    notice.value = 'Your details are saved.'
   } catch (e) {
-    fail(e, 'Could not save.')
+    formError.value = e instanceof ApiError ? e.message : 'Could not save your details. Try again.'
   } finally {
     busy.value = false
   }
+}
+
+function fmtDate(iso: string) {
+  return iso ? new Date(iso + 'T12:00:00').toLocaleDateString('en-ZM', { day: 'numeric', month: 'long', year: 'numeric' }) : ''
 }
 
 const photoInput = ref<HTMLInputElement | null>(null)
@@ -485,6 +527,10 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           </p>
           <p v-if="profile.suspended_reason && profile.account.code !== 'active'" class="reason">Reason: {{ profile.suspended_reason }}</p>
         </div>
+        <div v-if="isMe" class="acts">
+          <RouterLink v-if="tab !== 'overview' || !editing" :to="`${base}/overview?edit=1`" class="btn btn-primary btn-sm"
+                      @click="startEditing"><Icon name="edit" :size="16" /> Edit my details</RouterLink>
+        </div>
         <div v-if="!isMe" class="acts">
           <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
@@ -527,40 +573,131 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <div class="pcontent">
 
       <!-- ===== overview ===== -->
-      <section v-if="tab === 'overview'" class="split">
-        <div class="card">
-          <div class="card-head"><h3>Details</h3>
-            <button v-if="isMe && !editing" class="link" @click="editing = true">Edit contact</button>
+      <section v-if="tab === 'overview'" class="stack">
+        <!-- my details: one clear place to see and change everything about me -->
+        <div v-if="isMe && !editing && completeness.missing.length" class="card complete">
+          <div class="meter" role="img" :aria-label="`${completeness.done} of ${completeness.total} done`">
+            <span :style="{ width: `${(completeness.done / completeness.total) * 100}%` }" />
           </div>
-          <dl class="facts">
-            <dt>Staff number</dt><dd>{{ profile.employee_number || 'Not on the staff list' }}</dd>
-            <dt>Job title</dt><dd>{{ profile.job_title }}</dd>
-            <dt>Role</dt><dd>{{ profile.role_label }}</dd>
-            <dt>Department</dt><dd>{{ profile.department || '—' }}</dd>
-            <dt>Email</dt><dd>{{ profile.email }}</dd>
-            <dt>Phone</dt>
-            <dd>
-              <form v-if="editing" class="row" @submit.prevent="savePhone">
-                <input v-model="phone" class="input inline" inputmode="tel" maxlength="24" placeholder="0977 000000" />
-                <button class="btn btn-primary btn-sm" :disabled="busy">Save</button>
-                <button type="button" class="btn btn-ghost btn-sm" @click="editing = false">Cancel</button>
-              </form>
-              <template v-else>{{ profile.phone || '—' }}</template>
-            </dd>
-            <dt>Employment</dt><dd>{{ profile.employment_status }}<template v-if="profile.start_date"> since {{ new Date(profile.start_date).toLocaleDateString('en-ZM', { day: 'numeric', month: 'short', year: 'numeric' }) }}</template></dd>
-            <dt>Account</dt><dd>{{ profile.account.label }}</dd>
-            <dt>Online</dt><dd>{{ profile.presence.label }} · {{ profile.presence.status === 'online' ? 'active now' : `last active ${ago(profile.presence.last_active).toLowerCase()}` }}</dd>
-            <dt>Current shift</dt>
-            <dd>
-              <template v-if="profile.duty.on_duty">Clocked in at {{ fmtTime(profile.duty.since) }}</template>
-              <template v-else-if="profile.duty.on_leave">On approved leave</template>
-              <template v-else>Not clocked in</template>
-              <template v-if="profile.duty.till_open"> · till open since {{ fmtTime(profile.duty.till_since) }}</template>
-            </dd>
-            <dt>Account made</dt><dd>{{ profile.created_at ? clock(profile.created_at) : '—' }}<template v-if="profile.created_by"> by {{ profile.created_by }}</template></dd>
-          </dl>
-          <p v-if="isMe" class="muted small note">You can change your photograph, phone, password and notices. Your role, pay, staff number and employment status are changed by an owner or manager.</p>
+          <p><b>Your profile is {{ completeness.done }} of {{ completeness.total }} complete.</b>
+            Still to add: {{ completeness.missing.join(', ') }}.</p>
+          <button class="btn btn-primary btn-sm" @click="startEditing"><Icon name="edit" :size="16" /> Add them now</button>
         </div>
+
+        <form v-if="isMe && editing" class="card editor" novalidate @submit.prevent="saveDetails">
+          <div class="card-head">
+            <h3>Edit my details</h3>
+            <span class="muted small">Only you can change these</span>
+          </div>
+
+          <fieldset>
+            <legend><Icon name="user" :size="16" /> Name</legend>
+            <div class="grid2">
+              <label class="f"><span>Full name</span>
+                <input v-model="form.name" class="input" autocomplete="name" maxlength="80" required /></label>
+              <label class="f"><span>What people call you <i>optional</i></span>
+                <input v-model="form.details.preferred_name" class="input" autocomplete="nickname" maxlength="40" placeholder="e.g. Josh" /></label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend><Icon name="phone" :size="16" /> Contact</legend>
+            <div class="grid2">
+              <label class="f"><span>Phone number</span>
+                <input v-model="form.phone" class="input" type="tel" inputmode="tel" autocomplete="tel" maxlength="24" placeholder="0977 000000" /></label>
+              <label class="f"><span>Second phone <i>optional</i></span>
+                <input v-model="form.details.alt_phone" class="input" type="tel" inputmode="tel" maxlength="24" placeholder="0966 000000" /></label>
+            </div>
+            <p class="hint">Email address: <b>{{ profile.email || 'none' }}</b>.
+              <RouterLink :to="`${base}/security`">Change it under Security</RouterLink> (a code is sent to both addresses).</p>
+          </fieldset>
+
+          <fieldset>
+            <legend><Icon name="home" :size="16" /> Home</legend>
+            <div class="grid2">
+              <label class="f wide"><span>Home address</span>
+                <input v-model="form.details.address" class="input" autocomplete="street-address" maxlength="160" placeholder="House number, street, area" /></label>
+              <label class="f"><span>Town</span>
+                <input v-model="form.details.town" class="input" autocomplete="address-level2" maxlength="60" placeholder="Kitwe" /></label>
+              <label class="f"><span>Date of birth <i>optional</i></span>
+                <input v-model="form.details.date_of_birth" class="input" type="date" autocomplete="bday" /></label>
+            </div>
+          </fieldset>
+
+          <fieldset>
+            <legend><Icon name="alert" :size="16" /> Emergency contact</legend>
+            <p class="hint">Who we call if something happens to you at work.</p>
+            <div class="grid3">
+              <label class="f"><span>Name</span>
+                <input v-model="form.details.emergency_name" class="input" maxlength="80" /></label>
+              <label class="f"><span>Phone</span>
+                <input v-model="form.details.emergency_phone" class="input" type="tel" inputmode="tel" maxlength="24" /></label>
+              <label class="f"><span>Relationship</span>
+                <input v-model="form.details.emergency_relation" class="input" maxlength="40" placeholder="e.g. Sister" /></label>
+            </div>
+          </fieldset>
+
+          <fieldset v-if="profile.can_edit_work">
+            <legend><Icon name="users" :size="16" /> Work</legend>
+            <div class="grid2">
+              <label class="f"><span>Job title</span>
+                <input v-model="form.job_title" class="input" maxlength="60" /></label>
+              <label class="f"><span>Department</span>
+                <input v-model="form.department" class="input" maxlength="40" /></label>
+            </div>
+          </fieldset>
+
+          <p v-if="formError" class="error" role="alert">{{ formError }}</p>
+          <div class="editor-actions">
+            <button class="btn btn-primary" :disabled="busy">{{ busy ? 'Saving…' : 'Save my details' }}</button>
+            <button type="button" class="btn btn-ghost" :disabled="busy" @click="cancelEditing">Cancel</button>
+          </div>
+        </form>
+
+        <div v-else class="split">
+          <div class="card">
+            <div class="card-head"><h3>{{ isMe ? 'My details' : 'Personal details' }}</h3>
+              <button v-if="isMe" class="btn btn-primary btn-sm" @click="startEditing"><Icon name="edit" :size="16" /> Edit my details</button>
+            </div>
+            <dl class="facts">
+              <dt>Full name</dt><dd>{{ profile.name }}<template v-if="profile.details?.preferred_name"> ({{ profile.details.preferred_name }})</template></dd>
+              <dt>Phone</dt><dd>{{ profile.phone || '—' }}<template v-if="profile.details?.alt_phone"> · {{ profile.details.alt_phone }}</template></dd>
+              <dt>Email</dt><dd>{{ profile.email || '—' }}
+                <span v-if="profile.email" class="pill" :class="profile.email_verified ? '' : 'warn'">{{ profile.email_verified ? 'Confirmed' : 'Not confirmed' }}</span></dd>
+              <template v-if="profile.details">
+                <dt>Home</dt><dd>{{ [profile.details.address, profile.details.town].filter(Boolean).join(', ') || '—' }}</dd>
+                <dt>Date of birth</dt><dd>{{ fmtDate(profile.details.date_of_birth) || '—' }}</dd>
+                <dt>Emergency contact</dt>
+                <dd><template v-if="profile.details.emergency_name">{{ profile.details.emergency_name }}<template v-if="profile.details.emergency_relation"> ({{ profile.details.emergency_relation }})</template><template v-if="profile.details.emergency_phone"> · {{ profile.details.emergency_phone }}</template></template>
+                  <template v-else>—</template></dd>
+              </template>
+            </dl>
+          </div>
+
+          <div class="card">
+            <div class="card-head"><h3>Work and account</h3></div>
+            <dl class="facts">
+              <dt>Role</dt><dd>{{ profile.role_label }}</dd>
+              <dt>Job title</dt><dd>{{ profile.job_title || '—' }}</dd>
+              <dt>Department</dt><dd>{{ profile.department || '—' }}</dd>
+              <dt>Staff number</dt><dd>{{ profile.employee_number || 'Not on the staff list' }}</dd>
+              <dt>Employment</dt><dd>{{ profile.employment_status }}<template v-if="profile.start_date"> since {{ new Date(profile.start_date).toLocaleDateString('en-ZM', { day: 'numeric', month: 'short', year: 'numeric' }) }}</template></dd>
+              <dt>Account</dt><dd>{{ profile.account.label }}</dd>
+              <dt>Today</dt>
+              <dd>
+                <template v-if="profile.duty.on_duty">Clocked in at {{ fmtTime(profile.duty.since) }}</template>
+                <template v-else-if="profile.duty.on_leave">On approved leave</template>
+                <template v-else>Not clocked in</template>
+                <template v-if="profile.duty.till_open"> · till open since {{ fmtTime(profile.duty.till_since) }}</template>
+              </dd>
+              <dt>Account made</dt><dd>{{ profile.created_at ? clock(profile.created_at) : '—' }}<template v-if="profile.created_by"> by {{ profile.created_by }}</template></dd>
+            </dl>
+            <p v-if="isMe" class="muted small note">
+              {{ profile.can_edit_work ? 'Your role, pay and staff number are changed in Staff, with the other owner’s approval where needed.'
+                : 'Your role, pay, job title and staff number are changed by an owner or manager.' }}</p>
+          </div>
+        </div>
+
         <div class="card">
           <div class="card-head"><h3>Responsibilities</h3>
             <RouterLink v-if="tabs.includes('permissions')" :to="`${base}/permissions`" class="link">See each one</RouterLink>
@@ -621,9 +758,8 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         </div>
         <div class="card">
           <div class="card-head"><h3>Your details</h3></div>
-          <p class="muted small">Your phone number and photograph are on the <RouterLink :to="`${base}/overview?edit=1`">Overview</RouterLink>;
-            your password, email and two-step sign-in under <RouterLink :to="`${base}/security`">Security</RouterLink>.
-            Your name, role, pay and staff number are changed by an owner or manager.</p>
+          <p class="muted small">Your name, phone, address, emergency contact and photograph are on the <RouterLink :to="`${base}/overview?edit=1`">Overview</RouterLink>, under <b>Edit my details</b>;
+            your password, email and two-step sign-in under <RouterLink :to="`${base}/security`">Security</RouterLink>.</p>
         </div>
       </section>
 
@@ -1053,6 +1189,30 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
 </template>
 
 <style scoped>
+/* My details (1.42.0): the completeness hint and the grouped editor. */
+.complete { display: grid; grid-template-columns: 1fr auto; gap: .5rem 1rem; align-items: center; border-left: 4px solid var(--green); }
+.complete p { margin: 0; font-size: .92rem; }
+.complete .meter { grid-column: 1 / -1; height: 6px; border-radius: 99px; background: var(--leaf-soft); overflow: hidden; }
+.complete .meter span { display: block; height: 100%; background: var(--green); border-radius: inherit; }
+.editor { display: grid; gap: 1rem; }
+.editor fieldset { border: 1px solid var(--line); border-radius: 12px; padding: .8rem 1rem 1rem; margin: 0; display: grid; gap: .6rem; }
+.editor legend { display: inline-flex; align-items: center; gap: .4rem; padding: 0 .35rem; font-weight: 800; color: var(--green-deep); font-size: .95rem; }
+.editor .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: .7rem; }
+.editor .grid3 { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: .7rem; }
+.editor .f { display: grid; gap: .3rem; font-size: .88rem; font-weight: 600; color: var(--ink); }
+.editor .f.wide { grid-column: 1 / -1; }
+.editor .f i { font-style: normal; font-weight: 500; color: var(--muted); font-size: .8rem; }
+.editor .f .input { min-height: 44px; width: 100%; box-sizing: border-box; }
+.editor .hint { margin: 0; font-size: .85rem; color: var(--muted); }
+.editor .hint a { color: var(--green-deep); font-weight: 600; }
+.editor-actions { display: flex; flex-wrap: wrap; gap: .6rem; position: sticky; bottom: 0; padding: .6rem 0 .2rem;
+  background: linear-gradient(transparent, var(--paper) 35%); }
+.editor-actions .btn { min-height: 46px; padding-inline: 1.4rem; }
+@media (max-width: 560px) {
+  .complete { grid-template-columns: 1fr; }
+  .editor-actions .btn { flex: 1; }
+}
+
 .plain { list-style: none; margin: 0 0 0.8rem; padding: 0; display: grid; gap: 0.4rem; }
 .plain li { padding: 0.45rem 0; border-bottom: 1px solid var(--line); margin-bottom: 0; }
 .plainset { border: 0; margin: 0; padding: 0; display: grid; gap: 0.35rem; }

@@ -111,7 +111,7 @@ def sign_in_report() -> None:
 def run_tasks() -> None:
     started = time.monotonic()
     from app import (bootstrap_owner, demo_public, migrate, recover_owner, retire_authenticator,
-                     rotate_shared_password)
+                     retire_demo, rotate_shared_password)
     try:
         _quiet(migrate.main)
     except Exception as exc:
@@ -123,6 +123,7 @@ def run_tasks() -> None:
         ("test sign-in off", _test_sign_in_off),
         ("shared test password", rotate_shared_password.main),
         ("demo accounts", demo_public.main),
+        ("demo accounts off", retire_demo.main),
         ("authenticator app", retire_authenticator.main),
         ("first owner", bootstrap_owner.main),
         ("menu", _seed_menu),
@@ -140,7 +141,10 @@ def run_tasks() -> None:
         log.exception("Sign-in report could not be written.")
     # The made-up trade on staging, topped up a minute later in its own
     # process so it never slows the first requests.
-    if os.environ.get("ENVIRONMENT", "").strip().lower() == "staging":
+    # Only while a demo is switched on (1.42.0): with the demo off, no more
+    # invented sales are added.
+    from app.core.config import settings
+    if os.environ.get("ENVIRONMENT", "").strip().lower() == "staging" and settings.demo_on:
         time.sleep(60)
         subprocess.Popen([sys.executable, "-m", "app.demo_data"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 

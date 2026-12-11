@@ -25,11 +25,11 @@ import { api, ApiError, serverWaking } from '../services/api'
 import Icon from '../components/Icon.vue'
 import AuthLayout from '../components/auth/AuthLayout.vue'
 import PasswordInput from '../components/auth/PasswordInput.vue'
-import { install } from '../services/install'
 import { reachable } from '../services/offline'
 import { loadDevice, passes } from '../services/offlineDevice'
 import PinPad from '../components/auth/PinPad.vue'
 import ConnectionStatus from '../components/auth/ConnectionStatus.vue'
+import InstallBanner from '../components/InstallBanner.vue'
 import { retryNow } from '../services/connection'
 import {
   checkTill, passkeySignIn, passkeysPossible, pinSignIn, till, tillStaff, type TillPerson,
@@ -383,7 +383,7 @@ async function submit() {
     <div class="extras">
       <RouterLink v-if="!reachable && passes.length" to="/offline-unlock" class="secondary"
         @click="session.needsOfflineUnlock.value = true"><Icon name="alert" :size="18" /> Offline sign-in</RouterLink>
-      <RouterLink v-if="!install.installed.value" to="/install" class="install"><Icon name="phone" :size="16" /> Install the app on this device</RouterLink>
+      <InstallBanner />
     </div>
   </AuthLayout>
 
@@ -466,9 +466,6 @@ async function submit() {
 .trust input { width: 20px; height: 20px; margin-top: 2px; flex: none; }
 .trust small { display: block; font-weight: 400; color: var(--muted); font-size: .8rem; margin-top: .15rem; }
 .extras { display: grid; gap: .4rem; }
-.install { display: inline-flex; align-items: center; justify-content: center; gap: .4rem; min-height: 40px;
-  color: var(--muted); font-size: .85rem; text-decoration: none; }
-.install:hover { color: var(--green-deep); }
 .demo-list { list-style: none; padding: 0 !important; display: grid; gap: .35rem; }
 .demo-list li { display: flex; flex-wrap: wrap; gap: .3rem .8rem; align-items: baseline; }
 .demo-list .kind { font-weight: 600; color: var(--ink); min-width: 7em; }

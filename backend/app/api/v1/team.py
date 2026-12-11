@@ -280,6 +280,12 @@ def _profile(db: Session, viewer: User, t: User) -> dict:
         "can": _actions(db, viewer, t),
         "is_me": me,
     })
+    # Personal details: the person themselves, and those who look after staff
+    # (they may need the emergency contact).
+    if me or _can(viewer, "staff.manage", "hr.view", "hr.manage"):
+        out["details"] = _details_of(t)
+    if me:
+        out["can_edit_work"] = _can(viewer, "staff.manage", "hr.manage") and e is not None
     if me or _can(viewer, "staff.manage", "security.manage"):
         out["suspended_reason"] = t.suspended_reason
         out["archived_at"] = t.archived_at.isoformat() if t.archived_at else None
@@ -307,17 +313,94 @@ def my_profile(user: User = Depends(current_user), db: Session = Depends(get_db)
 
 class MyProfileIn(BaseModel):
     # Only what a person may change about themselves. Role, pay, status and
-    # employee number are not here, so they cannot be sent.
+    # employee number are not here, so they cannot be sent. Email has its own
+    # confirmed change (old and new address), under Security.
+    name: str | None = Field(default=None, max_length=80)
     phone: str | None = Field(default=None, max_length=24)
+    details: dict[str, str] | None = None
+    # Job title and department: only for someone who manages staff (they can
+    # already change them for anyone in Staff), so an owner edits their own.
+    job_title: str | None = Field(default=None, max_length=60)
+    department: str | None = Field(default=None, max_length=40)
     notify: dict[str, bool] | None = None
+
+
+# Personal details anyone keeps about themselves (1.42.0), with their limits.
+DETAIL_FIELDS = {
+    "preferred_name": 40, "alt_phone": 24, "address": 160, "town": 60,
+    "date_of_birth": 10, "emergency_name": 80, "emergency_phone": 24, "emergency_relation": 40,
+}
+
+
+def _details_of(t: User) -> dict:
+    try:
+        prefs = json.loads(t.preferences or "{}")
+    except ValueError:
+        prefs = {}
+    saved = prefs.get("details") or {}
+    return {k: str(saved.get(k, "") or "") for k in DETAIL_FIELDS}
+
+
+def _clean_phone(raw: str) -> str:
+    return "".join(ch for ch in raw if ch.isdigit() or ch in "+ ").strip()
 
 
 @router.put("/profile/me")
 def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
     changes_before, changes_after = {}, {}
+    e = _employees_by_user(db, [user.id]).get(user.id)
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if len(name) < 3:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Your full name needs at least 3 letters.")
+        if name != user.name:
+            changes_before["name"], changes_after["name"] = user.name, name
+            user.name = name
+            if e:
+                e.name = name
+    if body.details is not None:
+        current = _details_of(user)
+        wanted = dict(current)
+        for key, value in body.details.items():
+            if key not in DETAIL_FIELDS:
+                continue
+            value = " ".join(str(value or "").split())[:DETAIL_FIELDS[key]]
+            if key in ("alt_phone", "emergency_phone"):
+                value = _clean_phone(value)
+            if key == "date_of_birth" and value:
+                try:
+                    born = date.fromisoformat(value)
+                except ValueError:
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Give the date of birth as a date.")
+                if not (date(1900, 1, 1) <= born <= date.today()):
+                    raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That date of birth is not possible.")
+            wanted[key] = value
+        if wanted != current:
+            try:
+                prefs = json.loads(user.preferences or "{}")
+            except ValueError:
+                prefs = {}
+            prefs["details"] = wanted
+            user.preferences = json.dumps(prefs)
+            changed = [k for k in DETAIL_FIELDS if wanted[k] != current[k]]
+            changes_before["details"] = {k: current[k] for k in changed}
+            changes_after["details"] = {k: wanted[k] for k in changed}
+    if body.job_title is not None or body.department is not None:
+        if not _can(user, "staff.manage", "hr.manage"):
+            raise HTTPException(status.HTTP_403_FORBIDDEN,
+                                "Your job title and department are changed by an owner or manager.")
+        if not e:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "You are not on the staff list yet. Add yourself under Staff first.")
+        for field in ("job_title", "department"):
+            value = getattr(body, field)
+            if value is not None:
+                value = " ".join(value.split())
+                if value != getattr(e, field):
+                    changes_before[field], changes_after[field] = getattr(e, field), value
+                    setattr(e, field, value)
     if body.phone is not None:
-        phone = "".join(ch for ch in body.phone if ch.isdigit() or ch in "+ ").strip()
-        e = _employees_by_user(db, [user.id]).get(user.id)
+        phone = _clean_phone(body.phone)
         old = e.phone if e and e.phone else user.phone
         if phone != old:
             changes_before["phone"], changes_after["phone"] = old, phone

@@ -1275,6 +1275,21 @@ export interface Profile extends TeamCard {
   suspended_reason?: string
   archived_at?: string | null
   preferences?: { notify: Record<string, boolean>; labels: Record<string, string> }
+  /** Personal details (1.42.0): for the person themselves and those who look after staff. */
+  details?: PersonalDetails
+  /** The person may edit their own job title and department (owners and managers). */
+  can_edit_work?: boolean
+}
+
+export interface PersonalDetails {
+  preferred_name: string
+  alt_phone: string
+  address: string
+  town: string
+  date_of_birth: string
+  emergency_name: string
+  emergency_phone: string
+  emergency_relation: string
 }
 
 export interface Notice {

@@ -26,6 +26,7 @@ import Icon from './Icon.vue'
 import AccountMenu from './AccountMenu.vue'
 import Avatar from './Avatar.vue'
 import logoMark from '../assets/logo-mark.png'
+import InstallBanner from './InstallBanner.vue'
 import { homeFor, type HomeKind } from '../services/home'
 import { lastSyncError, reachable, syncing, waiting } from '../services/offline'
 import { applyUpdate, busy as saleOpen, updateReady } from '../services/appUpdate'
@@ -396,6 +397,7 @@ function goBack() {
       </p>
 
       <main class="page">
+        <InstallBanner compact class="shell-install" />
         <slot />
       </main>
     </div>
@@ -403,6 +405,7 @@ function goBack() {
 </template>
 
 <style scoped>
+.shell-install { margin-bottom: 1rem; }
 .shell { display: grid; grid-template-columns: 252px minmax(0, 1fr); min-height: 100vh; }
 
 /* ---- the connection chip ---- */
