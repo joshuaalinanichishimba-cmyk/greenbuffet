@@ -56,7 +56,7 @@ const pinReady = computed(() => !!chosen.value || pinAccount.value.trim().length
 async function setUpTill() {
   const t = await checkTill()
   if (!t?.quick_login) return
-  mode.value = 'pin'
+  // Password sign-in is the default, especially for newly registered staff.
   if (t.staff_list) {
     try { staff.value = await tillStaff() } catch { staff.value = [] }
   }
@@ -91,7 +91,7 @@ async function withPasskey() {
   try {
     finish(await passkeySignIn())
   } catch (e) {
-    error.value = e instanceof ApiError ? explain(e, 'That did not work.') : (e as Error).message
+    error.value = e instanceof ApiError ? explain(e, 'Device sign-in was unsuccessful. Use your password.') : ((e instanceof Error ? e.message : 'Device sign-in was unsuccessful.') + ' You can always sign in with your password.')
   } finally {
     busy.value = false
   }
@@ -318,6 +318,7 @@ async function submit() {
                autocapitalize="off" spellcheck="false" required :aria-invalid="emailBad ? 'true' : undefined"
                aria-describedby="email-msg" @blur="emailTouched = true" />
       </div>
+      <p class="muted-note">New staff without email: use your one-time access code to choose a password before signing in.</p>
       <PasswordInput id="password" v-model="password" label="Password" autocomplete="current-password" />
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
       <button class="primary" :disabled="busy || !email || !password">
@@ -327,15 +328,15 @@ async function submit() {
         <span>The server is starting after a quiet spell. This can take up to a minute; keep this page open.</span></p>
       <nav class="signin-links" aria-label="Sign-in assistance">
         <RouterLink to="/forgot-password" class="forgot">Forgot your password or PIN?</RouterLink>
-        <RouterLink to="/activate" class="forgot">First time? Activate your account</RouterLink>
+        <RouterLink to="/activate" class="forgot">New staff? Activate with your access code</RouterLink>
       </nav>
     </form>
 
     <div v-if="canPasskey && mode === 'password'" class="passkey">
       <button type="button" class="secondary-btn" :disabled="busy" @click="withPasskey">
-        <Icon name="phone" :size="18" /> Use your device to sign in securely
+        <Icon name="phone" :size="18" /> Sign in with Face ID, fingerprint or device PIN
       </button>
-      <p class="muted-note">Fingerprint, face or your device’s PIN, if you have set up a passkey.</p>
+      <p class="muted-note">Already set up a passkey? Use this option. New staff should activate their account or sign in with a password first, then add a passkey under Profile → Security.</p>
     </div>
 
     <section class="signin-support" aria-label="Sign-in support and app installation">
@@ -345,7 +346,7 @@ async function submit() {
       <ul>
         <li>Forgot your password: use <b>Forgot your password or PIN?</b> above. With an email address, the link goes there; without one, your manager is told.</li>
         <li>No email, or no access to it any more: ask your manager or an owner. They check who you are and give you a one-time access code.</li>
-        <li>New here: use <b>First time? Use your access code</b> with the code your manager gave you.</li>
+        <li>New here: use <b>New staff? Activate with your access code</b> with the code your manager gave you.</li>
         <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
       </ul>
     </details>
