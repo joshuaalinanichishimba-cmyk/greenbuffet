@@ -118,15 +118,18 @@ def run_tasks() -> None:
         log.exception("Start-up stopped: the database could not be brought up to date.")
         readiness.failed(f"database update failed: {type(exc).__name__}")
         return
+    from app.core.config import settings
+    live = settings.SYSTEM_LIVE or settings.ENVIRONMENT == "production"
     steps = [
         ("owner recovery", recover_owner.main),
         ("test sign-in off", _test_sign_in_off),
         ("shared test password", rotate_shared_password.main),
-        ("demo accounts", demo_public.main),
         ("authenticator app", retire_authenticator.main),
         ("first owner", bootstrap_owner.main),
         ("menu", _seed_menu),
     ]
+    if not live and settings.ENVIRONMENT in ("demo", "staging"):
+        steps.append(("demo accounts", demo_public.main))
     for name, fn in steps:
         try:
             _quiet(fn)
@@ -140,7 +143,7 @@ def run_tasks() -> None:
         log.exception("Sign-in report could not be written.")
     # The made-up trade on staging, topped up a minute later in its own
     # process so it never slows the first requests.
-    if os.environ.get("ENVIRONMENT", "").strip().lower() == "staging":
+    if not live and settings.ENVIRONMENT == "staging":
         time.sleep(60)
         subprocess.Popen([sys.executable, "-m", "app.demo_data"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
