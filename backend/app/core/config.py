@@ -278,7 +278,7 @@ class Settings(BaseSettings):
 
     @property
     def demo_link_on(self) -> bool:
-        return len(self.DEMO_LINK_KEY.strip()) >= 24 and self.ENVIRONMENT != "production"
+        return len(self.DEMO_LINK_KEY.strip()) >= 24 and self.ENVIRONMENT != "production" and not self.SYSTEM_LIVE
 
     @property
     def demo_public_on(self) -> bool:
