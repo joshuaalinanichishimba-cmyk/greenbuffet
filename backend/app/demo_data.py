@@ -327,7 +327,7 @@ def _clocking(db, d: date, today: bool) -> None:
 
 
 def main() -> int:
-    if settings.ENVIRONMENT not in ("demo", "staging"):
+    if settings.SYSTEM_LIVE or settings.ENVIRONMENT not in ("demo", "staging"):
         print("Refused: this only runs on the online demo or staging (ENVIRONMENT=demo or staging). "
               "It would put made-up sales in real books.")
         return 1
