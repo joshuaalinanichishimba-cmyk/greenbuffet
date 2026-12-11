@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.core.database import SessionLocal, engine
 from app.core.permissions import RETIRED_ROLES, DEFAULT_ROLES, PERMISSION_CATALOGUE
 from app.core.schema_update import (
-    add_missing_columns, ensure_unique_indexes, keep_ledger_totals, keep_retired, protect_audit_log,
+    add_missing_columns, ensure_unique_indexes, keep_ledger_totals, keep_retired, protect_audit_log, relax_columns,
 )
 from app.core.security import generate_temp_password, hash_password
 from app.models.access import Permission, Role, RolePermission, Setting, User
@@ -90,6 +90,9 @@ def seed(owner_email: str = "owner@greenbuffet.zm", owner_password: str | None =
     # A stage that adds a column to a table that already exists needs this;
     # create_all alone would leave the old table as it was.
     changed = add_missing_columns(engine)
+    relaxed = relax_columns(engine)
+    if relaxed:
+        print(f"Optional fields repaired: {', '.join(relaxed)}")
     protect_audit_log(engine)
     ensure_unique_indexes(engine)
     # The ledger summary's triggers, and its first fill from the journal.
