@@ -282,7 +282,7 @@ class Settings(BaseSettings):
 
     @property
     def demo_public_on(self) -> bool:
-        return len(self.DEMO_PUBLIC_PASSWORD.strip()) >= 10 and self.ENVIRONMENT != "production"
+        return len(self.DEMO_PUBLIC_PASSWORD.strip()) >= 10 and self.ENVIRONMENT != "production" and not self.SYSTEM_LIVE
 
     @property
     def demo_on(self) -> bool:
@@ -292,7 +292,7 @@ class Settings(BaseSettings):
     @property
     def two_step_paused(self) -> bool:
         """Whether the second sign-in step is switched off. Never in production."""
-        return self.TWO_STEP_PAUSED and self.ENVIRONMENT != "production"
+        return self.TWO_STEP_PAUSED and self.ENVIRONMENT != "production" and not self.SYSTEM_LIVE
 
     @property
     def test_sign_in_allowed(self) -> bool:
