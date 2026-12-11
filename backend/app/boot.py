@@ -108,6 +108,39 @@ def sign_in_report() -> None:
                     ", ".join(f"{r} {n}" for r, n in sorted(by_role)), no_email)
 
 
+def _archive_sample_accounts() -> None:
+    """Archive only accounts with explicit demo provenance and a known sample
+    identity. Keep owners, real staff, and all linked financial/audit history."""
+    from datetime import datetime, timezone
+    from sqlalchemy import select
+    from app.core.database import SessionLocal
+    from app.models.access import User
+    from app.services.accounts import end_sessions
+    from app.services.audit import record
+    sample_emails = {
+        "manager@greenbuffet.zm", "accountant@greenbuffet.zm",
+        "cashier@greenbuffet.zm", "bupe@greenbuffet.zm",
+        "kitchen@greenbuffet.zm", "ruth@greenbuffet.zm",
+        "it@greenbuffet.zm", "analyst@greenbuffet.zm",
+    }
+    with SessionLocal() as db:
+        rows = db.scalars(select(User).where(
+            User.created_by == "demo", User.role_id != "owner",
+            User.email.in_(sample_emails), User.archived_at.is_(None))).all()
+        count = 0
+        for u in rows:
+            if u.name.strip().lower() in ("maria mwanza", "elizabeth banda"):
+                continue
+            u.is_active = False
+            u.archived_at = datetime.now(timezone.utc)
+            u.token_version = (u.token_version or 0) + 1
+            end_sessions(db, u, "Sample account archived", "System")
+            record(db, "System", "security", "Sample account archived", u.name, u.id)
+            count += 1
+        db.commit()
+        log.info("Sample account cleanup: %d explicitly identified demo accounts archived.", count)
+
+
 def run_tasks() -> None:
     started = time.monotonic()
     from app import (bootstrap_owner, demo_public, migrate, recover_owner, retire_authenticator,
@@ -128,6 +161,8 @@ def run_tasks() -> None:
         ("first owner", bootstrap_owner.main),
         ("menu", _seed_menu),
     ]
+    if live:
+        steps.append(("archive sample accounts", _archive_sample_accounts))
     if not live and settings.ENVIRONMENT in ("demo", "staging"):
         steps.append(("demo accounts", demo_public.main))
     for name, fn in steps:
