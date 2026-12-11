@@ -196,12 +196,10 @@ def wants_cookie(request: Request) -> bool:
 
 
 def set_session_cookie(response, request: Request, token: str, expires) -> None:
-    from datetime import datetime, timezone
     from app.core.config import settings
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https" \
         or settings.ENVIRONMENT == "production"
-    seconds = max(0, int((expires - datetime.now(timezone.utc)).total_seconds()))
-    response.set_cookie(COOKIE_NAME, token, max_age=seconds, path="/api/", httponly=True, secure=secure,
+    response.set_cookie(COOKIE_NAME, token, path="/api/", httponly=True, secure=secure,
                         samesite="strict")
 
 
@@ -241,6 +239,17 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         session = db.get(UserSession, sid)
         if not session or session.user_id != user.id or session.ended_at is not None:
             raise HTTPException(status.HTTP_401_UNAUTHORIZED, "This device was signed out. Sign in again.")
+        from datetime import datetime, timedelta, timezone
+        moment = datetime.now(timezone.utc)
+        last_active = session.last_active_at or session.started_at
+        if last_active.tzinfo is None:
+            last_active = last_active.replace(tzinfo=timezone.utc)
+        if moment - last_active >= timedelta(minutes=5):
+            session.ended_at = moment
+            session.end_reason = "Inactivity timeout"
+            session.ended_by = "System"
+            db.commit()
+            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired after inactivity. Sign in again.")
         # Locked at the counter: refused here, not only hidden on screen, so
         # nobody can carry on under someone else's name.
         if session.locked_at and not path.endswith(LOCKED_MAY):
