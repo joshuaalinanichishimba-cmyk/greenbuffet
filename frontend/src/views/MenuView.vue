@@ -146,14 +146,6 @@ async function addSection() {
         <b>{{ soldOut }}</b>
         <span>Sold out right now</span>
       </article>
-      <article class="card">
-        <b>{{ groups.length }}</b>
-        <span>Choice groups</span>
-      </article>
-      <article class="card">
-        <b>{{ ingredients.length }}</b>
-        <span>Ingredients</span>
-      </article>
     </section>
 
     <ProductEditor
@@ -203,16 +195,14 @@ async function addSection() {
     <p v-if="loading" class="muted">Loading…</p>
     <p v-else-if="!shown.length" class="muted">Nothing here yet.</p>
 
-    <div v-else class="table-wrap">
+    <div v-else class="table-wrap menu-list">
       <table>
         <thead>
           <tr>
             <th>Item</th>
             <th>Section</th>
             <th>Price</th>
-            <th>Ingredients</th>
-            <th>Choices</th>
-            <th>State</th>
+            <th>Availability</th>
             <th v-if="mayEdit"></th>
           </tr>
         </thead>
@@ -222,25 +212,9 @@ async function addSection() {
               <b>{{ p.name }}</b>
               <small class="muted">{{ p.code }}</small>
             </td>
-            <td>{{ p.category_name }}</td>
-            <td class="num">{{ kwacha(p.price_ngwee) }}</td>
-            <td class="num">
-              <template v-if="p.recipe_cost_ngwee">
-                {{ kwacha(p.recipe_cost_ngwee) }}
-                <small class="muted">
-                  <template v-if="p.option_groups.length">plus what the choices use</template>
-                  <template v-else>{{ Math.round(((p.price_ngwee - p.recipe_cost_ngwee) / p.price_ngwee) * 100) }}% margin</template>
-                </small>
-              </template>
-              <small v-else class="muted">no recipe</small>
-            </td>
-            <td>
-              <template v-if="p.option_groups.length">
-                {{ p.option_groups.map((g) => g.name).join(', ') }}
-              </template>
-              <small v-else class="muted">none</small>
-            </td>
-            <td>
+            <td class="category-cell">{{ p.category_name }}</td>
+            <td class="num price-cell">{{ kwacha(p.price_ngwee) }}</td>
+            <td class="state-cell">
               <span v-if="!p.is_active" class="tag off">Retired</span>
               <span v-else-if="p.is_available" class="tag">On sale</span>
               <span v-else class="tag off">Sold out</span>
@@ -281,5 +255,23 @@ async function addSection() {
 .num { white-space: nowrap; }
 td small { display: block; font-size: 0.76rem; }
 tr.retired { opacity: 0.6; }
-.actions { display: flex; gap: 0.35rem; flex-wrap: wrap; min-width: 13rem; }
+.actions { display: flex; gap: 0.35rem; flex-wrap: wrap; min-width: 0; }
+.menu-list { min-width: 0; }
+.menu-list table { width: 100%; min-width: 0; }
+.menu-list td:first-child { overflow-wrap: anywhere; }
+@media (max-width: 1000px) {
+  .menu-list { overflow: visible; border: 0; background: transparent; }
+  .menu-list table, .menu-list tbody { display: block; width: 100%; }
+  .menu-list thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .menu-list tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.4rem 0.8rem; padding: 0.85rem; margin-bottom: 0.65rem; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .menu-list td { padding: 0; border: 0; text-align: left; min-width: 0; }
+  .menu-list td:first-child { grid-column: 1; grid-row: 1; }
+  .menu-list .price-cell { grid-column: 2; grid-row: 1; text-align: right; font-weight: 700; }
+  .menu-list .category-cell { grid-column: 1; grid-row: 2; color: var(--muted); }
+  .menu-list .state-cell { grid-column: 2; grid-row: 2; text-align: right; }
+  .menu-list .actions { grid-column: 1 / -1; padding-top: 0.45rem; }
+  .menu-list .actions button { min-height: 40px; }
+  .toolbar .field { flex: 1 1 9rem; min-width: 0; }
+  .new-section { flex-wrap: wrap; }
+}
 </style>
