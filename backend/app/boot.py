@@ -151,6 +151,13 @@ def run_tasks() -> None:
         log.exception("Start-up stopped: the database could not be brought up to date.")
         readiness.failed(f"database update failed: {type(exc).__name__}")
         return
+    # The one-time production data cleanup: only when DATA_CLEANUP asks for
+    # it, before any other step, while the API still answers "starting".
+    try:
+        from app import data_cleanup
+        data_cleanup.main()
+    except Exception:
+        log.exception("Data cleanup could not run (nothing was changed).")
     from app.core.config import settings
     live = settings.SYSTEM_LIVE or settings.ENVIRONMENT == "production"
     steps = [

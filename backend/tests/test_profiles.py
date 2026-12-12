@@ -135,17 +135,23 @@ def test_restricted_staff_profile_sections(owner, role):
 
 # ---- 3-5. presence follows the heartbeat, not the session ------------------------
 
+def test_idle_for_five_minutes_ends_the_session(owner):
+    """Nobody has touched it for five minutes or more: the session ends (the
+    five-minute inactivity rule), so it shows as offline, never "away"."""
+    c = make_user(owner, "cashier")
+    sid = sid_of(c["token"])
+    assert api("POST", "/presence/heartbeat", c["token"], json={"active": True}).status_code == 200
+    age_session(sid, last_active_at=datetime.now(timezone.utc) - timedelta(minutes=30))
+    assert api("POST", "/presence/heartbeat", c["token"], json={"active": False}).status_code == 401
+    assert api("GET", f"/team/{c['id']}", owner).json()["presence"]["status"] == "offline"
+
+
 def test_presence_follows_real_connection(owner):
     c = make_user(owner, "cashier")
     sid = sid_of(c["token"])
     status = lambda: api("GET", f"/team/{c['id']}", owner).json()["presence"]["status"]  # noqa: E731
     assert api("POST", "/presence/heartbeat", c["token"], json={"active": True}).status_code == 200
     assert status() == "online"
-
-    # Connected, but nobody has touched it for longer than the away time.
-    age_session(sid, last_active_at=datetime.now(timezone.utc) - timedelta(minutes=30))
-    api("POST", "/presence/heartbeat", c["token"], json={"active": False})
-    assert status() == "away"
 
     # The heartbeat stopped five minutes ago: a dropped network or load shedding.
     age_session(sid, last_seen_at=datetime.now(timezone.utc) - timedelta(minutes=5))
