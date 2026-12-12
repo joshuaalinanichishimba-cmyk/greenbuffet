@@ -90,7 +90,8 @@ MARKER = "maintenance.data_cleanup"
 # Tables whose rows change with ordinary background use; left out of the
 # fingerprint so a sign-in between the dry run and the run doesn't block it.
 VOLATILE = {"user_sessions", "login_attempts", "rate_counts", "idempotency_keys", "notifications",
-            "email_messages", "email_challenges", "auth_challenges", "security_events"}
+            "email_messages", "email_challenges", "auth_challenges", "security_events", "offline_events",
+            "audit_log"}
 
 
 class Refused(Exception):
@@ -159,6 +160,11 @@ def plan(c: Connection) -> dict:
     users = c.execute(text("SELECT role_id, count(*) FROM users WHERE NOT (id = ANY(:k)) GROUP BY role_id"),
                       {"k": kept_ids}).all()
     p["users_removed"] = {r[0]: r[1] for r in users}
+    # The staff list as it stands (names and numbers only), so it can be seen
+    # which records belong to the two kept people.
+    p["employees_list"] = [dict(r) for r in c.execute(text(
+        "SELECT e.number, e.name, e.job_title, u.role_id AS account_role, (e.user_id = ANY(:k)) AS linked_to_kept "
+        "FROM employees e LEFT JOIN users u ON u.id = e.user_id ORDER BY e.number"), {"k": kept_ids}).mappings()]
     p["employees_removed"] = _count(c, "employees", "WHERE user_id IS NULL OR NOT (user_id = ANY(:k))", k=kept_ids)
     p["employees_kept"] = _count(c, "employees", "WHERE user_id = ANY(:k)", k=kept_ids)
     for t in ("passkey_credentials", "trusted_devices", "analytics_layouts"):
