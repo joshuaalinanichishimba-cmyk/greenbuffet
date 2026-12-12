@@ -34,6 +34,11 @@ class Document(Base, TimestampMixin):
     # Small compressed account avatars only; durable even on ephemeral hosts.
     avatar_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     thumb_path: Mapped[str | None] = mapped_column(String(240), nullable=True)
+    # The file itself, when no separate file storage is set up (1.46.0). The
+    # hosted server's disk is wiped at every deploy, so a file kept only
+    # there was lost; here it survives deploys and is in every backup.
+    content_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
+    thumb_bytes: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True, deferred=True)
     media_type: Mapped[str] = mapped_column(String(80), default="", nullable=False)
     size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     note: Mapped[str] = mapped_column(String(300), default="", nullable=False)

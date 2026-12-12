@@ -204,3 +204,32 @@ class RateCount(Base):
     bucket: Mapped[str] = mapped_column(String(200), primary_key=True)
     hits: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     window_end: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+
+
+class BackupRecord(Base):
+    """One backup taken from the system (1.46.0): what, when, by whom, its
+    checksum, and what has been proved about it. The file itself is never
+    kept on the server: it goes to the owner who took it, encrypted."""
+
+    __tablename__ = "backup_records"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    reference: Mapped[str] = mapped_column(String(24), unique=True, nullable=False)   # GB-BKP-20261212-0001
+    kind: Mapped[str] = mapped_column(String(16), default="manual", nullable=False)   # manual, before_maintenance
+    status: Mapped[str] = mapped_column(String(16), nullable=False)   # running, created, verified, restore_tested, failed
+    started_by: Mapped[str] = mapped_column(String(80), nullable=False)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    app_version: Mapped[str] = mapped_column(String(16), default="", nullable=False)
+    schema_head: Mapped[str] = mapped_column(String(32), default="", nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    sha256: Mapped[str] = mapped_column(String(64), default="", nullable=False)
+    tables: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    rows: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    destination: Mapped[str] = mapped_column(String(160), default="", nullable=False)
+    note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    failure: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    verified_by: Mapped[str] = mapped_column(String(80), default="", nullable=False)
+    restore_tested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    restore_report: Mapped[str] = mapped_column(Text, default="", nullable=False)

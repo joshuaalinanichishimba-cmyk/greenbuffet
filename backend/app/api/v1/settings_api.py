@@ -434,13 +434,9 @@ def upload(
     )
     name = f"{doc.id}{ALLOWED[media_type]}"
     doc.path = f"{attached_to}/{name}"
+    from app.services import filestore
     try:
-        if object_storage.enabled():
-            object_storage.put(doc.path, content, media_type)
-        else:
-            folder = UPLOADS / attached_to
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / name).write_bytes(content)
+        filestore.save(doc, content, media_type)
     except Exception:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage is temporarily unavailable. Please try again.")
 
@@ -456,15 +452,10 @@ def upload(
             image.thumbnail((480, 480))
             if image.mode not in ("RGB", "L"):
                 image = image.convert("RGB")
-            thumb_name = f"{doc.id}-small.jpg"
-            thumb_path = f"{attached_to}/{thumb_name}"
-            if object_storage.enabled():
-                buffer = BytesIO()
-                image.save(buffer, "JPEG", quality=82)
-                object_storage.put(thumb_path, buffer.getvalue(), "image/jpeg")
-            else:
-                image.save(folder / thumb_name, "JPEG", quality=82)
-            doc.thumb_path = thumb_path
+            doc.thumb_path = f"{attached_to}/{doc.id}-small.jpg"
+            buffer = BytesIO()
+            image.save(buffer, "JPEG", quality=82)
+            filestore.save_thumb(doc, buffer.getvalue())
         except Exception:
             # A thumbnail is a convenience; the original is what matters.
             doc.thumb_path = None
@@ -496,27 +487,25 @@ def read_file(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found.")
     if not _is_dish_photo(doc) and not _sees_all_documents(user):
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"{user.role.label} accounts cannot open this file.")
-    relative = doc.thumb_path if (thumb and doc.thumb_path) else doc.path
-    media = "image/jpeg" if (thumb and doc.thumb_path) else doc.media_type
-    if object_storage.enabled():
-        try:
-            content = object_storage.get(relative)
-        except Exception:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage is temporarily unavailable.")
-        if content is not None:
-            if len(content) > MAX_BYTES:
-                raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Stored file exceeds the download limit.")
-            from urllib.parse import quote
-            return Response(content, media_type=media, headers={
-                "Content-Disposition": "attachment; filename*=UTF-8''" + quote(doc.name, safe=""),
-                "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
-            })
-    full = UPLOADS / relative
-    # Never let a stored path reach outside the uploads folder.
-    if not full.resolve().is_relative_to(UPLOADS.resolve()) or not full.exists():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "That file is no longer on disk.")
-    media = "image/jpeg" if (thumb and doc.thumb_path) else doc.media_type
-    return FileResponse(full, media_type=media, filename=doc.name)
+    from app.services import filestore
+    use_thumb = bool(thumb and doc.thumb_path)
+    media = "image/jpeg" if use_thumb else doc.media_type
+    try:
+        content = filestore.load(doc, UPLOADS, thumb=use_thumb)
+        if content is None and use_thumb:
+            content, media = filestore.load(doc, UPLOADS), doc.media_type
+    except Exception:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "File storage is temporarily unavailable.")
+    if content is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That file is no longer available.")
+    if len(content) > MAX_BYTES * 2:
+        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Stored file exceeds the download limit.")
+    from urllib.parse import quote
+    return Response(content, media_type=media, headers={
+        "Content-Disposition": ("inline" if media.startswith("image/") else "attachment")
+        + "; filename*=UTF-8''" + quote(doc.name, safe=""),
+        "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff",
+    })
 
 
 @router.delete("/files/{file_id}", status_code=status.HTTP_204_NO_CONTENT)

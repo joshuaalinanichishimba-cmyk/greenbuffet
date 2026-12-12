@@ -1,7 +1,7 @@
 from fastapi import APIRouter
 
 from app.api.v1 import (
-    admin, auth, books, customers, dashboard,
+    admin, auth, backups, books, customers, dashboard,
     home, health, kitchen, menu, people, reports,
     analytics, banking, devices, expenses, hours, it, lenco, offline, owner, rota, safety, sales, settings_api, stock, team,
     staffauth, passkeys,
@@ -35,4 +35,5 @@ api_router.include_router(customers.router)
 api_router.include_router(dashboard.router)
 api_router.include_router(home.router)
 api_router.include_router(team.router)
+api_router.include_router(backups.router)
 api_router.include_router(it.router)

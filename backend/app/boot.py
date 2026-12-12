@@ -176,6 +176,8 @@ def run_tasks() -> None:
     # staff record, so nobody is told they are "not on the staff list".
     from app.services import staffrecord
     steps.append(("staff records", staffrecord.main))
+    from app.api.v1 import backups as backup_api
+    steps.append(("backup reminder", backup_api.overdue_notice))
     for name, fn in steps:
         try:
             _quiet(fn)

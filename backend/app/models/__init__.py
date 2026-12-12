@@ -29,7 +29,7 @@ from app.models.staffauth import AuthChallenge, HelpRequest, PasskeyCredential  
 from app.models.analytics import AlertRule, AnalyticsAlert, AnalyticsLayout, AnalyticsTarget  # noqa: F401
 from app.models.ops import (  # noqa: F401
     AccountingTask,
-    CaseNote, ErrorRecord, FeatureControl, Incident, RepairRun, SecurityEvent, Ticket,
+    BackupRecord, CaseNote, ErrorRecord, FeatureControl, Incident, RepairRun, SecurityEvent, Ticket,
 )
 from app.models.stock import (  # noqa: F401
     Purchase, PurchaseLine, StockLevel, StockMove, Supplier, SupplierPayment,

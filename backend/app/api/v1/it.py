@@ -119,7 +119,13 @@ def _kitchen_link() -> dict:
                   connected=watching)
 
 
-def _backups() -> dict:
+def _backups(db: Session | None = None) -> dict:
+    if db is not None:
+        from app.api.v1.backups import summary
+        s = summary(db)
+        state = {"operational": "operational", "verification_required": "degraded"}.get(s["state"], "critical")
+        return _check("backups", "Backups", state, s["words"] + " Render's point-in-time recovery is checked in Render.",
+                      last=s["last"]["finished_at"] if s["last"] else None)
     from app.api.v1.settings_api import BACKUPS
     files = sorted(BACKUPS.glob("*.dump"), key=lambda p: p.stat().st_mtime, reverse=True) if BACKUPS.exists() else []
     if not files:
@@ -208,7 +214,7 @@ def _counts(db: Session) -> dict:
 
 @router.get("/it/overview")
 def overview(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict:
-    checks = [_database(db), _books(db), _kitchen_link(), _backups(), _frontend()] + _configuration()
+    checks = [_database(db), _books(db), _kitchen_link(), _backups(db), _frontend()] + _configuration()
     counts = _counts(db)
     worst = "operational"
     for c in checks:
@@ -267,6 +273,16 @@ CHECKS: dict[str, tuple[str, str, str | None]] = {
                               "Housekeeping only.", "close_expired_sessions"),
     "old_open_tills": ("Tills open for more than 24 hours",
                        "Someone forgot to close. A manager should count and close it.", None),
+    "accounts_without_staff_record": ("Active accounts with no staff record",
+                                      "These people cannot clock in, ask for leave or be paid until their account has "
+                                      "a staff record. The repair makes or links it.", "repair_staff_records"),
+    "staff_records_out_of_step": ("Staff records out of step with their account",
+                                  "An archived or suspended account whose staff record is still active, or the "
+                                  "other way round, or a different name on each. Shown for checking; change it "
+                                  "on the person's profile.", None),
+    "duplicate_staff_names": ("Two or more unlinked staff records with the same name",
+                              "The repair cannot tell which one belongs to the account. An owner links the right "
+                              "one under Staff and archives the other.", None),
     "uploads_sharing_one_file": ("Uploaded files saved over one another before 1.35.0",
                                  "Before 1.35.0 every upload of one kind was saved under the same file name, so each "
                                  "replaced the one before: these records all show the last picture uploaded. The "
@@ -341,6 +357,36 @@ def _integrity(db: Session, key: str, limit: int = 50) -> list[dict]:
         rows = db.execute(select(Shift.id, Shift.opened_by, Shift.opened_at).where(
             Shift.closed_at.is_(None), Shift.opened_at < moment - timedelta(hours=24)).limit(limit)).all()
         return [{"id": i, "ref": who, "detail": f"Open since {at.astimezone(LUSAKA):%d %b %H:%M}"} for i, who, at in rows]
+    if key == "accounts_without_staff_record":
+        from app.models.people import Employee
+        linked = select(Employee.id).where(Employee.user_id == User.id)
+        rows = db.execute(select(User.id, User.name, User.role_id).where(
+            User.is_active.is_(True), User.archived_at.is_(None), ~linked.exists()).limit(limit)).all()
+        return [{"id": i, "ref": n, "detail": f"role {r}"} for i, n, r in rows]
+    if key == "staff_records_out_of_step":
+        from app.models.people import Employee
+        rows = db.execute(select(User.name, User.is_active, User.archived_at, Employee.name, Employee.is_active,
+                                 Employee.number).join(Employee, Employee.user_id == User.id).where(
+            ((User.is_active.is_(False) | User.archived_at.is_not(None)) & Employee.is_active.is_(True))
+            | (User.is_active.is_(True) & User.archived_at.is_(None) & Employee.is_active.is_(False))
+            | (User.name != Employee.name)).limit(limit)).all()
+        out = []
+        for un, ua, arch, en, ea, num in rows:
+            why = []
+            if (not ua or arch) and ea:
+                why.append("account off, staff record active")
+            if ua and not arch and not ea:
+                why.append("account on, staff record inactive")
+            if un != en:
+                why.append(f"names differ ({un} / {en})")
+            out.append({"ref": f"{num} {en}", "detail": "; ".join(why)})
+        return out
+    if key == "duplicate_staff_names":
+        from app.models.people import Employee
+        rows = db.execute(select(func.lower(func.trim(Employee.name)), func.count(Employee.id)).where(
+            Employee.user_id.is_(None), Employee.is_active.is_(True)).group_by(
+            func.lower(func.trim(Employee.name))).having(func.count(Employee.id) > 1).limit(limit)).all()
+        return [{"ref": n, "detail": f"{c} records"} for n, c in rows]
     if key == "uploads_sharing_one_file":
         from app.models.files import Document
         rows = db.execute(select(Document.id, Document.name, Document.path).where(
@@ -365,7 +411,7 @@ def integrity(db: Session = Depends(get_db), _: User = Depends(can_view)) -> lis
 def diagnostics(db: Session = Depends(get_db), user: User = Depends(can_view)) -> dict:
     """The full check: health, structure, configuration and every integrity check."""
     started = time.perf_counter()
-    results = [_database(db), _schema(db), _books(db), _kitchen_link(), _backups(), _frontend()] + _configuration()
+    results = [_database(db), _schema(db), _books(db), _kitchen_link(), _backups(db), _frontend()] + _configuration()
     for item in integrity(db, user):
         results.append(_check(f"integrity.{item['key']}", item["label"], item["status"],
                               f"{item['count']} found. {item['meaning']}" if item["count"] else "None found",
@@ -417,9 +463,13 @@ REPAIRS = {
                 "Owner accounts are excluded: owners do this for each other from the Team page.",
         "touches": "That account's devices",
     },
-    "run_backup": {
-        "label": "Take a database backup now", "risk": "moderate", "check": None,
-        "does": "Runs pg_dump into the backups folder, like scripts\\backup.ps1.", "touches": "Backups folder",
+    "repair_staff_records": {
+        "label": "Give every account its staff record", "risk": "moderate", "check": "accounts_without_staff_record",
+        "does": "Makes the missing staff record (with a staff number) for each active account, or links the one "
+                "record already typed in under Staff with exactly the same name. Never invents pay; never touches "
+                "archived accounts; two records with the same name are left for an owner. Running it again "
+                "changes nothing.",
+        "touches": "Staff list",
     },
 }
 
@@ -430,7 +480,11 @@ NOT_AVAILABLE = [
     ("Roll back a deployment", "Needs the hosting provider's API and a deployed copy; not set up yet."),
     ("Re-check pending Lenco payments", "Each one is re-checked from the till or Payments with Check; Lenco's own notice also triggers a check."),
     ("Retry failed emails", "Not offered on purpose: codes expire in minutes, so a person asks for a new one instead. Use Email, Send a test to check the settings."),
-    ("Restore a backup", "Critical: only on the server computer with scripts\\restore.ps1, which tests it in a separate database first."),
+    ("Restore a backup", "Never from this screen. A backup is restored into a separate, empty database with "
+                         "python -m app.restore_backup (it refuses the live one), checked, and only then "
+                         "switched over. See documentation/DISASTER-RECOVERY.md."),
+    ("Restart or redeploy the server, roll back the screens", "This server holds no Render or Vercel key (on purpose). "
+                         "Done in the Render and Vercel dashboards; see documentation/DISASTER-RECOVERY.md."),
 ]
 
 
@@ -463,8 +517,6 @@ def preview(key: str, body: RepairIn | None = None, db: Session = Depends(get_db
         target = _account_for_revoke(db, (body.email if body else "") or "")
         rows = db.scalars(select(UserSession).where(UserSession.user_id == target.id, UserSession.ended_at.is_(None))).all()
         return {"affected": len(rows), "items": [{"ref": f"{s.device}, {s.browser}", "detail": f"since {s.started_at.astimezone(LUSAKA):%d %b %H:%M}"} for s in rows]}
-    if key == "run_backup":
-        return {"affected": 1, "items": [{"ref": "Whole database", "detail": "Read only; nothing changes"}]}
     items = _integrity(db, r["check"], limit=500)
     return {"affected": len(items), "items": items[:50]}
 
@@ -485,6 +537,13 @@ def run_repair(key: str, body: RepairIn, db: Session = Depends(get_db), user: Us
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such repair.")
     if r["risk"] in ("high", "critical") and not (body.password and verify_password(body.password, user.password_hash)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Type your password to confirm a high-risk repair.")
+    if r["risk"] in ("high", "critical"):
+        # A recovery point first (1.46.0): no high-risk work without a backup
+        # taken in the last 24 hours.
+        from app.api.v1.backups import recent_backup
+        if not recent_backup(db, 24):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "Take a backup first (IT, Backups): high-risk repairs need one from the last 24 hours.")
     # Preconditions are checked before anything is recorded as started.
     if key == "revoke_account_sessions":
         _account_for_revoke(db, body.email or "")
@@ -539,11 +598,13 @@ def run_repair(key: str, body: RepairIn, db: Session = Depends(get_db), user: Us
                    f"By IT ({user.name}): {body.reason.strip()}", "/profile/security", "warn", optional=False)
             notify_owners(db, "access_changed", f"IT signed {target.name} out everywhere",
                           f"{user.name}: {body.reason.strip()}", f"/team/{target.id}")
-        elif key == "run_backup":
-            from app.api.v1.settings_api import make_backup
-            made = make_backup(db, user)
-            done = 1
-            notes.append(getattr(made, "name", "") or str(made)[:120])
+        elif key == "repair_staff_records":
+            from app.services import staffrecord
+            result = staffrecord.repair(db)
+            c = result["counts"]
+            done = c["created"] + c["linked existing"] + c.get("reactivated", 0)
+            notes.append(f"{c['created']} made, {c['linked existing']} linked, {c['left']} left for an owner")
+            notes.extend(result["flagged"][:5])
         db.commit()
         run.status = "succeeded"
         run.result = f"{done} record(s) handled." + (" " + "; ".join(notes) if notes else "")
@@ -563,7 +624,7 @@ def run_repair(key: str, body: RepairIn, db: Session = Depends(get_db), user: Us
         if left:
             run.status = "partial"
     elif run.status == "succeeded":
-        run.verification = "Nothing further to check." if key != "run_backup" else "Backup file written; test it with restore.ps1."
+        run.verification = "Nothing further to check."
     run.affected, run.finished_at = done, now()
     record(db, user.name, "it", "Repair run", f"{r['label']}: {run.status}. {run.result} {run.verification}".strip(),
            run.id)
@@ -803,13 +864,9 @@ def add_screenshot(ticket_id: str, file: UploadFile = File(...), db: Session = D
     image.save(out, "JPEG", quality=85)
     content = out.getvalue()
     doc.path, doc.size_bytes = f"ticket/{doc.id}.jpg", len(content)
+    from app.services import filestore
     try:
-        if object_storage.enabled():
-            object_storage.put(doc.path, content, "image/jpeg")
-        else:
-            folder = UPLOADS / "ticket"
-            folder.mkdir(parents=True, exist_ok=True)
-            (folder / f"{doc.id}.jpg").write_bytes(content)
+        filestore.save(doc, content, "image/jpeg")
     except Exception:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screenshot storage is temporarily unavailable. Try again.")
     db.add(doc)
@@ -826,19 +883,15 @@ def screenshot(ticket_id: str, doc_id: str, db: Session = Depends(get_db), user:
     doc = next((d for d in _shots(db, t.id) if d.id == doc_id), None)
     if not doc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such picture.")
-    if object_storage.enabled():
-        try:
-            content = object_storage.get(doc.path)
-        except Exception:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screenshot storage is temporarily unavailable.")
-        if content is not None:
-            if len(content) > 8 * 1024 * 1024:
-                raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Stored screenshot exceeds the download limit.")
-            return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff"})
-    full = UPLOADS / doc.path
-    if not full.resolve().is_relative_to(UPLOADS.resolve()) or not full.exists():
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "That picture is no longer on disk.")
-    return FileResponse(full, media_type="image/jpeg")
+    from app.services import filestore
+    try:
+        content = filestore.load(doc, UPLOADS)
+    except Exception:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Screenshot storage is temporarily unavailable.")
+    if content is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That picture is no longer available.")
+    return Response(content, media_type="image/jpeg", headers={"Cache-Control": "private, no-store",
+                                                               "X-Content-Type-Options": "nosniff"})
 
 
 @router.post("/tickets", status_code=status.HTTP_201_CREATED)

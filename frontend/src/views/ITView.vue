@@ -19,6 +19,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from '../components/AppShell.vue'
 import Icon from '../components/Icon.vue'
+import BackupsPanel from '../components/BackupsPanel.vue'
 import { ApiError, api } from '../services/api'
 import { ago, clock } from '../services/presence'
 import { session } from '../stores/session'
@@ -33,7 +34,7 @@ const section = computed(() => (route.params.section as string) || 'health')
 const caseId = computed(() => (route.params.id as string) || '')
 
 const SECTIONS = [
-  ['health', 'Health'], ['repairs', 'Repairs'], ['controls', 'Controls'], ['incidents', 'Incidents'],
+  ['health', 'Health'], ['backups', 'Backups'], ['repairs', 'Repairs'], ['controls', 'Controls'], ['incidents', 'Incidents'],
   ['tickets', 'Tickets'], ['errors', 'Errors'], ['security', 'Security'], ['email', 'Email'], ['audit', 'Audit'],
   ['performance', 'Performance'], ['resources', 'Resources'],
 ] as const
@@ -294,7 +295,7 @@ onBeforeUnmount(() => window.clearInterval(timer))
   <AppShell>
     <div class="home-head">
       <div>
-        <h1>IT workspace</h1>
+        <h1>IT Operations Centre</h1>
         <p class="lead">Keeping the system running. No money, pay or prices here.</p>
       </div>
       <div class="actions">
@@ -310,6 +311,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
 
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="notice" class="ok">{{ notice }}</p>
+
+    <BackupsPanel v-if="section === 'backups'" />
 
     <!-- ================= health ================= -->
     <template v-if="section === 'health' && data.overview">
