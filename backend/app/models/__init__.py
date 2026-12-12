@@ -4,7 +4,7 @@ from app.models.access import (  # noqa: F401
 )
 from app.models.base import Base  # noqa: F401
 from app.models.menu import (  # noqa: F401
-    Category, Ingredient, OptionGroup, OptionItem, PriceChange, Product,
+    Category, Ingredient, InventoryCategory, OptionGroup, OptionItem, PriceChange, Product,
     ProductOptionGroup, RecipeLine,
 )
 from app.models.books import Account, JournalEntry, JournalLine  # noqa: F401
@@ -41,7 +41,7 @@ from app.models.sales import (  # noqa: F401
 __all__ = [
     "Base", "User", "UserSession", "Notification", "Role", "Permission", "RolePermission", "AuditLog", "LoginAttempt", "Setting",
     "Category", "Product", "OptionGroup", "OptionItem", "ProductOptionGroup",
-    "Ingredient", "RecipeLine", "PriceChange",
+    "Ingredient", "InventoryCategory", "RecipeLine", "PriceChange",
     "Shift", "Order", "OrderLine", "OrderLineOption", "Payment", "IdempotencyKey",
     "KitchenItem", "Supplier", "StockLevel", "StockMove", "Purchase", "PurchaseLine", "SupplierPayment",
     "Account", "JournalEntry", "JournalLine",

@@ -1,6 +1,7 @@
 """User accounts, roles and permissions, and the audit log."""
 from fastapi.responses import JSONResponse
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -28,6 +29,7 @@ def _role_out(role: Role) -> RoleOut:
         description=role.description,
         is_system=role.is_system,
         permissions=role.permission_codes,
+        privileged=authpolicy.privileged(role),
     )
 
 
@@ -35,6 +37,7 @@ def _user_out(u: User) -> UserOut:
     return UserOut(
         id=u.id, name=u.name, email=u.email, username=u.username, employee_no=u.employee_no, role_id=u.role_id,
         role_label=u.role.label, is_active=u.is_active,
+        extra_role_ids=[r.id for r in u.extra_roles], extra_role_labels=[r.label for r in u.extra_roles],
         must_change_password=u.must_change_password,
     )
 
@@ -186,7 +189,7 @@ def _names(db: Session, username: str | None, employee_no: str | None, except_id
 def _may_manage(db: Session, manager: User, role: Role | None) -> None:
     """Owners (staff.manage) manage every account; a manager (hr.manage) only
     everyday roles, never a privileged one (1.40.0)."""
-    if "staff.manage" in manager.role.permission_codes:
+    if "staff.manage" in manager.permission_codes:
         return
     if role is None or authpolicy.privileged(role):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
@@ -382,6 +385,10 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
         if not db.get(Role, body.role_id):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown role.")
         target.role_id = body.role_id
+        if target.extra_role_ids:
+            keep = [r for r in target.extra_role_ids.split(",") if r and r != target.role_id]
+            target.extra_role_ids = "" if target.role_id == "owner" or authpolicy.privileged(db.get(Role, body.role_id)) \
+                else ",".join(keep)
     role_changed = bool(body.role_id and before["role"] != body.role_id)
     if body.is_active is not None:
         if body.is_active is False and target.is_active:
@@ -404,6 +411,56 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
            before=before,
            after={"name": target.name, "email": target.email, "role": target.role_id, "active": target.is_active,
                   "username": target.username, "employee_no": target.employee_no})
+    db.commit()
+    db.refresh(target)
+    return _user_out(target)
+
+
+class ExtraRolesIn(BaseModel):
+    role_ids: list[str] = Field(default_factory=list, max_length=5)
+
+
+@router.put("/users/{user_id}/extra-roles", response_model=UserOut)
+def set_extra_roles(user_id: str, body: ExtraRolesIn, db: Session = Depends(get_db),
+                    user: User = Depends(requires("staff.manage", "hr.manage"))):
+    """Let one person work in more than one area, e.g. Cashier and also Kitchen.
+
+    Only everyday roles can be added this way. An owner, IT or accounts role is
+    never an "extra": those are given as the main role, where the existing
+    protections (email, two-step, dual-owner rules) apply in full.
+    """
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
+    if target.id == user.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Someone else who manages staff changes your roles, not you.")
+    if target.role_id == "owner":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Owners can already do everything; they need no extra roles.")
+    _may_manage(db, user, target.role)
+    wanted: list[str] = []
+    for rid in body.role_ids:
+        rid = rid.strip()
+        if not rid or rid == target.role_id or rid in wanted:
+            continue
+        role = db.get(Role, rid)
+        if not role:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown role.")
+        if role.id == "owner" or authpolicy.privileged(role):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{role.label} cannot be added as an extra role. Make it their main role instead.")
+        wanted.append(rid)
+    before = [r.id for r in target.extra_roles]
+    if sorted(before) == sorted(wanted):
+        return _user_out(target)
+    target.extra_role_ids = ",".join(wanted)
+    # New permissions take effect at once: end the old sessions.
+    target.token_version = (target.token_version or 0) + 1
+    end_sessions(db, target, "revoked", user.name)
+    labels = ", ".join(db.get(Role, r).label for r in wanted) or "none"
+    notify_owners(db, "access_changed", f"{target.name} now also works as: {labels}",
+                  f"By {user.name}.", f"/team/{target.id}", exclude=user.id)
+    record(db, user.name, "security", "Extra roles changed", target.name, staffcreds.shown_identity(target),
+           before={"extra_roles": before}, after={"extra_roles": wanted})
     db.commit()
     db.refresh(target)
     return _user_out(target)

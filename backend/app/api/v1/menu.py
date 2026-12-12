@@ -4,6 +4,7 @@ Reading the menu is open to anyone who serves customers — the till, the kitche
 screen and the stock room all need it. Changing it needs menu.edit.
 """
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
@@ -11,7 +12,7 @@ from app.core.database import get_db
 from app.core.permissions import current_user, requires
 from app.models.access import User
 from app.models.menu import (
-    UNITS, Category, Ingredient, unit_family, OptionGroup, OptionItem, PriceChange, Product,
+    UNITS, Category, Ingredient, InventoryCategory, unit_family, OptionGroup, OptionItem, PriceChange, Product,
     ProductOptionGroup, RecipeLine,
 )
 from app.schemas.menu import (
@@ -27,6 +28,8 @@ router = APIRouter(prefix="/menu", tags=["menu"])
 # Everyone who serves a customer needs to read the menu.
 can_read = requires("menu.edit", "pos.use", "orders.view", "kitchen.view", "inventory.view")
 can_edit = requires("menu.edit")
+can_read_stock = requires("inventory.view", "inventory.adjust", "menu.edit", "purchases.manage")
+can_cats = requires("menu.edit", "inventory.adjust")
 
 
 # --------------------------------------------------------------------------
@@ -467,14 +470,28 @@ def ingredients(
     stmt = select(Ingredient).order_by(Ingredient.name)
     if not include_hidden:
         stmt = stmt.where(Ingredient.is_active.is_(True))
-    return [
-        IngredientOut(
-            id=i.id, name=i.name, unit=i.unit, cost_ngwee=i.cost_ngwee,
-            note=i.note, is_active=i.is_active, used_in=used.get(i.id, 0),
-            pack_name=i.pack_name, pack_size_milli=i.pack_size_milli,
-        )
-        for i in db.scalars(stmt).all()
-    ]
+    return [_ingredient_out(db, i, used.get(i.id, 0)) for i in db.scalars(stmt).all()]
+
+
+def _ingredient_out(db: Session, i: Ingredient, used: int) -> IngredientOut:
+    cat = db.get(InventoryCategory, i.category_id) if i.category_id else None
+    return IngredientOut(
+        id=i.id, name=i.name, unit=i.unit, cost_ngwee=i.cost_ngwee,
+        note=i.note, is_active=i.is_active, used_in=used,
+        pack_name=i.pack_name, pack_size_milli=i.pack_size_milli,
+        category_id=i.category_id, category_name=cat.name if cat else "",
+    )
+
+
+def _category_for(db: Session, category_id: str | None) -> str | None:
+    if not category_id:
+        return None
+    cat = db.get(InventoryCategory, category_id)
+    if not cat:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a store-room category from the list.")
+    if not cat.is_active:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{cat.name} is archived. Restore it first, or pick another.")
+    return cat.id
 
 
 def _pack(name: str, size_milli: int) -> dict:
@@ -508,18 +525,14 @@ def create_ingredient(body: IngredientIn, db: Session = Depends(get_db), user: U
     ingredient = Ingredient(
         name=name, unit=body.unit, cost_ngwee=body.cost_ngwee,
         note=body.note.strip(), is_active=body.is_active, created_by=user.name,
+        category_id=_category_for(db, body.category_id),
         **_pack(body.pack_name, body.pack_size_milli),
     )
     db.add(ingredient)
     record(db, user.name, "menu", "Ingredient added", f"{name} per {body.unit}")
     db.commit()
     db.refresh(ingredient)
-    return IngredientOut(
-        id=ingredient.id, name=ingredient.name, unit=ingredient.unit,
-        cost_ngwee=ingredient.cost_ngwee, note=ingredient.note,
-        is_active=ingredient.is_active, used_in=0,
-        pack_name=ingredient.pack_name, pack_size_milli=ingredient.pack_size_milli,
-    )
+    return _ingredient_out(db, ingredient, 0)
 
 
 @router.patch("/ingredients/{ingredient_id}", response_model=IngredientOut)
@@ -566,16 +579,13 @@ def patch_ingredient(
         )
         ingredient.pack_name = packed["pack_name"]
         ingredient.pack_size_milli = packed["pack_size_milli"]
+    if body.category_id is not None:
+        ingredient.category_id = _category_for(db, body.category_id)
     record(db, user.name, "menu", "Ingredient changed", ingredient.name, ingredient.id)
     db.commit()
     db.refresh(ingredient)
     used = db.scalar(select(func.count(RecipeLine.id)).where(RecipeLine.ingredient_id == ingredient.id)) or 0
-    return IngredientOut(
-        id=ingredient.id, name=ingredient.name, unit=ingredient.unit,
-        cost_ngwee=ingredient.cost_ngwee, note=ingredient.note,
-        is_active=ingredient.is_active, used_in=used,
-        pack_name=ingredient.pack_name, pack_size_milli=ingredient.pack_size_milli,
-    )
+    return _ingredient_out(db, ingredient, used)
 
 
 @router.put("/products/{product_id}/recipe", response_model=ProductOut)
@@ -751,3 +761,125 @@ def delete_ingredient(ingredient_id: str, db: Session = Depends(get_db), user: U
     db.delete(i)
     db.commit()
 
+
+
+# --------------------------------------------------------------------------
+# store-room categories (separate from the menu's categories)
+# --------------------------------------------------------------------------
+
+# Offered as one tap for the owner, never written on their own.
+SUGGESTED_CATEGORIES = [
+    "Meat and protein", "Vegetables and fresh produce", "Dry foods and ingredients", "Cooking supplies",
+    "Drinks", "Packaging", "Cleaning and operating supplies",
+]
+
+
+class InventoryCategoryIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+    sort: int | None = Field(default=None, ge=0, le=999)
+
+
+class InventoryCategoryOut(BaseModel):
+    id: str
+    name: str
+    sort: int
+    is_active: bool
+    items: int
+
+
+def _cat_out(db: Session, c: InventoryCategory) -> InventoryCategoryOut:
+    n = db.scalar(select(func.count(Ingredient.id)).where(Ingredient.category_id == c.id)) or 0
+    return InventoryCategoryOut(id=c.id, name=c.name, sort=c.sort, is_active=c.is_active, items=n)
+
+
+def _cat_or_404(db: Session, category_id: str) -> InventoryCategory:
+    c = db.get(InventoryCategory, category_id)
+    if not c:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Category not found.")
+    return c
+
+
+def _clean_cat_name(db: Session, name: str, except_id: str = "") -> str:
+    name = " ".join(name.split())
+    if len(name) < 2:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Give the category a name.")
+    if db.scalar(select(InventoryCategory.id).where(func.lower(InventoryCategory.name) == name.lower(),
+                                                   InventoryCategory.id != except_id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "There is already a category with that name.")
+    return name
+
+
+@router.get("/inventory-categories", response_model=list[InventoryCategoryOut])
+def inventory_categories(include_archived: bool = False, db: Session = Depends(get_db),
+                         _: User = Depends(can_read_stock)):
+    stmt = select(InventoryCategory).order_by(InventoryCategory.sort, InventoryCategory.name)
+    if not include_archived:
+        stmt = stmt.where(InventoryCategory.is_active.is_(True))
+    return [_cat_out(db, c) for c in db.scalars(stmt).all()]
+
+
+@router.post("/inventory-categories", response_model=InventoryCategoryOut, status_code=status.HTTP_201_CREATED)
+def add_inventory_category(body: InventoryCategoryIn, db: Session = Depends(get_db), user: User = Depends(can_cats)):
+    name = _clean_cat_name(db, body.name)
+    top = db.scalar(select(func.max(InventoryCategory.sort))) or 0
+    c = InventoryCategory(name=name, sort=body.sort if body.sort is not None else top + 1, created_by=user.name)
+    db.add(c)
+    record(db, user.name, "stock", "Store-room category added", name)
+    db.commit()
+    return _cat_out(db, c)
+
+
+@router.post("/inventory-categories/suggested", response_model=list[InventoryCategoryOut])
+def add_suggested_categories(db: Session = Depends(get_db), user: User = Depends(can_cats)):
+    """Adds the usual restaurant headings the owner does not have yet. Headings only: no items, no stock."""
+    have = {n.lower() for n in db.scalars(select(InventoryCategory.name)).all()}
+    top = db.scalar(select(func.max(InventoryCategory.sort))) or 0
+    added = []
+    for name in SUGGESTED_CATEGORIES:
+        if name.lower() not in have:
+            top += 1
+            db.add(InventoryCategory(name=name, sort=top, created_by=user.name))
+            added.append(name)
+    if added:
+        record(db, user.name, "stock", "Store-room categories added", ", ".join(added))
+    db.commit()
+    return inventory_categories(include_archived=False, db=db, _=user)
+
+
+@router.patch("/inventory-categories/{category_id}", response_model=InventoryCategoryOut)
+def edit_inventory_category(category_id: str, body: InventoryCategoryIn, db: Session = Depends(get_db),
+                            user: User = Depends(can_cats)):
+    c = _cat_or_404(db, category_id)
+    before = c.name
+    c.name = _clean_cat_name(db, body.name, except_id=c.id)
+    if body.sort is not None:
+        c.sort = body.sort
+    record(db, user.name, "stock", "Store-room category changed", f"{before} to {c.name}", c.id)
+    db.commit()
+    return _cat_out(db, c)
+
+
+class ActiveIn(BaseModel):
+    active: bool
+
+
+@router.post("/inventory-categories/{category_id}/active", response_model=InventoryCategoryOut)
+def archive_inventory_category(category_id: str, body: ActiveIn, db: Session = Depends(get_db),
+                               user: User = Depends(can_cats)):
+    """Archiving hides the heading from choices; its items keep their place and history."""
+    c = _cat_or_404(db, category_id)
+    c.is_active = body.active
+    record(db, user.name, "stock", "Store-room category " + ("restored" if body.active else "archived"), c.name, c.id)
+    db.commit()
+    return _cat_out(db, c)
+
+
+@router.delete("/inventory-categories/{category_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_inventory_category(category_id: str, db: Session = Depends(get_db), user: User = Depends(can_cats)):
+    c = _cat_or_404(db, category_id)
+    if db.scalar(select(func.count(Ingredient.id)).where(Ingredient.category_id == c.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{c.name} still has items in it. Move them to another category, or archive it instead.")
+    record(db, user.name, "stock", "Store-room category deleted", c.name, c.id)
+    db.delete(c)
+    db.commit()

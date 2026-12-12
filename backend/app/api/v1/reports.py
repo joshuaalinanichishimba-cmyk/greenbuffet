@@ -498,7 +498,7 @@ def list_reports(_: User = Depends(can_see)):
 
 
 def _check(user: User, permission: str) -> None:
-    allowed = set(user.role.permission_codes)
+    allowed = set(user.permission_codes)
     if permission not in allowed and "reports.view" not in allowed:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"{user.role.label} accounts cannot see this report.")
 

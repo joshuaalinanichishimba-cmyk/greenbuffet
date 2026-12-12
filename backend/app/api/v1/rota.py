@@ -113,7 +113,7 @@ def week(start: date | None = None, db: Session = Depends(get_db), user: User = 
     own shifts."""
     monday = _monday(start or datetime.now(LUSAKA).date())
     stmt = select(RotaShift).where(RotaShift.day >= monday, RotaShift.day < monday + timedelta(days=7))
-    if "attendance.manage" not in user.role.permission_codes:
+    if "attendance.manage" not in user.permission_codes:
         me = db.scalar(select(Employee).where(Employee.user_id == user.id))
         if not me:
             return []

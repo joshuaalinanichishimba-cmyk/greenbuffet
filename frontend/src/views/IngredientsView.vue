@@ -14,7 +14,39 @@ const showRetired = ref(false)
 
 const mayEdit = computed(() => session.can('menu.edit'))
 
-const form = reactive({ name: '', unit: 'kg', cost: '', note: '', packName: '', packSize: '', saving: false })
+const form = reactive({ name: '', unit: 'kg', cost: '', note: '', packName: '', packSize: '', category: '', saving: false })
+
+// ---- store-room categories ("lines"): Drinks, Meat, Packaging… ----
+interface InvCategory { id: string; name: string; sort: number; is_active: boolean; items: number }
+const cats = ref<InvCategory[]>([])
+const mayCats = computed(() => session.can('menu.edit') || session.can('inventory.adjust'))
+const catForm = reactive({ name: '', busy: false })
+const activeCats = computed(() => cats.value.filter((c) => c.is_active))
+async function loadCats() {
+  try { cats.value = await api.get<InvCategory[]>('/menu/inventory-categories?include_archived=true') } catch { /* shown elsewhere */ }
+}
+async function catCall(run: () => Promise<unknown>, done = '') {
+  error.value = ''
+  catForm.busy = true
+  try { await run(); await loadCats(); if (done) notice.value = done } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not change the categories.'
+  } finally { catForm.busy = false }
+}
+const addCat = () => catCall(async () => { await api.post('/menu/inventory-categories', { name: catForm.name.trim() }); catForm.name = '' }, 'Category added.')
+const addSuggested = () => catCall(() => api.post('/menu/inventory-categories/suggested', {}), 'The usual restaurant categories were added. Rename or archive any you do not need.')
+function renameCat(c: InvCategory) {
+  const name = window.prompt('New name for this category', c.name)
+  if (name && name.trim() !== c.name) catCall(() => api.patch(`/menu/inventory-categories/${c.id}`, { name: name.trim() }), 'Renamed.')
+}
+const toggleCat = (c: InvCategory) => catCall(() => api.post(`/menu/inventory-categories/${c.id}/active`, { active: !c.is_active }), c.is_active ? 'Archived.' : 'Restored.')
+function deleteCat(c: InvCategory) {
+  if (window.confirm(`Delete the category ${c.name}? Only an empty category can be deleted.`)) catCall(() => api.del(`/menu/inventory-categories/${c.id}`), 'Deleted.')
+}
+const notice = ref('')
+const catName = (id?: string | null) => cats.value.find((c) => c.id === id)?.name ?? ''
+const filterCat = ref('')
+const listed = computed(() => ingredients.value.filter((i) => !filterCat.value
+  || (filterCat.value === 'none' ? !i.category_id : i.category_id === filterCat.value)))
 
 const units = UNIT_CHOICES
 const groups = ['Weighed', 'Poured', 'Counted']
@@ -34,7 +66,7 @@ async function load() {
     loading.value = false
   }
 }
-onMounted(load)
+onMounted(() => { load(); loadCats() })
 
 async function add() {
   const cost = toNgwee(form.cost || '0')
@@ -57,8 +89,10 @@ async function add() {
     await api.createIngredient({
       name: form.name.trim(), unit: form.unit, cost_ngwee: cost, note: form.note.trim(),
       pack_name: form.packName.trim(), pack_size_milli: Math.round(packSize * 1000),
+      category_id: form.category || null,
     })
-    Object.assign(form, { name: '', unit: form.unit, cost: '', note: '', packName: '', packSize: '', saving: false })
+    Object.assign(form, { name: '', unit: form.unit, cost: '', note: '', packName: '', packSize: '', category: form.category, saving: false })
+    loadCats()
     await load()
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not add the ingredient.'
@@ -162,6 +196,13 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
           <input v-model="form.packSize" type="number" min="2" step="1" placeholder="24" />
         </label>
         <label class="field">
+          Category
+          <select v-model="form.category">
+            <option value="">Not grouped yet</option>
+            <option v-for="c in activeCats" :key="c.id" :value="c.id">{{ c.name }}</option>
+          </select>
+        </label>
+        <label class="field">
           Note
           <input v-model="form.note" type="text" placeholder="From Shoprite, 2 kg packs" />
         </label>
@@ -171,7 +212,33 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
       </div>
     </section>
 
+    <details v-if="mayCats" class="panel cats" :open="!cats.length">
+      <summary><b>Store-room categories</b> <span class="muted small">{{ activeCats.length }} in use. Group stock into lines such as Drinks, Meat, Packaging.</span></summary>
+      <p v-if="notice" class="notice">{{ notice }}</p>
+      <div class="cat-add">
+        <input v-model="catForm.name" type="text" maxlength="60" placeholder="New category, e.g. Drinks" @keyup.enter="catForm.name.trim().length > 1 && addCat()" />
+        <button class="btn-outline btn-small" :disabled="catForm.busy || catForm.name.trim().length < 2" @click="addCat">Add category</button>
+        <button class="btn-quiet btn-small" :disabled="catForm.busy" @click="addSuggested">Add the usual restaurant categories</button>
+      </div>
+      <p v-if="!cats.length" class="muted small">No categories yet. Nothing is filled in for you: add your own, or tap "Add the usual restaurant categories" for headings only (no items, no stock).</p>
+      <ul v-else class="cat-list">
+        <li v-for="c in cats" :key="c.id" :class="{ retired: !c.is_active }">
+          <span><b>{{ c.name }}</b> <small class="muted">{{ c.items }} item{{ c.items === 1 ? '' : 's' }}<template v-if="!c.is_active"> · archived</template></small></span>
+          <span class="actions">
+            <button class="btn-quiet btn-small" @click="renameCat(c)">Rename</button>
+            <button class="btn-quiet btn-small" @click="toggleCat(c)">{{ c.is_active ? 'Archive' : 'Restore' }}</button>
+            <button v-if="!c.items" class="btn-quiet btn-small danger" @click="deleteCat(c)">Delete</button>
+          </span>
+        </li>
+      </ul>
+    </details>
+
     <div class="toolbar">
+      <select v-if="cats.length" v-model="filterCat" class="cat-filter" aria-label="Show category">
+        <option value="">All categories</option>
+        <option v-for="c in cats" :key="c.id" :value="c.id">{{ c.name }}</option>
+        <option value="none">Not grouped yet</option>
+      </select>
       <label class="check">
         <input v-model="showRetired" type="checkbox" @change="load" />
         Show retired
@@ -186,6 +253,7 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
         <thead>
           <tr>
             <th>Ingredient</th>
+            <th>Category</th>
             <th>Measured in</th>
             <th>Cost</th>
             <th>Used in</th>
@@ -193,10 +261,18 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
           </tr>
         </thead>
         <tbody>
-          <tr v-for="i in ingredients" :key="i.id" :class="{ retired: !i.is_active }">
+          <tr v-for="i in listed" :key="i.id" :class="{ retired: !i.is_active }">
             <td>
               <b>{{ i.name }}</b>
               <small v-if="i.note" class="muted">{{ i.note }}</small>
+            </td>
+            <td>
+              <select v-if="mayEdit" class="cat-pick" :value="i.category_id || ''" :aria-label="`Category for ${i.name}`"
+                      @change="patch(i, { category_id: ($event.target as HTMLSelectElement).value })">
+                <option value="">Not grouped yet</option>
+                <option v-for="c in cats.filter((x) => x.is_active || x.id === i.category_id)" :key="c.id" :value="c.id">{{ c.name }}</option>
+              </select>
+              <span v-else>{{ catName(i.category_id) || 'Not grouped yet' }}</span>
             </td>
             <td>
               {{ units.find((u) => u.value === i.unit)?.label.replace(/ \(.*\)$/, '') ?? i.unit }}
@@ -223,7 +299,15 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
 .add { margin-bottom: 0.8rem; }
 .add > b { display: block; margin-bottom: 0.7rem; }
 .add-grid { display: grid; gap: 0.7rem; grid-template-columns: 1fr; align-items: end; }
-.toolbar { margin-bottom: 0.7rem; }
+.toolbar { margin-bottom: 0.7rem; display: flex; gap: .8rem; align-items: center; flex-wrap: wrap; }
+.cats { margin-bottom: .8rem; }
+.cats summary { cursor: pointer; display: flex; gap: .5rem; align-items: baseline; flex-wrap: wrap; }
+.cat-add { display: flex; gap: .5rem; flex-wrap: wrap; margin: .7rem 0; }
+.cat-add input { flex: 1 1 220px; }
+.cat-list { list-style: none; padding: 0; margin: 0; }
+.cat-list li { display: flex; justify-content: space-between; gap: .5rem; align-items: center; padding: .4rem 0; border-top: 1px solid var(--line); flex-wrap: wrap; }
+.cat-list li.retired { opacity: .6; }
+.cat-pick { min-width: 150px; }
 .check { display: flex; gap: 0.4rem; align-items: center; font-size: 0.88rem; }
 .check input { width: 17px; height: 17px; accent-color: var(--green-mid); }
 .num { white-space: nowrap; }

@@ -166,6 +166,7 @@ class IngredientIn(BaseModel):
     is_active: bool = True
     pack_name: str = Field(default="", max_length=20)
     pack_size_milli: int = Field(default=0, ge=0, le=1_000_000_000)
+    category_id: str | None = None
 
     def validated_unit(self) -> str:
         if self.unit not in UNITS:
@@ -181,6 +182,8 @@ class IngredientPatch(BaseModel):
     is_active: bool | None = None
     pack_name: str | None = Field(default=None, max_length=20)
     pack_size_milli: int | None = Field(default=None, ge=0, le=1_000_000_000)
+    # "" takes it out of its category.
+    category_id: str | None = None
 
 
 class IngredientOut(BaseModel):
@@ -193,6 +196,8 @@ class IngredientOut(BaseModel):
     used_in: int
     pack_name: str = ""
     pack_size_milli: int = 0
+    category_id: str | None = None
+    category_name: str = ""
 
 
 class PriceChangeOut(BaseModel):

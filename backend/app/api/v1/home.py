@@ -244,7 +244,7 @@ def money_home(
     user: User = Depends(requires("books.view", "payroll.view", "reports.view")),
 ):
     """What came in, what is owed, and what is waiting for a decision."""
-    codes = set(user.role.permission_codes)
+    codes = set(user.permission_codes)
     today = _today()
     start, end = _day_bounds(today)
 
@@ -426,7 +426,7 @@ def month_home(
         "best_day": {"day": best[0].strftime("%a %d %b"), "sales_ngwee": best[1]} if best else None,
         "profit": None,
     }
-    if "books.view" in set(user.role.permission_codes):
+    if "books.view" in set(user.permission_codes):
         from app.api.v1.books import profit_and_loss
         try:
             pl = profit_and_loss(month=today.strftime("%Y-%m"), db=db, _=user)
@@ -521,7 +521,7 @@ def attention(db: Session = Depends(get_db), user: User = Depends(requires(
     from app.api.v1.sales import _shift_out
     from app.models.sales import CashMovement
 
-    codes = set(user.role.permission_codes)
+    codes = set(user.permission_codes)
     items: list[dict] = []
     if "payments.confirm" in codes:
         rows = db.scalars(select(Payment).where(Payment.status == "pending", Payment.is_refund.is_(False))).all()

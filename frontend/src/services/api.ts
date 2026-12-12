@@ -290,6 +290,7 @@ export interface Role {
   description: string
   is_system: boolean
   permissions: string[]
+  privileged?: boolean
 }
 
 export interface PermissionInfo {
@@ -396,6 +397,8 @@ export interface MenuIngredient {
   used_in: number
   pack_name: string
   pack_size_milli: number
+  category_id?: string | null
+  category_name?: string
 }
 
 export interface PriceChange {
@@ -552,6 +555,9 @@ export interface StockLevel {
   used_in: number
   pack_name: string
   pack_size_milli: number
+  category_id?: string | null
+  category_name?: string
+  status?: string
 }
 
 export interface StockMove {
@@ -1165,11 +1171,11 @@ export const api = {
     const query = q.toString()
     return request<StoredFile[]>(`/settings/files${query ? `?${query}` : ''}`)
   },
-  uploadPhoto: async (file: File) => {
+  uploadPhoto: async (file: File, userId?: string) => {
     const form = new FormData()
     form.append('file', file)
     const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
-    const response = await fetch(`${base}/profile/me/photo`, {
+    const response = await fetch(userId ? `${base}/team/${userId}/photo` : `${base}/profile/me/photo`, {
       method: 'POST', headers: authHeaders(), body: form,
     })
     if (!response.ok) {
@@ -1292,8 +1298,11 @@ export interface Profile extends TeamCard {
   email_verified: boolean
   tabs: string[]
   can: Record<'edit_account' | 'edit_employment' | 'change_role' | 'suspend' | 'restore' | 'archive'
-    | 'reset_password' | 'revoke_sessions' | 'reset_two_step', boolean>
+    | 'reset_password' | 'revoke_sessions' | 'reset_two_step' | 'edit_details', boolean>
   is_me: boolean
+  username?: string
+  sign_in_staff_no?: string
+  extra_roles?: { id: string; label: string }[]
   personal_details?: { preferred_name: string; address: string; emergency_name: string; emergency_phone: string }
   suspended_reason?: string
   archived_at?: string | null

@@ -44,6 +44,8 @@ def _user_out(user: User, db: Session | None = None) -> UserOut:
         email=user.email,
         role_id=user.role_id,
         role_label=user.role.label,
+        extra_role_ids=[r.id for r in user.extra_roles],
+        extra_role_labels=[r.label for r in user.extra_roles],
         is_active=user.is_active,
         must_change_password=user.must_change_password,
         photo_id=user.photo_id,
@@ -171,7 +173,7 @@ def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
     if failures >= SUSPICIOUS_AFTER and not _demo.is_demo_account(db, user):
         _suspicious(db, user, device, browser, ip, failures, session.id, approximate_location(request))
     out = LoginOut(token=token, expires_at=expires.isoformat(), user=_user_out(user, db),
-                   permissions=user.role.permission_codes, session_id=session.id, trusted_device=trusted_device)
+                   permissions=user.permission_codes, session_id=session.id, trusted_device=trusted_device)
     if trust and failures == 0 and trust_days(db, user) > 0:
         out.trust_token, until = _trust_device(db, user, device, browser, ip)
         out.trust_until = until.isoformat()
@@ -544,7 +546,7 @@ def me(request: Request, user: User = Depends(current_user), db: Session = Depen
         token="",
         expires_at="",
         user=out_user,
-        permissions=user.role.permission_codes,
+        permissions=user.permission_codes,
         session_id=getattr(request.state, "session_id", None) or "",
     )
 

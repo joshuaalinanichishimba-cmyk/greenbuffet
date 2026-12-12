@@ -58,13 +58,19 @@ def _accepting(db: Session) -> bool:
 @router.get("/shop", response_model=ShopInfo)
 def shop(db: Session = Depends(get_db)):
     """Who the restaurant is, and whether it is taking orders right now."""
-    phones = [p.strip() for p in _setting(db, "business.phones", "").split(",") if p.strip()]
+    # One set of business details, the ones the owner edits under Settings,
+    # so a change of name, location or phone shows here at once. The older
+    # keys are only read if the new ones were never saved.
+    from app.api.v1.settings_api import business_settings
+    business = business_settings(db)
+    phone_text = business.get("business_phone") or _setting(db, "business.phones", "")
+    phones = [p.strip() for p in phone_text.replace("/", ",").split(",") if p.strip()]
     zones = db.scalars(
         select(DeliveryZone).where(DeliveryZone.is_active.is_(True)).order_by(DeliveryZone.sort, DeliveryZone.name)
     ).all()
     return ShopInfo(
-        name=_setting(db, "business.name", "The Green Buffet"),
-        location=_setting(db, "business.location", "Liberty Mall"),
+        name=business.get("business_name") or _setting(db, "business.name", "The Green Buffet"),
+        location=business.get("business_address") or _setting(db, "business.location", ""),
         phones=phones,
         accepting_orders=_accepting(db),
         prep_minutes=int(_setting(db, "service.prep_minutes", "12") or 12),

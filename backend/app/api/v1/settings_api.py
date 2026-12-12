@@ -40,7 +40,7 @@ DOCUMENT_READERS = {"settings.edit", "books.view", "hr.view", "hr.manage", "purc
 
 
 def _sees_all_documents(user: User) -> bool:
-    return bool(DOCUMENT_READERS & set(user.role.permission_codes))
+    return bool(DOCUMENT_READERS & set(user.permission_codes))
 
 
 def _is_dish_photo(doc: Document) -> bool:
@@ -264,6 +264,10 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
     return SettingsOut(values=after)
 
 
+MIRRORED = {"business_name": "business.name", "business_address": "business.location",
+            "business_phone": "business.phones"}
+
+
 def _apply_settings(db: Session, values: dict[str, str], who: str) -> dict[str, str]:
     before = business_settings(db)
     for key, value in values.items():
@@ -281,6 +285,17 @@ def _apply_settings(db: Session, values: dict[str, str], who: str) -> dict[str, 
         from app.models.menu import OptionGroup
         for group in db.scalars(select(OptionGroup).where(OptionGroup.free_count > 0)).all():
             group.extra_ngwee = int(after["menu.topping_charge_ngwee"])
+    # The customer pages and text messages were written against older keys.
+    # Keep those in step, so the details the owner types here appear on every
+    # screen, receipt and message.
+    for new_key, old_key in MIRRORED.items():
+        if new_key in changed:
+            value = after[new_key].replace("/", ",") if old_key == "business.phones" else after[new_key]
+            row = db.get(Setting, old_key)
+            if row:
+                row.value = value
+            else:
+                db.add(Setting(key=old_key, value=value))
     if changed:
         record(db, who, "settings", "Settings changed", ", ".join(changed),
                before=json.dumps({k: v[0] for k, v in changed.items()}),

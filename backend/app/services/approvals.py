@@ -48,7 +48,7 @@ def approve(db: Session, approval: ApprovalIn | None, permission: str, asked_by:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "That manager's email or password is not right.")
     if approver.id == asked_by.id:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Someone else has to approve this.")
-    if permission not in approver.role.permission_codes:
+    if permission not in approver.permission_codes:
         raise HTTPException(status.HTTP_403_FORBIDDEN, f"{approver.name} is not allowed to approve this.")
     return approver
 

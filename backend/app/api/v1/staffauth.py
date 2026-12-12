@@ -382,7 +382,7 @@ def ask_for_help(body: HelpIn, request: Request, db: Session = Depends(get_db)) 
                        account=f"user:{user.id}" if user else "", ip=ip, path=request.url.path, every_seconds=30)
         if user and user.is_active:
             managers = [u for u in db.scalars(select(User).where(User.is_active.is_(True))).all()
-                        if {"staff.manage", "hr.manage"} & set(u.role.permission_codes) and u.id != user.id]
+                        if {"staff.manage", "hr.manage"} & set(u.permission_codes) and u.id != user.id]
             notify(db, managers, "security", f"{user.name} cannot sign in",
                    f"Asked for help with their {body.what}. Check it is them, then reset it under "
                    "Team → Sign-in and devices.", "/team/sign-in", "info", optional=False)
@@ -402,7 +402,7 @@ def overview(db: Session = Depends(get_db),
              viewer: User = Depends(requires("staff.manage", "hr.manage", "security.manage", "offline.manage"))) -> dict:
     """The sign-in picture for the owners and managers: the rules, each
     account's sign-in methods (never a secret), help requests and tills."""
-    perms = set(viewer.role.permission_codes)
+    perms = set(viewer.permission_codes)
     people = db.scalars(select(User).where(User.archived_at.is_(None)).order_by(User.name)).all()
     passkeys: dict[str, int] = dict(db.execute(select(PasskeyCredential.user_id, func.count(PasskeyCredential.id))
                                                .where(PasskeyCredential.revoked_at.is_(None))
@@ -516,7 +516,7 @@ def _target(db: Session, manager: User, user_id: str) -> User:
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "An owner's sign-in is never reset by someone else here. Owners use Forgot your "
                             "password, or the owner recovery procedure.")
-    perms = set(manager.role.permission_codes)
+    perms = set(manager.permission_codes)
     if "staff.manage" not in perms and authpolicy.privileged(target.role):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "Managers reset cashier and kitchen accounts only. An owner handles this one.")

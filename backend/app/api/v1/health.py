@@ -101,3 +101,21 @@ def install_addresses(request: Request) -> dict:
     port = request.url.port
     suffix = f":{port}" if port and port not in (80, 443) else ""
     return {"addresses": [f"{request.url.scheme}://{ip}{suffix}" for ip in _lan_addresses()]}
+
+
+@router.get("/business")
+def business_details():
+    """The name, location and phones the owner set under Settings. Public: the
+    same as on a printed receipt, and nothing more. Every screen reads these,
+    so changing the location in Settings changes it everywhere."""
+    from app.api.v1.settings_api import business_settings
+    db = SessionLocal()
+    try:
+        b = business_settings(db)
+    except Exception:
+        return JSONResponse(status_code=503, content={"detail": "Not available right now."})
+    finally:
+        db.close()
+    phones = [p.strip() for p in (b.get("business_phone") or "").replace("/", ",").split(",") if p.strip()]
+    return {"name": b.get("business_name") or settings.BUSINESS_NAME,
+            "location": b.get("business_address") or "", "phones": phones}

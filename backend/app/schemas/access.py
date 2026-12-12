@@ -26,6 +26,9 @@ class UserOut(BaseModel):
     employee_no: str | None = None
     role_id: str
     role_label: str
+    # Further everyday roles the person also works in, e.g. ["kitchen"].
+    extra_role_ids: list[str] = []
+    extra_role_labels: list[str] = []
     is_active: bool
     must_change_password: bool
     photo_id: str | None = None
@@ -107,6 +110,8 @@ class RoleOut(BaseModel):
     description: str
     is_system: bool
     permissions: list[str]
+    # Owner, IT, accounts and the like: never offered as an "also works as" role.
+    privileged: bool = False
 
 
 class RoleUpdateIn(BaseModel):

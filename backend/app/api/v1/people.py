@@ -330,7 +330,7 @@ def update_employee(
 
 def _who_is_clocking(db: Session, body: ClockIn, user: User) -> Employee:
     if body.employee_id:
-        allowed = {"attendance.manage", "hr.manage"} & set(user.role.permission_codes)
+        allowed = {"attendance.manage", "hr.manage"} & set(user.permission_codes)
         employee = db.get(Employee, body.employee_id)
         if not employee:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Employee not found.")
@@ -452,7 +452,7 @@ def request_leave(body: LeaveIn, db: Session = Depends(get_db), user: User = Dep
     if not employee:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Employee not found.")
     is_self = employee.user_id == user.id
-    may_manage = {"hr.manage", "leave.approve"} & set(user.role.permission_codes)
+    may_manage = {"hr.manage", "leave.approve"} & set(user.permission_codes)
     if not is_self and not may_manage:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only ask for your own leave.")
     if body.kind not in LEAVE_KINDS:

@@ -91,7 +91,7 @@ def _period(frequency: str) -> Period:
 def _evaluate(db: Session, rule: dict, owner: User) -> tuple[str, str, dict, str] | None:
     key, th = rule["key"], rule["threshold"]
     p = _period(rule["frequency"]) if rule["frequency"] != "daily" else Period(today().replace(day=1), today(), "This month")
-    ctx = Ctx(db, p, None, owner, set(owner.role.permission_codes))
+    ctx = Ctx(db, p, None, owner, set(owner.permission_codes))
     from app.services.analytics.targets import progress
     if key in ("sales_below_target", "food_cost_over", "payroll_over", "waste_high"):
         metric = {"sales_below_target": "revenue_month", "food_cost_over": "food_cost",

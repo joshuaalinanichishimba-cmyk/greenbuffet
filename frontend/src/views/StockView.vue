@@ -62,6 +62,26 @@ const shown = computed(() => {
   })
 })
 
+// ---- grouped by store-room category ("lines"): Drinks, Meat, Packaging… ----
+const catPick = ref<string>(typeof route.query.cat === 'string' ? route.query.cat : '')
+const categoryNames = computed(() => {
+  const seen = new Map<string, string>()
+  for (const r of levels.value) seen.set(r.category_id || '', r.category_name || 'Not grouped yet')
+  return [...seen.entries()].sort((a, b) => (a[0] === '' ? 1 : b[0] === '' ? -1 : a[1].localeCompare(b[1])))
+})
+const groups = computed(() => {
+  const out: { id: string; name: string; rows: StockLevel[]; low: number; out: number }[] = []
+  for (const [id, name] of categoryNames.value) {
+    if (catPick.value && catPick.value !== id && !(catPick.value === 'none' && id === '')) continue
+    const rows = shown.value.filter((r) => (r.category_id || '') === id)
+    if (!rows.length) continue
+    out.push({ id, name, rows,
+      low: rows.filter((r) => standing(r).word === 'Running low').length,
+      out: rows.filter((r) => r.quantity_milli <= 0).length })
+  }
+  return out
+})
+
 /** How full the bar is: on hand against twice the reorder point. */
 function fill(row: StockLevel) {
   const top = Math.max(row.reorder_milli * 2, row.quantity_milli, 1)
@@ -186,6 +206,9 @@ const editing = ref<StockLevel | null>(null)
 const kind = ref<Kind>('count')
 const typed = ref('')
 const why = ref('')
+const WASTE_REASONS = ['Expired', 'Spoiled', 'Burnt', 'Damaged packaging', 'Preparation mistake',
+  'Customer return thrown away', 'Spilled', 'Equipment failure', 'Other']
+const wasteReason = ref('Spoiled')
 const busy = ref(false)
 
 const kinds: { v: Kind; label: string; ask: string }[] = [
@@ -225,7 +248,7 @@ async function save() {
   try {
     let saved: StockLevel
     if (kind.value === 'count') saved = await api.countStock(row.ingredient_id, amount)
-    else if (kind.value === 'waste') saved = await api.adjustStock(row.ingredient_id, -amount, 'waste', why.value.trim() || 'Wasted')
+    else if (kind.value === 'waste') saved = await api.adjustStock(row.ingredient_id, -amount, 'waste', (wasteReason.value + (why.value.trim() ? ': ' + why.value.trim() : '')).slice(0, 200))
     else if (kind.value === 'add') saved = await api.adjustStock(row.ingredient_id, amount, 'adjustment', why.value.trim() || 'Added by hand')
     else saved = await api.setReorderLevel(row.ingredient_id, amount)
     levels.value = levels.value.map((r) => (r.ingredient_id === saved.ingredient_id ? saved : r))
@@ -305,9 +328,20 @@ onMounted(load)
         Tap <b>Update</b> to count the shelf, add stock that came in, record something thrown away, or set when to be warned.
         Weighed items are typed in grams, poured ones in millilitres, and counted ones (eggs, bottles) as a number.
       </p>
-      <div v-if="!shown.length" class="empty">Nothing matches.</div>
-      <ul v-else class="cards">
-        <li v-for="row in shown" :key="row.ingredient_id" class="stock-card" :class="standing(row).tone">
+      <div v-if="categoryNames.length > 1" class="cat-chips" role="group" aria-label="Category">
+        <button :class="{ on: !catPick }" @click="catPick = ''">All</button>
+        <button v-for="[id, name] in categoryNames" :key="id || 'none'" :class="{ on: catPick === (id || 'none') }"
+                @click="catPick = id || 'none'">{{ name }}</button>
+      </div>
+      <div v-if="!levels.length" class="empty">No inventory items added yet. Add them under Ingredients and stock items.</div>
+      <div v-else-if="!groups.length" class="empty">Nothing matches.</div>
+      <template v-else>
+      <section v-for="g in groups" :key="g.id || 'none'" class="stock-group">
+        <h3 class="group-head">{{ g.name }}
+          <span class="muted small">{{ g.rows.length }} item{{ g.rows.length === 1 ? '' : 's' }}<template v-if="g.low"> · {{ g.low }} low</template><template v-if="g.out"> · {{ g.out }} out</template></span>
+        </h3>
+      <ul class="cards">
+        <li v-for="row in g.rows" :key="row.ingredient_id" class="stock-card" :class="standing(row).tone">
           <div class="top">
             <div>
               <b class="name">{{ row.name }}</b>
@@ -330,6 +364,8 @@ onMounted(load)
           </p>
         </li>
       </ul>
+      </section>
+      </template>
     </template>
 
     <!-- the shopping list -->
@@ -476,8 +512,18 @@ onMounted(load)
           {{ asking.ask }} ({{ unitWord(editing.unit) }})
           <input v-model="typed" type="number" min="0" step="any" />
         </label>
+        <label v-if="kind === 'waste'" class="field" style="margin-top: .8rem">
+          Reason
+          <select v-model="wasteReason">
+            <option v-for="r in WASTE_REASONS" :key="r" :value="r">{{ r }}</option>
+          </select>
+        </label>
+        <p v-if="kind === 'waste' && editing && Number(typed) > 0" class="muted small">
+          Estimated cost: <b>{{ kwacha(Math.round((toMilli(editing.unit, typed) ?? 0) * editing.cost_ngwee / 1000)) }}</b>
+          (booked as a loss automatically). If food is unsafe, set it aside now; nobody needs to approve that first.
+        </p>
         <label v-if="kind === 'waste' || kind === 'add'" class="field" style="margin-top: .8rem">
-          Why
+          {{ kind === 'waste' ? 'Notes (optional)' : 'Why' }}
           <input v-model="why" type="text" maxlength="200" :placeholder="kind === 'waste' ? 'Went off in the fridge' : 'Borrowed from next door'" />
         </label>
         <div class="row end" style="margin-top: 1rem">
@@ -541,4 +587,9 @@ tr.total td { font-family: var(--display); font-weight: 900; border-top: 2px sol
 .total-line { margin: .8rem 0 0; font-size: 1.05rem; text-align: right; }
 .total-line b { font-family: var(--display); font-size: 1.3rem; }
 .grow { flex: 1 1 8rem; }
+.cat-chips { display: flex; flex-wrap: wrap; gap: .4rem; margin: .4rem 0 .8rem; }
+.cat-chips button { border: 1px solid var(--line, #d9dfd6); background: var(--paper, #fff); border-radius: 999px; padding: .35rem .8rem; font: inherit; font-size: .88rem; cursor: pointer; min-height: 36px; }
+.cat-chips button.on { background: var(--green, #2f6b3a); color: #fff; border-color: transparent; }
+.stock-group { margin-bottom: 1.2rem; }
+.group-head { display: flex; align-items: baseline; gap: .6rem; margin: .8rem 0 .5rem; font-size: 1.02rem; }
 </style>

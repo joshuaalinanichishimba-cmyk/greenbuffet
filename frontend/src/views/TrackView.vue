@@ -75,6 +75,7 @@
 </template>
 
 <script setup lang="ts">
+import { business, loadBusiness } from '../services/business'
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 import { kwacha } from '../services/money'
@@ -96,7 +97,7 @@ const steps = computed(() => {
     {
       key: 'ready',
       title: delivery ? 'Ready for the rider' : 'Ready for collection',
-      detail: delivery ? 'Packed and waiting to go out.' : 'Come to the counter at Liberty Mall.',
+      detail: delivery ? 'Packed and waiting to go out.' : (business.location ? `Come to the counter at ${business.location}.` : 'Come to the counter.'),
     },
   ]
   if (delivery) {
@@ -161,4 +162,5 @@ onMounted(() => {
   timer = window.setInterval(load, 20000)
 })
 onBeforeUnmount(() => window.clearInterval(timer))
+loadBusiness()
 </script>

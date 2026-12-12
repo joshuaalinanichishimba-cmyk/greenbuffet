@@ -6,12 +6,12 @@
   view of what left the shelves, so a wrong count is caught the same day.
 -->
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import Icon from '../components/Icon.vue'
-import { api } from '../services/api'
+import { api, type StockLevel } from '../services/api'
 import { kwacha, kwachaShort } from '../services/money'
-import { stockAmount } from '../services/quantities'
+import { packAmount, stockAmount } from '../services/quantities'
 import { firstName, greeting, problemText } from '../services/home'
 import { session } from '../stores/session'
 
@@ -33,8 +33,23 @@ const data = ref<StockHome | null>(null)
 const error = ref('')
 let timer: number | undefined
 
+const levels = ref<StockLevel[]>([])
+/** What is on the shelves now, one card per store-room category. */
+const byCategory = computed(() => {
+  const map = new Map<string, { id: string; name: string; rows: StockLevel[] }>()
+  for (const r of levels.value) {
+    const id = r.category_id || ''
+    if (!map.has(id)) map.set(id, { id, name: r.category_name || 'Not grouped yet', rows: [] })
+    map.get(id)!.rows.push(r)
+  }
+  return [...map.values()].sort((a, b) => (a.id === '' ? 1 : b.id === '' ? -1 : a.name.localeCompare(b.name)))
+})
+const TONE: Record<string, string> = { available: 'ok', low: 'warn', out: 'danger', check: 'danger' }
+const WORD: Record<string, string> = { available: 'Available', low: 'Low', out: 'Out', check: 'Check count' }
+
 async function load() {
   try {
+    levels.value = await api.stockLevels().catch(() => levels.value)
     data.value = await api.get<StockHome>('/home/stock')
     error.value = ''
   } catch (problem) {
@@ -105,6 +120,24 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <span class="kpi-sub" :class="{ bad: data.overdue_ngwee }">{{ data.overdue_ngwee ? `${kwacha(data.overdue_ngwee)} over 30 days` : 'Nothing overdue' }}</span>
         </div>
       </div>
+
+      <section class="card avail">
+        <div class="card-head"><h3>Stock available now</h3><RouterLink to="/stock">Full list</RouterLink></div>
+        <p v-if="!levels.length" class="muted">No inventory items added yet.</p>
+        <div v-else class="avail-grid">
+          <div v-for="g in byCategory" :key="g.id || 'none'" class="avail-cat">
+            <RouterLink :to="{ path: '/stock', query: g.id ? { cat: g.id } : { cat: 'none' } }" class="avail-name">{{ g.name }}</RouterLink>
+            <ul>
+              <li v-for="r in g.rows" :key="r.ingredient_id">
+                <span class="nm">{{ r.name }}</span>
+                <b>{{ r.quantity_milli > 0 ? packAmount(r.unit, r.quantity_milli, r.pack_name, r.pack_size_milli) : '0' }}</b>
+                <span class="pill" :class="TONE[r.status || 'available']">{{ WORD[r.status || 'available'] }}</span>
+              </li>
+            </ul>
+          </div>
+        </div>
+        <p class="muted small">Figures are from the system's records: deliveries in, sales and waste out, corrected by counts.</p>
+      </section>
 
       <div class="split">
         <div class="col">
@@ -178,4 +211,12 @@ onBeforeUnmount(() => window.clearInterval(timer))
 .low .bar { margin-top: .4rem; max-width: 260px; }
 .num-pair { text-align: right; white-space: nowrap; }
 .kpi-sub.bad { color: var(--danger); }
+.avail { margin-bottom: 1rem; }
+.avail-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: .9rem; }
+.avail-cat { border: 1px solid var(--line); border-radius: 10px; padding: .7rem .8rem; }
+.avail-name { font-weight: 600; display: block; margin-bottom: .4rem; }
+.avail-cat ul { list-style: none; margin: 0; padding: 0; }
+.avail-cat li { display: grid; grid-template-columns: 1fr auto auto; gap: .5rem; align-items: center; padding: .25rem 0; border-top: 1px dashed var(--line); font-size: .92rem; }
+.avail-cat li:first-child { border-top: 0; }
+.avail-cat .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>

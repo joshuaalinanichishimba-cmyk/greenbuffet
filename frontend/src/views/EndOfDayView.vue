@@ -6,6 +6,7 @@
   how each drawer counted against what it should have held.
 -->
 <script setup lang="ts">
+import { businessLine, loadBusiness } from '../services/business'
 import { onMounted, ref } from 'vue'
 import CashReview from '../components/CashReview.vue'
 import AppShell from '../components/AppShell.vue'
@@ -39,6 +40,7 @@ async function load() {
 }
 
 onMounted(load)
+loadBusiness()
 </script>
 
 <template>
@@ -58,7 +60,7 @@ onMounted(load)
       <header class="doc-head">
         <div>
           <h2>{{ data.title }}</h2>
-          <p class="muted">The Green Buffet · Liberty Mall, Kitwe</p>
+          <p class="muted">{{ businessLine() }}</p>
         </div>
         <span class="pill">{{ data.paid_orders }} paid orders</span>
       </header>

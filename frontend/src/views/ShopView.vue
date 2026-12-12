@@ -14,14 +14,14 @@
       <div class="mark">GB</div>
       <div class="who">
         <strong>{{ shop?.name || 'The Green Buffet' }}</strong>
-        <span>{{ shop?.location || 'Liberty Mall, Kitwe' }}</span>
+        <span>{{ shop?.location || '' }}</span>
       </div>
       <a v-if="firstPhone" class="call" :href="`tel:${firstPhone}`">Call {{ firstPhone }}</a>
     </header>
 
     <section class="shop-hero">
       <h1>Fresh food, made to order</h1>
-      <p>Build your bowl, pick it up at Liberty Mall or have it delivered. Pay when it reaches you.</p>
+      <p>Build your bowl, pick it up {{ shop?.location ? 'at ' + shop.location : 'at the counter' }} or have it delivered. Pay when it reaches you.</p>
       <div v-if="shop && !shop.accepting_orders" class="closed">
         {{ shop.closed_message }}
       </div>

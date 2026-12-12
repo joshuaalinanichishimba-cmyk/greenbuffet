@@ -171,7 +171,7 @@ def _shift_out(db: Session, shift: Shift, viewer: User | None = None) -> ShiftOu
     # of their own open till. Managers (cash.approve) always see it.
     blind = (
         viewer is not None and shift.is_open
-        and "cash.approve" not in viewer.role.permission_codes
+        and "cash.approve" not in viewer.permission_codes
     )
     limit = setting_int(db, "till.variance_limit_ngwee", 2000)
     methods = _method_totals(list(payments))
@@ -236,7 +236,7 @@ def close_shift(
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Till session not found.")
     if not shift.is_open:
         raise HTTPException(status.HTTP_409_CONFLICT, "That till has already been closed.")
-    if shift.opened_by_id != user.id and "cash.approve" not in user.role.permission_codes:
+    if shift.opened_by_id != user.id and "cash.approve" not in user.permission_codes:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the cashier who opened this till, or a manager, can close it.")
 
     unpaid = db.scalar(
@@ -317,7 +317,7 @@ def hand_over(shift_id: str, body: HandoverIn, db: Session = Depends(get_db), us
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Till session not found.")
     if not shift.is_open:
         raise HTTPException(status.HTTP_409_CONFLICT, "That till has already been closed.")
-    if shift.opened_by_id != user.id and "cash.approve" not in user.role.permission_codes:
+    if shift.opened_by_id != user.id and "cash.approve" not in user.permission_codes:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the cashier who opened this till, or a manager, can hand it over.")
     incoming = approve(db, body.incoming, "pos.use", user, "Taking over the till")
     if incoming.id == shift.opened_by_id:
@@ -443,7 +443,7 @@ def cash_moves(
         stmt = stmt.where(CashMovement.status == "pending")
     rows = db.scalars(stmt).all()
     # A cashier sees their own; a manager sees everyone's.
-    if "cash.approve" not in user.role.permission_codes:
+    if "cash.approve" not in user.permission_codes:
         rows = [m for m in rows if m.created_by == user.name]
     return [_cash_out(m, db.get(Shift, m.shift_id)) for m in rows]
 
@@ -492,7 +492,7 @@ def _price_order(db: Session, order: Order, body: OrderIn, user: User) -> None:
     # reason; above it, a manager approves on the spot. Promotion codes and
     # free stamp-card items below are rules of their own, not discounts.
     if discount:
-        codes = user.role.permission_codes
+        codes = user.permission_codes
         if not body.discount_reason.strip():
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Say why the discount is given.")
         limit_pct = setting_int(db, "till.discount_limit_percent", 10)
@@ -851,7 +851,7 @@ def refund(
     # The approval is checked first: it may write a sign-in record and commit,
     # which would let go of a lock taken earlier.
     approved_by = None
-    if "orders.cancel" not in user.role.permission_codes:
+    if "orders.cancel" not in user.permission_codes:
         approved_by = approve(db, body.approval, "orders.cancel", user, "A refund").name
 
     found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
@@ -1104,7 +1104,7 @@ def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get
     found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
     if not found:
         raise HTTPException(404, "Order not found.")
-    if "orders.cancel" not in user.role.permission_codes:
+    if "orders.cancel" not in user.permission_codes:
         if not found.shift or found.shift.opened_by_id != user.id:
             raise HTTPException(403, "Only your own till receipts can be shared.")
     if not _receipt_payment_confirmed(found):
@@ -1209,7 +1209,7 @@ def receipt_share_history(order_id: str, db: Session = Depends(get_db),
     found = db.get(Order, order_id)
     if not found:
         raise HTTPException(404, "Order not found.")
-    if "orders.cancel" not in user.role.permission_codes and (
+    if "orders.cancel" not in user.permission_codes and (
             not found.shift or found.shift.opened_by_id != user.id):
         raise HTTPException(403, "Only your own till receipt history is available.")
     from app.models.access import EmailMessage

@@ -47,7 +47,7 @@ PERMISSION_LABELS = {code: (label, area) for code, label, area, _ in PERMISSION_
 
 
 def _can(user: User, *codes: str) -> bool:
-    held = set(user.role.permission_codes)
+    held = set(user.permission_codes)
     return any(c in held for c in codes)
 
 
@@ -128,6 +128,7 @@ def _card(u: User, e: Employee | None, p: dict, d: dict) -> dict:
     return {
         "id": u.id, "name": u.name, "initials": _initials(u.name), "photo_id": u.photo_id,
         "role_id": u.role_id, "role_label": u.role.label,
+        "extra_roles": [{"id": r.id, "label": r.label} for r in u.extra_roles],
         "job_title": (e.job_title if e and e.job_title else u.role.label),
         "department": department,
         "employee_number": e.number if e else "",
@@ -245,6 +246,8 @@ def _actions(db: Session, viewer: User, t: User) -> dict:
     sec = _can(viewer, "security.manage")
     return {
         "edit_account": staff,
+        "edit_details": (not me and t.role_id != "owner"
+                         and (staff or (_can(viewer, "hr.manage") and not _privileged(t)))),
         "edit_employment": _can(viewer, "hr.manage"),
         "change_role": staff and not other_owner and not me,
         "suspend": staff and not me and not other_owner and t.is_active,
@@ -256,9 +259,14 @@ def _actions(db: Session, viewer: User, t: User) -> dict:
     }
 
 
+def _privileged(u: User) -> bool:
+    from app.services import authpolicy
+    return authpolicy.privileged(u.role)
+
+
 def _responsibilities(u: User) -> list[dict]:
     groups: dict[str, list[str]] = {}
-    for code in u.role.permission_codes:
+    for code in u.permission_codes:
         label, area = PERMISSION_LABELS.get(code, (code, "Other"))
         groups.setdefault(area, []).append(label)
     return [{"area": a, "items": sorted(items)} for a, items in groups.items()]
@@ -288,6 +296,9 @@ def _profile(db: Session, viewer: User, t: User) -> dict:
         "can": _actions(db, viewer, t),
         "is_me": me,
     })
+    if me or _can(viewer, "staff.manage", "hr.manage", "security.manage"):
+        out["username"] = t.username or ""
+        out["sign_in_staff_no"] = t.employee_no or ""
     if me or _can(viewer, "staff.manage", "security.manage"):
         out["suspended_reason"] = t.suspended_reason
         out["archived_at"] = t.archived_at.isoformat() if t.archived_at else None
@@ -389,12 +400,10 @@ def _uploads():
     return UPLOADS
 
 
-@router.post("/profile/me/photo")
-def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user),
-                       db: Session = Depends(get_db)) -> dict:
+def _store_photo(db: Session, target: User, file: UploadFile, who: str) -> dict:
     if file.content_type not in PHOTO_TYPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Use a JPEG, PNG or WebP photograph.")
-    # A plain def, not async: FastAPI runs it on a worker thread, so the
+    # A plain def caller, not async: FastAPI runs it on a worker thread, so the
     # database and disk work here never holds up the event loop.
     data = file.file.read(PHOTO_MAX + 1)
     if len(data) > PHOTO_MAX:
@@ -408,9 +417,9 @@ def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user
     side = min(image.size)
     left, top = (image.width - side) // 2, (image.height - side) // 2
     image = image.crop((left, top, left + side, top + side)).resize((320, 320))
-    old_id = user.photo_id
-    doc = Document(name=f"{user.name} photo.jpg", kind="photo", attached_to="user", attached_id=user.id,
-                   path="", media_type="image/jpeg", is_primary=True, created_by=user.name)
+    old_id = target.photo_id
+    doc = Document(name=f"{target.name} photo.jpg", kind="photo", attached_to="user", attached_id=target.id,
+                   path="", media_type="image/jpeg", is_primary=True, created_by=who)
     db.add(doc)
     db.flush()
     doc.path = f"user/{doc.id}.jpg"
@@ -421,16 +430,23 @@ def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user
     # existing PostgreSQL database. No temporary filesystem or bucket needed.
     doc.avatar_bytes = content
     doc.size_bytes = len(content)
-    user.photo_id = doc.id
-    record(db, user.name, "users", "Profile photograph changed", "", user.id)
+    target.photo_id = doc.id
+    record(db, who, "users", "Profile photograph changed",
+           "" if who == target.name else f"for {target.name}", target.id)
     db.commit()
     if old_id:
         old = db.get(Document, old_id)
-        if old and old.attached_to == "user" and old.attached_id == user.id:
+        if old and old.attached_to == "user" and old.attached_id == target.id:
             _delete_photo_file(old.path)
             db.delete(old)
             db.commit()
     return {"photo_id": doc.id}
+
+
+@router.post("/profile/me/photo")
+def set_my_photo(file: UploadFile = File(...), user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> dict:
+    return _store_photo(db, user, file, user.name)
 
 
 def _delete_photo_file(relative: str) -> None:
@@ -1065,3 +1081,99 @@ def payroll(user_id: str, user: User = Depends(current_user), db: Session = Depe
         "documents": [{"id": d.id, "name": d.name, "kind": d.kind, "at": d.created_at.isoformat() if d.created_at else None}
                       for d in docs],
     }
+
+
+# ---- an owner or manager looks after someone else's details ----------------
+#
+# Many cashiers and kitchen staff have no email address. Everything here works
+# without one: the name, phone, photograph, username and staff number of a
+# colleague can be put right by whoever manages staff, and every change is in
+# the audit log with the before and after.
+
+class DetailsIn(BaseModel):
+    name: str | None = Field(default=None, max_length=80)
+    phone: str | None = Field(default=None, max_length=24)
+    username: str | None = Field(default=None, max_length=40)
+    employee_no: str | None = Field(default=None, max_length=20)
+
+
+def _details_guard(db: Session, viewer: User, user_id: str) -> User:
+    from app.api.v1.admin import _may_manage
+    if not _can(viewer, "staff.manage", "hr.manage"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner or a manager can change someone's details.")
+    t = db.get(User, user_id)
+    if not t:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Person not found.")
+    if t.id == viewer.id:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Change your own details from My profile.")
+    if t.role_id == "owner":
+        # Owners are equal: each keeps their own details.
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "An owner's details are changed by that owner, from their profile.")
+    _may_manage(db, viewer, t.role)
+    return t
+
+
+def _clean_phone(text: str) -> str:
+    phone = "".join(ch for ch in text if ch.isdigit() or ch in "+ ").strip()
+    if len(phone) > 24 or (phone and len("".join(c for c in phone if c.isdigit())) < 9):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter a valid contact number.")
+    return phone
+
+
+@router.put("/team/{user_id}/details")
+def update_details(user_id: str, body: DetailsIn, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> dict:
+    from app.api.v1.admin import _names
+    t = _details_guard(db, user, user_id)
+    e = _employees_by_user(db, [t.id]).get(t.id)
+    before = {"name": t.name, "phone": (e.phone if e and e.phone else t.phone) or "",
+              "username": t.username or "", "employee_no": t.employee_no or ""}
+    after = dict(before)
+    if body.name is not None:
+        name = " ".join(body.name.split())
+        if len(name) < 2 or any(ord(c) < 32 for c in name):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Enter their full name (2-80 characters).")
+        after["name"] = name
+    if body.phone is not None:
+        after["phone"] = _clean_phone(body.phone)
+    if body.username is not None or body.employee_no is not None:
+        username, employee_no = _names(
+            db, body.username if body.username is not None else t.username,
+            body.employee_no if body.employee_no is not None else t.employee_no, except_id=t.id)
+        after["username"], after["employee_no"] = username or "", employee_no or ""
+    if not t.email and not after["username"] and not after["employee_no"]:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                            "Someone without an email needs a username or a staff number to sign in.")
+    changed = {k: after[k] for k in after if after[k] != before[k]}
+    if changed:
+        if "name" in changed:
+            if e and e.name == t.name:
+                e.name = after["name"]
+            t.name = after["name"]
+        if "phone" in changed:
+            t.phone = after["phone"]
+            if e:
+                e.phone = after["phone"]
+        if "username" in changed or "employee_no" in changed:
+            t.username, t.employee_no = after["username"] or None, after["employee_no"] or None
+        record(db, user.name, "users", "Colleague's details changed", ", ".join(changed), t.id,
+               before={k: before[k] for k in changed}, after=changed)
+        db.commit()
+    return _profile(db, user, t)
+
+
+@router.post("/team/{user_id}/photo")
+def set_photo(user_id: str, file: UploadFile = File(...), user: User = Depends(current_user),
+              db: Session = Depends(get_db)) -> dict:
+    t = _details_guard(db, user, user_id)
+    return _store_photo(db, t, file, user.name)
+
+
+@router.delete("/team/{user_id}/photo")
+def remove_photo(user_id: str, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    t = _details_guard(db, user, user_id)
+    if t.photo_id:
+        _remove_photo(db, t)
+        record(db, user.name, "users", "Profile photograph removed", f"for {t.name}", t.id)
+        db.commit()
+    return {"photo_id": None}

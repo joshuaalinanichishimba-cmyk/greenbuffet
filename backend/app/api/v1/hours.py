@@ -62,7 +62,7 @@ def _shift_minutes(s: RotaShift) -> int:
 def _employee_for(db: Session, user: User, employee_id: str | None) -> Employee:
     """Whose record this is. Staff only ever get their own."""
     mine = db.scalar(select(Employee).where(Employee.user_id == user.id))
-    manager = "attendance.manage" in user.role.permission_codes
+    manager = "attendance.manage" in user.permission_codes
     if employee_id and (manager or (mine and mine.id == employee_id)):
         e = db.get(Employee, employee_id)
     elif employee_id:
@@ -136,7 +136,7 @@ class CorrectionOut(BaseModel):
 
 def _correction_out(db: Session, c: AttendanceCorrection, viewer: User) -> CorrectionOut:
     e = db.get(Employee, c.employee_id)
-    allowed = (c.status == "waiting" and "attendance.manage" in viewer.role.permission_codes
+    allowed = (c.status == "waiting" and "attendance.manage" in viewer.permission_codes
                and viewer.id != c.requested_by_id and not (e and e.user_id == viewer.id))
     return CorrectionOut(id=c.id, employee_id=c.employee_id, employee_name=e.name if e else "", day=c.day, kind=c.kind,
                          proposed_in=c.proposed_in, proposed_out=c.proposed_out, proposed_starts=c.proposed_starts,
@@ -209,7 +209,7 @@ def corrections(status_: str | None = None, db: Session = Depends(get_db), user:
     stmt = select(AttendanceCorrection).order_by(AttendanceCorrection.created_at.desc()).limit(300)
     if status_:
         stmt = stmt.where(AttendanceCorrection.status == status_)
-    if "attendance.manage" not in user.role.permission_codes:
+    if "attendance.manage" not in user.permission_codes:
         mine = db.scalar(select(Employee).where(Employee.user_id == user.id))
         stmt = stmt.where(AttendanceCorrection.employee_id == (mine.id if mine else "-"))
     return [_correction_out(db, c, user) for c in db.scalars(stmt).all()]
@@ -329,7 +329,7 @@ def _day_figures(db: Session, employee_id: str, day: date) -> tuple[int, int]:
 def _overtime_out(db: Session, o: OvertimeRecord, viewer: User) -> OvertimeOut:
     e = db.get(Employee, o.employee_id)
     run = db.get(PayrollRun, o.payroll_run_id) if o.payroll_run_id else None
-    allowed = (o.status == "waiting" and "attendance.manage" in viewer.role.permission_codes
+    allowed = (o.status == "waiting" and "attendance.manage" in viewer.permission_codes
                and viewer.id != o.requested_by_id and not (e and e.user_id == viewer.id))
     return OvertimeOut(id=o.id, employee_id=o.employee_id, employee_name=e.name if e else "", day=o.day,
                        scheduled_minutes=o.scheduled_minutes, worked_minutes=o.worked_minutes, minutes=o.minutes,
@@ -347,7 +347,7 @@ def overtime_candidates(start: date | None = None, end: date | None = None, db: 
     start = start or end - timedelta(days=31)
     least = setting_int(db, "overtime.minimum_minutes", 15)
     stmt = select(Attendance).where(Attendance.day >= start, Attendance.day <= end, Attendance.clock_out.is_not(None))
-    if "attendance.manage" not in user.role.permission_codes:
+    if "attendance.manage" not in user.permission_codes:
         mine = db.scalar(select(Employee).where(Employee.user_id == user.id))
         stmt = stmt.where(Attendance.employee_id == (mine.id if mine else "-"))
     seen, out = set(), []
@@ -407,7 +407,7 @@ def overtime(status_: str | None = None, db: Session = Depends(get_db), user: Us
     stmt = select(OvertimeRecord).order_by(OvertimeRecord.day.desc(), OvertimeRecord.created_at.desc()).limit(300)
     if status_:
         stmt = stmt.where(OvertimeRecord.status == status_)
-    if "attendance.manage" not in user.role.permission_codes:
+    if "attendance.manage" not in user.permission_codes:
         mine = db.scalar(select(Employee).where(Employee.user_id == user.id))
         stmt = stmt.where(OvertimeRecord.employee_id == (mine.id if mine else "-"))
     return [_overtime_out(db, o, user) for o in db.scalars(stmt).all()]

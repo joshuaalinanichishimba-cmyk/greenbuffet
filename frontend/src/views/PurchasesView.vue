@@ -329,7 +329,7 @@ function when(iso: string) {
       <div class="head-grid">
         <label class="field">
           Name
-          <input v-model="newSupplier.name" type="text" placeholder="Kitwe Fresh Produce" />
+          <input v-model="newSupplier.name" type="text" placeholder="Supplier name" />
         </label>
         <label class="field">
           Contact

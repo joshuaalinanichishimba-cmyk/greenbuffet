@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.permissions import requires
 from app.models.access import User
-from app.models.menu import Ingredient, OptionItem, Product, RecipeLine
+from app.models.menu import Ingredient, InventoryCategory, OptionItem, Product, RecipeLine
 from app.models.sales import Order
 from app.models.stock import (
     MOVE_KINDS, MOVE_LABELS, Purchase, PurchaseLine, ShoppingItem, StockLevel, StockMove, Supplier,
@@ -52,6 +52,11 @@ class LevelOut(BaseModel):
     used_in: int
     pack_name: str = ""
     pack_size_milli: int = 0
+    category_id: str | None = None
+    category_name: str = ""
+    # Where it stands, in one word, worked out here so every screen agrees:
+    # available, low, out, check (below zero).
+    status: str = "available"
 
 
 class AdjustIn(BaseModel):
@@ -283,6 +288,7 @@ def levels(
         select(Ingredient).where(Ingredient.is_active.is_(True)).order_by(Ingredient.name)
     ).all()
     cached = {l.ingredient_id: l for l in db.scalars(select(StockLevel)).all()}
+    cats = {c.id: c.name for c in db.scalars(select(InventoryCategory)).all()}
     used = dict(
         db.execute(
             select(RecipeLine.ingredient_id, func.count(RecipeLine.id)).group_by(RecipeLine.ingredient_id)
@@ -301,6 +307,9 @@ def levels(
             is_low=quantity <= reorder,
             used_in=used.get(item.id, 0),
             pack_name=item.pack_name, pack_size_milli=item.pack_size_milli,
+            category_id=item.category_id, category_name=cats.get(item.category_id or "", ""),
+            status=("check" if quantity < 0 else "out" if quantity == 0
+                    else "low" if reorder > 0 and quantity <= reorder else "available"),
         ))
     if low_only:
         rows = [r for r in rows if r.is_low]

@@ -137,7 +137,7 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "The till this sale was taken on does not exist. A manager needs to enter it by hand.")
     on_behalf = shift.opened_by_id != user.id
-    if on_behalf and "cash.approve" not in set(user.role.permission_codes):
+    if on_behalf and "cash.approve" not in set(user.permission_codes):
         raise HTTPException(status.HTTP_403_FORBIDDEN,
                             "This sale was taken on someone else's till. They send it when they next sign in.")
     # A manager may send a sale for the cashier who took it, for example when

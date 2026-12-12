@@ -68,7 +68,7 @@ def _now() -> datetime:
 
 
 def _perms(user: User) -> set[str]:
-    return set(user.role.permission_codes)
+    return set(user.permission_codes)
 
 
 def _device_out(d: OfflineDevice, db: Session) -> dict:

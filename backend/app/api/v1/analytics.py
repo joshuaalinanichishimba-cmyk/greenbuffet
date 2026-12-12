@@ -113,7 +113,7 @@ def read_db() -> Iterator[Session]:
 
 
 def _codes(user: User) -> set[str]:
-    return set(user.role.permission_codes)
+    return set(user.permission_codes)
 
 
 def _allowed(user: User, key: str) -> bool:

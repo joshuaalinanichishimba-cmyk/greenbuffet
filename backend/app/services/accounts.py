@@ -315,7 +315,7 @@ def people_who_can(db: Session, permission: str, exclude: str | None = None) -> 
     """Active accounts whose role holds a permission, for notices that go to
     whoever can act on them rather than only the owners."""
     rows = db.scalars(select(User).where(User.is_active.is_(True))).all()
-    return [u for u in rows if u.id != exclude and permission in u.role.permission_codes]
+    return [u for u in rows if u.id != exclude and permission in u.permission_codes]
 
 
 def notify_owners(db: Session, kind: str, title: str, body: str = "", link: str = "",

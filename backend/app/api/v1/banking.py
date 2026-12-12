@@ -526,7 +526,7 @@ class ReconOut(BaseModel):
 
 def _recon_out(r: Reconciliation, viewer: User | None = None) -> ReconOut:
     allowed = bool(viewer and r.status == "prepared" and viewer.id != r.prepared_by_id
-                   and "bank.approve" in viewer.role.permission_codes)
+                   and "bank.approve" in viewer.permission_codes)
     return ReconOut(id=r.id, bank_account_id=r.bank_account_id, statement_date=r.statement_date,
                     statement_balance_ngwee=r.statement_balance_ngwee, ledger_balance_ngwee=r.ledger_balance_ngwee,
                     unmatched_statement_ngwee=r.unmatched_statement_ngwee, unmatched_ledger_ngwee=r.unmatched_ledger_ngwee,

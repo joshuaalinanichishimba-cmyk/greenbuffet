@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { business, loadBusiness } from '../services/business'
 import { computed, onMounted, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import { ApiError, PendingApproval, api, type PayRates, type PayrollRun, type Payslip } from '../services/api'
@@ -109,6 +110,7 @@ async function saveRates() {
     report(e, 'Could not save the rates.')
   }
 }
+loadBusiness()
 </script>
 
 <template>
@@ -230,8 +232,8 @@ async function saveRates() {
     </div>
 
     <article v-if="slip" class="payslip print-area">
-      <h2>The Green Buffet</h2>
-      <p>Liberty Mall, Kitwe · Payslip for {{ slip.run.period }}</p>
+      <h2>{{ business.name }}</h2>
+      <p><template v-if="business.location">{{ business.location }} · </template>Payslip for {{ slip.run.period }}</p>
       <table class="who"><tbody>
         <tr><td>Employee</td><td>{{ slip.p.employee_name }} ({{ slip.p.employee_number }})</td></tr>
         <tr><td>Job</td><td>{{ slip.p.job_title }}</td></tr>

@@ -305,7 +305,7 @@ def _may_watch(claims: dict) -> bool:
         current = bool(user and claims.get("v", 0) == (user.token_version or 0)
                        and (not sid or (session and session.user_id == user.id and session.ended_at is None)))
         return bool(current and user.is_active and (
-            {"kitchen.view", "orders.view", "pos.use"} & set(user.role.permission_codes)))
+            {"kitchen.view", "orders.view", "pos.use"} & set(user.permission_codes)))
 
 
 @router.websocket("/ws")

@@ -182,6 +182,78 @@ async function removePhoto() {
   }
 }
 
+// ---- an owner or manager edits a colleague's details (works without email) ----
+const other = reactive({ open: false, name: '', phone: '', username: '', employee_no: '' })
+function startOther() {
+  if (!profile.value) return
+  Object.assign(other, { open: true, name: profile.value.name, phone: profile.value.phone || '',
+    username: profile.value.username || '', employee_no: profile.value.sign_in_staff_no || '' })
+  notice.value = ''
+}
+async function saveOther() {
+  if (!profile.value || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    profile.value = await api.put<Profile>(`/team/${profile.value.id}/details`, {
+      name: other.name.trim(), phone: other.phone.trim(), username: other.username.trim(), employee_no: other.employee_no.trim(),
+    })
+    other.open = false
+    notice.value = `${profile.value.name}'s details were saved.`
+  } catch (e) {
+    fail(e, 'Could not save their details.')
+  } finally {
+    busy.value = false
+  }
+}
+const otherPhotoInput = ref<HTMLInputElement | null>(null)
+async function chooseOtherPhoto(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file || !profile.value) return
+  busy.value = true
+  try {
+    await api.uploadPhoto(file, profile.value.id)
+    await load()
+    notice.value = 'Photograph saved.'
+  } catch (e) {
+    fail(e, 'Could not store the photograph.')
+  } finally {
+    busy.value = false
+    if (otherPhotoInput.value) otherPhotoInput.value.value = ''
+  }
+}
+async function removeOtherPhoto() {
+  if (!profile.value || !window.confirm(`Remove ${profile.value.name}'s photograph?`)) return
+  busy.value = true
+  try {
+    await api.del(`/team/${profile.value.id}/photo`)
+    await load()
+  } catch (e) {
+    fail(e, 'Could not remove the photograph.')
+  } finally {
+    busy.value = false
+  }
+}
+
+// ---- also works as: extra everyday roles (e.g. Cashier and Kitchen) ----
+const extraPick = ref<string[]>([])
+const extraChoices = computed(() => roles.value.filter((r) => !r.privileged && r.id !== 'owner' && r.id !== profile.value?.role_id))
+async function saveExtraRoles() {
+  if (!profile.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api.put(`/admin/users/${profile.value.id}/extra-roles`, { role_ids: extraPick.value })
+    notice.value = 'Saved. Their devices were signed out so the new permissions apply at once.'
+    await load()
+    await loadTab()
+  } catch (e) {
+    fail(e, 'Could not change their roles.')
+  } finally {
+    busy.value = false
+  }
+}
+
 // ---- account actions ----
 const asking = ref<'' | 'suspend' | 'archive'>('')
 const reason = ref('')
@@ -266,6 +338,7 @@ async function loadTab() {
     if (t === 'permissions') {
       data.value.permissions = await api.get(`/team/${id}/permissions`)
       newRole.value = profile.value.role_id
+      extraPick.value = (profile.value.extra_roles ?? []).map((r) => r.id)
       if (profile.value.can.change_role && !roles.value.length) roles.value = await api.roles()
     }
     if (t === 'logins') data.value.logins = await api.get(`/team/${id}/logins`)
@@ -518,10 +591,15 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <button class="btn btn-ghost btn-sm" :disabled="busy" @click="photoInput?.click()"><Icon name="camera" :size="16" /> {{ profile.photo_id ? 'Change' : 'Add photo' }}</button>
             <button v-if="profile.photo_id" class="link small" :disabled="busy" @click="removePhoto">Remove</button>
           </template>
+          <template v-else-if="profile.can.edit_details">
+            <input ref="otherPhotoInput" type="file" accept="image/jpeg,image/png,image/webp" capture="user" class="sr" @change="chooseOtherPhoto" />
+            <button class="btn btn-ghost btn-sm" :disabled="busy" @click="otherPhotoInput?.click()"><Icon name="camera" :size="16" /> {{ profile.photo_id ? 'Change photo' : 'Add photo' }}</button>
+            <button v-if="profile.photo_id" class="link small" :disabled="busy" @click="removeOtherPhoto">Remove</button>
+          </template>
         </div>
         <div class="who">
           <h1>{{ profile.name }}</h1>
-          <p class="job">{{ profile.job_title }}<template v-if="profile.job_title !== profile.role_label"> · {{ profile.role_label }}</template><template v-if="profile.department"> · {{ profile.department }}</template></p>
+          <p class="job">{{ profile.job_title }}<template v-if="profile.job_title !== profile.role_label"> · {{ profile.role_label }}</template><template v-if="profile.department"> · {{ profile.department }}</template><template v-if="profile.extra_roles?.length"> · also {{ profile.extra_roles.map((r) => r.label).join(', ') }}</template></p>
           <button v-if="isMe && !editing" class="btn btn-outline btn-sm profile-hero-edit" type="button" @click="startEditing"><Icon name="user" :size="16" /> Edit my profile</button>
           <div class="tags">
             <span class="pill" :class="statusClass(profile.presence.status)">{{ profile.presence.label }}</span>
@@ -536,6 +614,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <p v-if="profile.suspended_reason && profile.account.code !== 'active'" class="reason">Reason: {{ profile.suspended_reason }}</p>
         </div>
         <div v-if="!isMe" class="acts">
+          <button v-if="profile.can.edit_details && !other.open" class="btn btn-primary btn-sm" :disabled="busy" @click="startOther"><Icon name="user" :size="16" /> Edit details</button>
           <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
           <button v-if="profile.can.restore" class="btn btn-primary btn-sm" :disabled="busy" @click="act('restore', undefined, 'Access restored.')">Restore access</button>
@@ -554,6 +633,30 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         <div class="row">
           <button class="btn btn-sm" :class="asking === 'suspend' ? 'btn-danger' : 'btn-primary'" :disabled="busy || reason.trim().length < 3">{{ asking === 'suspend' ? 'Suspend' : 'Archive' }}</button>
           <button type="button" class="btn btn-ghost btn-sm" @click="asking = ''">Cancel</button>
+        </div>
+      </form>
+
+      <form v-if="other.open && !isMe" class="card profile-edit" :aria-label="`Edit ${profile.name}'s details`" @submit.prevent="saveOther">
+        <h4>Edit {{ profile.name }}'s details</h4>
+        <p class="muted small">No email is needed. Someone without email signs in with their username or staff number on an approved till.</p>
+        <div class="profile-fields">
+          <label class="profile-field"><span>Full name <b aria-hidden="true">*</b></span>
+            <input v-model="other.name" class="input" type="text" minlength="2" maxlength="80" required />
+          </label>
+          <label class="profile-field"><span>Phone number</span>
+            <input v-model="other.phone" class="input" type="tel" inputmode="tel" maxlength="24" placeholder="+260 977 000 000" />
+          </label>
+          <label class="profile-field"><span>Username (for sign-in)</span>
+            <input v-model="other.username" class="input" type="text" maxlength="40" autocomplete="off" placeholder="e.g. maria.m" />
+          </label>
+          <label class="profile-field"><span>Staff number (for sign-in)</span>
+            <input v-model="other.employee_no" class="input" type="text" maxlength="20" autocomplete="off" placeholder="e.g. GB014" />
+          </label>
+        </div>
+        <p class="muted small">Role is changed under Roles &amp; permissions. Email, if they have one, is changed under Users.</p>
+        <div class="profile-form-actions">
+          <button class="btn btn-primary" type="submit" :disabled="busy || other.name.trim().length < 2">{{ busy ? 'Saving…' : 'Save details' }}</button>
+          <button class="btn btn-ghost" type="button" :disabled="busy" @click="other.open = false">Cancel</button>
         </div>
       </form>
 
@@ -804,6 +907,18 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             <RouterLink v-if="session.can('roles.manage')" to="/roles" class="link">Edit what each role may do</RouterLink>
           </form>
         </div>
+        <div v-if="profile.can.change_role && profile.role_id !== 'owner'" class="card">
+          <div class="card-head"><h3>Also works as</h3></div>
+          <p class="muted small">For someone who covers more than one job, e.g. a cashier who also works in the kitchen. They get the permissions of every role ticked here, as well as their main role. Owner, IT and accounts roles are given only as a main role.</p>
+          <div class="extra-roles">
+            <label v-for="r in extraChoices" :key="r.id" class="choice-row">
+              <input v-model="extraPick" type="checkbox" :value="r.id" /> {{ r.label }}
+            </label>
+            <p v-if="!extraChoices.length" class="muted small">No other everyday roles to add.</p>
+          </div>
+          <button class="btn btn-primary btn-sm" :disabled="busy" @click="saveExtraRoles">Save roles</button>
+        </div>
+        <p v-else-if="profile.extra_roles?.length" class="muted">Also works as: {{ profile.extra_roles.map((r) => r.label).join(', ') }}</p>
         <div class="groups">
           <div v-for="g in data.permissions.groups" :key="g.area" class="card">
             <div class="card-head"><h3>{{ g.area }}</h3></div>
@@ -1258,4 +1373,5 @@ li.unread b { color: var(--green-deep); }
   .who h1 { font-size: 1.35rem; }
 }
 .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.extra-roles { display: flex; flex-wrap: wrap; gap: .4rem 1.2rem; margin: .6rem 0 .8rem; }
 </style>

@@ -141,6 +141,20 @@ class ProductOptionGroup(Base):
     __table_args__ = (UniqueConstraint("product_id", "group_id", name="uq_product_group"),)
 
 
+class InventoryCategory(Base, TimestampMixin):
+    """A heading the store room is grouped under: Meat and protein, Drinks,
+    Packaging, Cleaning supplies. Kept separate from the menu's categories,
+    because what is bought and stored is not the same as what is sold.
+    The owner makes them; nothing is filled in automatically."""
+
+    __tablename__ = "inventory_categories"
+
+    id: Mapped[str] = mapped_column(String(32), primary_key=True, default=new_id)
+    name: Mapped[str] = mapped_column(String(60), unique=True, nullable=False)
+    sort: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+
 class Ingredient(Base, TimestampMixin):
     """A raw item the kitchen buys and uses: chicken breast, rice, avocado.
 
@@ -160,6 +174,8 @@ class Ingredient(Base, TimestampMixin):
     # a crate of 24 bottles, a tray of 30 eggs. Empty when bought loose.
     pack_name: Mapped[str] = mapped_column(String(20), default="", nullable=False)
     pack_size_milli: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Which store-room heading it is listed under. Empty: "Not grouped yet".
+    category_id: Mapped[str | None] = mapped_column(ForeignKey("inventory_categories.id"), nullable=True, index=True)
 
     lines: Mapped[list[RecipeLine]] = relationship(back_populates="ingredient")
 

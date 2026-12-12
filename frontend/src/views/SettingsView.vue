@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { loadBusiness } from '../services/business'
 import { computed, onMounted, reactive, ref } from 'vue'
 import AppShell from '../components/AppShell.vue'
 import SubNav from '../components/SubNav.vue'
@@ -37,7 +38,7 @@ const businessFields = [
   { key: 'business_name', label: 'Business name', hint: 'Shown on receipts and reports' },
   { key: 'business.social', label: 'Social handle', hint: '' },
   { key: 'business_phone', label: 'Phone numbers', hint: '' },
-  { key: 'business_address', label: 'Location', hint: '' },
+  { key: 'business_address', label: 'Location', hint: 'Town and place, e.g. Liberty Mall, Kitwe. Changes receipts, payslips, reports, the online shop and messages at once.' },
   { key: 'business_email', label: 'Email', hint: '' },
   { key: 'business_tpin', label: 'TPIN', hint: 'Printed on receipts' },
   { key: 'business_vat_number', label: 'VAT number', hint: '' },
@@ -123,7 +124,8 @@ async function save() {
     const s = await api.saveSettings({ ...values })
     Object.assign(values, s.values)
     markClean()
-    notice.value = 'Saved. Receipts and reports use these from now on.'
+    notice.value = 'Saved. Receipts, payslips, reports and the online shop use these from now on.'
+    loadBusiness(true)
   } catch (e) {
     report(e, 'Could not save.')
   } finally {

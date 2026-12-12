@@ -67,12 +67,36 @@ class User(Base, TimestampMixin):
     employee_no: Mapped[str | None] = mapped_column(String(20), unique=True, nullable=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     role_id: Mapped[str] = mapped_column(ForeignKey("roles.id"), nullable=False)
+    # Further everyday roles the same person also works in (a cashier who also
+    # works in the kitchen). Comma-separated role ids. Only non-privileged
+    # roles are allowed here (admin.py checks), never owner, IT or accounts,
+    # so this can never be a side door to more authority.
+    extra_role_ids: Mapped[str] = mapped_column(String(200), default="", nullable=False, server_default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     must_change_password: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     # Every sign-in token carries this number. Raising it ends every session
     # the account has open: after a password reset, a password change, or
     # switching the account off.
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+
+    @property
+    def extra_roles(self) -> list["Role"]:
+        ids = [i for i in (self.extra_role_ids or "").split(",") if i and i != self.role_id]
+        if not ids:
+            return []
+        from sqlalchemy.orm import object_session
+        db = object_session(self)
+        if db is None:
+            return []
+        return [r for r in (db.get(Role, i) for i in ids) if r is not None]
+
+    @property
+    def permission_codes(self) -> list[str]:
+        """Everything this person may do: their main role plus any extra roles."""
+        codes = set(self.role.permission_codes)
+        for r in self.extra_roles:
+            codes |= set(r.permission_codes)
+        return sorted(codes)
     last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # --- the profile (stage 23) ---

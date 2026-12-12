@@ -112,7 +112,7 @@ def _names(db: Session) -> dict[str, str]:
 
 
 def _out(e: Expense, names: dict[str, str], viewer: User | None = None) -> ExpenseOut:
-    allowed = bool(viewer and "expenses.approve" in viewer.role.permission_codes
+    allowed = bool(viewer and "expenses.approve" in viewer.permission_codes
                    and viewer.id != e.recorded_by_id and e.status == "waiting")
     return ExpenseOut(
         id=e.id, number=e.number, spent_on=e.spent_on, account_code=e.account_code,
@@ -347,7 +347,7 @@ def _editable(db: Session, expense_id: str, user: User) -> Expense:
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "Only spending still waiting for approval can be changed. Spending in the books is "
                             "corrected instead (it is voided and the right one recorded).")
-    if e.recorded_by_id != user.id and "expenses.approve" not in user.role.permission_codes:
+    if e.recorded_by_id != user.id and "expenses.approve" not in user.permission_codes:
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the person who recorded it, or an approver, can change it.")
     return e
 

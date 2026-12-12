@@ -271,7 +271,7 @@ def requires(*codes: str):
     """Guard a route: requires('payroll.approve'). Any one of the codes is enough."""
 
     def guard(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
-        allowed = set(user.role.permission_codes)
+        allowed = set(user.permission_codes)
         if not any(c in allowed for c in codes):
             # A refusal is usually a wrong click. It is kept so a pattern can
             # be seen (someone trying screen after screen), not as an accusation.

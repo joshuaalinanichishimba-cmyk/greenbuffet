@@ -757,7 +757,7 @@ def _shots(db: Session, ticket_id: str):
 
 def _ticket_for(db: Session, ticket_id: str, user: User) -> Ticket:
     t = db.get(Ticket, ticket_id)
-    if not t or (t.reporter_id != user.id and "it.view" not in user.role.permission_codes):
+    if not t or (t.reporter_id != user.id and "it.view" not in user.permission_codes):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such problem report.")
     return t
 

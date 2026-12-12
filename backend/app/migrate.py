@@ -21,7 +21,7 @@ BASELINE = "24caec6d2633"
 # The newest revision. The application builds every table and column the
 # models define on its own (add only), so a database it has been running on
 # matches the newest revision, not just the baseline.
-HEAD = "d6e1f3a8b2c5"
+HEAD = "e7f2a4c9d1b6"
 
 
 def stamp_existing_schema(connection) -> None:
