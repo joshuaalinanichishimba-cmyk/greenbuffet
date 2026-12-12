@@ -22,6 +22,7 @@ class CustomerOut(BaseModel):
     orders_count: int
     spent_ngwee: int
     last_order_at: str
+    archived: bool = False
 
 
 class CustomerUpdateIn(BaseModel):

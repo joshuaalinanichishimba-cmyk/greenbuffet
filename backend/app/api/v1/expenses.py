@@ -209,8 +209,8 @@ def list_expenses(
     return [_out(e, names, user) for e in db.scalars(stmt).all()]
 
 
-@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
-def record_expense(body: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(can_record)):
+def _check_expense(db: Session, body: "ExpenseIn", exclude_id: str | None = None) -> Account:
+    """The rules every recorded or corrected expense meets; returns its account."""
     account = account_by_code(db, body.account_code)
     if not account or not account.is_active or account.type != "expense" or account.code in NOT_HERE:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose what the money was spent on from the list.")
@@ -226,12 +226,18 @@ def record_expense(body: ExpenseIn, db: Session = Depends(get_db), user: User = 
     if body.reference.strip():
         repeat = db.scalar(select(Expense).where(
             func.lower(Expense.reference) == body.reference.strip().lower(), Expense.payee == body.payee.strip(),
-            Expense.status.in_(("waiting", "posted"))))
+            Expense.status.in_(("waiting", "posted")), Expense.id != (exclude_id or "")))
         if repeat:
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"Receipt {body.reference.strip()} from {body.payee.strip() or 'this payee'} is already "
                                 f"recorded as {repeat.number}. The same receipt cannot be claimed twice.")
 
+    return account
+
+
+@router.post("/expenses", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+def record_expense(body: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(can_record)):
+    account = _check_expense(db, body)
     e = Expense(
         number=numbered(db, f"EXP-{_today():%Y%m}-"), spent_on=body.spent_on, account_code=account.code,
         paid_from=body.paid_from, payee=body.payee.strip(), description=body.description.strip(),
@@ -296,6 +302,25 @@ def reject_expense(expense_id: str, body: DecisionIn, db: Session = Depends(get_
     return _out(e, _names(db), user)
 
 
+def _void(db: Session, e: Expense, reason: str, user: User) -> None:
+    """The mirror entry and the record of it, without committing."""
+    if e.status != "posted":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only spending already in the books can be voided.")
+    try:
+        entry = post(
+            db,
+            [(e.paid_from, e.amount_ngwee, 0, f"Void of {e.number}"), (e.account_code, 0, e.amount_ngwee, reason[:120])],
+            f"Voids {e.number}: {reason}"[:200], source="expense", reference=e.number,
+            when=_today(), who=user.name,
+        )
+    except Unbalanced as problem:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(problem))
+    e.status, e.voided_by, e.void_reason = "voided", user.name, reason
+    record(db, user.name, "money", "Spending voided", f"{e.number}: {reason} ({entry.number})", e.number)
+    notify_owners(db, "expenses", f"{e.number} voided", f"{_k(e.amount_ngwee)}: {reason} (by {user.name})",
+                  link="/expenses", exclude=user.id)
+
+
 @router.post("/expenses/{expense_id}/void", response_model=ExpenseOut)
 def void_expense(expense_id: str, body: VoidIn, db: Session = Depends(get_db), user: User = Depends(can_approve)):
     """Takes a posted expense back out of the books with a mirror entry
@@ -303,24 +328,177 @@ def void_expense(expense_id: str, body: VoidIn, db: Session = Depends(get_db), u
     e = db.get(Expense, expense_id)
     if not e:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Spending not found.")
-    if e.status != "posted":
-        raise HTTPException(status.HTTP_409_CONFLICT, "Only spending already in the books can be voided.")
-    try:
-        entry = post(
-            db,
-            [(e.paid_from, e.amount_ngwee, 0, f"Void of {e.number}"), (e.account_code, 0, e.amount_ngwee, body.reason.strip()[:120])],
-            f"Voids {e.number}: {body.reason.strip()}"[:200], source="expense", reference=e.number,
-            when=_today(), who=user.name,
-        )
-    except Unbalanced as problem:
-        raise HTTPException(status.HTTP_409_CONFLICT, str(problem))
-    e.status, e.voided_by, e.void_reason = "voided", user.name, body.reason.strip()
-    record(db, user.name, "money", "Spending voided", f"{e.number}: {body.reason.strip()} ({entry.number})", e.number)
-    notify_owners(db, "expenses", f"{e.number} voided", f"{_k(e.amount_ngwee)}: {body.reason.strip()} (by {user.name})",
-                  link="/expenses", exclude=user.id)
+    _void(db, e, body.reason.strip(), user)
     db.commit()
     db.refresh(e)
     return _out(e, _names(db), user)
+
+
+# ---- correcting mistakes (1.42.0) ---------------------------------------------------
+# Waiting spending is not in the books yet, so it can be edited or withdrawn.
+# Spending already in the books is corrected by voiding it (a mirror entry)
+# and recording the right one, in one step; nothing is ever deleted.
+
+def _editable(db: Session, expense_id: str, user: User) -> Expense:
+    e = db.get(Expense, expense_id)
+    if not e:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Spending not found.")
+    if e.status != "waiting":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Only spending still waiting for approval can be changed. Spending in the books is "
+                            "corrected instead (it is voided and the right one recorded).")
+    if e.recorded_by_id != user.id and "expenses.approve" not in user.role.permission_codes:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only the person who recorded it, or an approver, can change it.")
+    return e
+
+
+FIELDS = ("spent_on", "account_code", "paid_from", "payee", "description", "amount_ngwee", "reference", "receipt_file_id")
+
+
+@router.patch("/expenses/{expense_id}", response_model=ExpenseOut)
+def edit_expense(expense_id: str, body: ExpenseIn, db: Session = Depends(get_db), user: User = Depends(can_record)):
+    e = _editable(db, expense_id, user)
+    account = _check_expense(db, body, exclude_id=e.id)
+    before = {f: str(getattr(e, f)) for f in FIELDS}
+    e.spent_on, e.account_code, e.paid_from = body.spent_on, account.code, body.paid_from
+    e.payee, e.description = body.payee.strip(), body.description.strip()
+    e.amount_ngwee, e.reference, e.receipt_file_id = body.amount_ngwee, body.reference.strip(), body.receipt_file_id or None
+    after = {f: str(getattr(e, f)) for f in FIELDS}
+    changed = [f for f in FIELDS if before[f] != after[f]]
+    if changed:
+        record(db, user.name, "money", "Waiting spending changed", f"{e.number}: {', '.join(changed)}", e.number,
+               before={f: before[f] for f in changed}, after={f: after[f] for f in changed})
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+class WithdrawIn(BaseModel):
+    reason: str = Field(default="", max_length=200)
+
+
+@router.post("/expenses/{expense_id}/withdraw", response_model=ExpenseOut)
+def withdraw_expense(expense_id: str, body: WithdrawIn, db: Session = Depends(get_db),
+                     user: User = Depends(can_record)):
+    """Cancels spending still waiting for approval. Its number stays used."""
+    e = _editable(db, expense_id, user)
+    e.status = "withdrawn"
+    e.decided_by, e.decided_at = user.name, datetime.now(timezone.utc)
+    e.decision_note = body.reason.strip() or "Withdrawn"
+    record(db, user.name, "money", "Waiting spending withdrawn", f"{e.number}: {e.decision_note}", e.number)
+    db.commit()
+    db.refresh(e)
+    return _out(e, _names(db), user)
+
+
+class CorrectIn(ExpenseIn):
+    reason: str = Field(min_length=5, max_length=200)
+
+
+@router.post("/expenses/{expense_id}/correct", response_model=ExpenseOut, status_code=status.HTTP_201_CREATED)
+def correct_expense(expense_id: str, body: CorrectIn, db: Session = Depends(get_db),
+                    user: User = Depends(can_approve)):
+    """Spending in the books with a mistake: voids it (mirror entry dated
+    today) and records the right one, linked by its description. Returns the
+    new expense."""
+    old = db.get(Expense, expense_id)
+    if not old:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Spending not found.")
+    if old.status != "posted":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only spending in the books is corrected this way.")
+    account = _check_expense(db, body, exclude_id=old.id)
+    _void(db, old, f"Corrected: {body.reason.strip()}"[:200], user)
+    new = Expense(
+        number=numbered(db, f"EXP-{_today():%Y%m}-"), spent_on=body.spent_on, account_code=account.code,
+        paid_from=body.paid_from, payee=body.payee.strip(),
+        description=f"{body.description.strip()} (corrects {old.number})"[:200],
+        amount_ngwee=body.amount_ngwee, reference=body.reference.strip(),
+        receipt_file_id=body.receipt_file_id or old.receipt_file_id, status="waiting",
+        recorded_by=user.name, recorded_by_id=user.id, created_by=user.name,
+    )
+    db.add(new)
+    db.flush()
+    _post_expense(db, new, user.name)
+    record(db, user.name, "money", "Spending corrected", f"{old.number} voided, {new.number} recorded: "
+           f"{body.reason.strip()}", new.number, before={"number": old.number, "amount": old.amount_ngwee},
+           after={"number": new.number, "amount": new.amount_ngwee})
+    db.commit()
+    db.refresh(new)
+    return _out(new, _names(db), user)
+
+
+# ---- spending categories ------------------------------------------------------------
+
+def _custom_category(db: Session, code: str, user: User) -> Account:
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can change spending categories.")
+    a = account_by_code(db, code)
+    if not a or a.type != "expense":
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Category not found.")
+    if a.is_system or not a.code.startswith("6X"):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "This is one of the standard categories in the chart of accounts. Only categories you "
+                            "added yourself can be changed here.")
+    return a
+
+
+def _category_used(db: Session, code: str) -> int:
+    lines = db.scalar(select(func.count(JournalLine.id)).join(Account, Account.id == JournalLine.account_id)
+                      .where(Account.code == code)) or 0
+    spent = db.scalar(select(func.count(Expense.id)).where(Expense.account_code == code)) or 0
+    return lines + spent
+
+
+@router.get("/expenses/categories")
+def list_custom_categories(db: Session = Depends(get_db), user: User = Depends(can_see)) -> list[dict]:
+    """The categories people added (not the standard chart), active or archived."""
+    rows = db.scalars(select(Account).where(Account.type == "expense", Account.code.like("6X%"),
+                                            Account.is_system.is_(False)).order_by(Account.name)).all()
+    return [{"code": a.code, "name": a.name, "is_active": a.is_active, "used": _category_used(db, a.code)}
+            for a in rows]
+
+
+@router.patch("/expenses/categories/{code}")
+def rename_expense_category(code: str, body: ExpenseCategoryIn, db: Session = Depends(get_db),
+                            user: User = Depends(requires("accounts.manage"))):
+    a = _custom_category(db, code, user)
+    name = " ".join(body.name.split())
+    clash = db.scalar(select(Account).where(Account.type == "expense", func.lower(Account.name) == name.lower(),
+                                            Account.id != a.id))
+    if clash:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Another category already has that name.")
+    old, a.name = a.name, name
+    record(db, user.name, "money", "Spending category renamed", f"{old} to {name}", a.code)
+    db.commit()
+    return {"code": a.code, "name": a.name, "is_active": a.is_active}
+
+
+class ActiveIn(BaseModel):
+    is_active: bool
+
+
+@router.post("/expenses/categories/{code}/active")
+def archive_expense_category(code: str, body: ActiveIn, db: Session = Depends(get_db),
+                             user: User = Depends(requires("accounts.manage"))):
+    """Archived categories are not offered for new spending; their history stays."""
+    a = _custom_category(db, code, user)
+    a.is_active = body.is_active
+    record(db, user.name, "money", "Spending category " + ("restored" if body.is_active else "archived"), a.name, a.code)
+    db.commit()
+    return {"code": a.code, "name": a.name, "is_active": a.is_active}
+
+
+@router.delete("/expenses/categories/{code}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_expense_category(code: str, db: Session = Depends(get_db),
+                            user: User = Depends(requires("accounts.manage"))):
+    a = _custom_category(db, code, user)
+    if _category_used(db, a.code):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "This category has spending recorded against it, so it cannot be deleted. Archive it "
+                            "instead: it stops being offered and its history stays.")
+    record(db, user.name, "money", "Spending category deleted", a.name, a.code)
+    db.delete(a)
+    db.commit()
 
 
 # ---- month end --------------------------------------------------------------

@@ -671,3 +671,83 @@ def price_changes(
         )
         for r in rows
     ]
+
+
+# ---- duplicating and deleting (1.42.0) -------------------------------------------------
+# A product or ingredient that has never been sold, bought or counted can be
+# deleted (a mistake). Anything with history is archived instead (is_active
+# false): it leaves the till and lists, and every old order keeps its name.
+
+@router.post("/products/{product_id}/duplicate", response_model=ProductOut, status_code=status.HTTP_201_CREATED)
+def duplicate_product(product_id: str, db: Session = Depends(get_db), user: User = Depends(can_edit)):
+    """A copy with the same price, options and recipe, hidden from the till
+    until it is edited and switched on."""
+    from app.models.base import new_id
+    src = db.get(Product, product_id)
+    if not src:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found.")
+    code = f"{src.code[:17]}-{new_id()[:5].upper()}"
+    copy = Product(code=code, name=f"{src.name} (copy)"[:90], description=src.description, category_id=src.category_id,
+                   price_ngwee=src.price_ngwee, vat_rate=src.vat_rate, station=src.station, is_active=False,
+                   is_available=True, sort=src.sort + 1, created_by=user.name)
+    db.add(copy)
+    db.flush()
+    for link in src.option_links:
+        db.add(ProductOptionGroup(product_id=copy.id, group_id=link.group_id, sort=link.sort))
+    for line in src.recipe:
+        db.add(RecipeLine(product_id=copy.id, ingredient_id=line.ingredient_id, quantity_milli=line.quantity_milli,
+                          note=line.note, created_by=user.name))
+    record(db, user.name, "menu", "Product duplicated", f"{src.name} to {copy.name} (off the till until edited)", copy.code)
+    db.commit()
+    db.refresh(copy)
+    return _product_out(copy)
+
+
+@router.delete("/products/{product_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_product(product_id: str, db: Session = Depends(get_db), user: User = Depends(can_edit)):
+    from app.models.sales import OrderLine
+    p = db.get(Product, product_id)
+    if not p:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found.")
+    if db.scalar(select(func.count(OrderLine.id)).where(OrderLine.product_id == p.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{p.name} has been sold, so it cannot be deleted. Archive it instead: it leaves the "
+                            "till and old orders keep it.")
+    for line in list(p.recipe):
+        db.delete(line)
+    for link in list(p.option_links):
+        db.delete(link)
+    for change in db.scalars(select(PriceChange).where(PriceChange.product_id == p.id)).all():
+        db.delete(change)
+    record(db, user.name, "menu", "Product deleted", f"{p.name} (never sold)", p.code)
+    db.flush()
+    db.delete(p)
+    db.commit()
+
+
+@router.delete("/ingredients/{ingredient_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_ingredient(ingredient_id: str, db: Session = Depends(get_db), user: User = Depends(can_edit)):
+    from app.models.stock import PurchaseLine, ShoppingItem, StockLevel, StockMove
+    i = db.get(Ingredient, ingredient_id)
+    if not i:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Ingredient not found.")
+    recipes = db.scalar(select(func.count(RecipeLine.id)).where(RecipeLine.ingredient_id == i.id)) or 0
+    if recipes:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{i.name} is in {recipes} recipe line(s). Take it out of those recipes first, or archive it.")
+    moved = (db.scalar(select(func.count(StockMove.id)).where(StockMove.ingredient_id == i.id)) or 0) + \
+        (db.scalar(select(func.count(PurchaseLine.id)).where(PurchaseLine.ingredient_id == i.id)) or 0)
+    if moved:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{i.name} has stock history (bought, counted or used), so it cannot be deleted. Archive it "
+                            "instead; its history stays.")
+    for row in db.scalars(select(ShoppingItem).where(ShoppingItem.ingredient_id == i.id)).all():
+        db.delete(row)
+    level = db.get(StockLevel, i.id)
+    if level:
+        db.delete(level)
+    record(db, user.name, "menu", "Ingredient deleted", f"{i.name} (never used)", i.id)
+    db.flush()
+    db.delete(i)
+    db.commit()
+

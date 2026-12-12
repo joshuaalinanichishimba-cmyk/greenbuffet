@@ -54,6 +54,8 @@ class Customer(Base, TimestampMixin):
 
     orders_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     spent_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Archived (1.42.0): hidden from the customer list; history and stamps kept.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     last_order_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
     entries: Mapped[list[PointsEntry]] = relationship(

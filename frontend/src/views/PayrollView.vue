@@ -57,6 +57,27 @@ async function act(action: () => Promise<PayrollRun>) {
   }
 }
 
+// Correcting a draft (1.42.0): leave someone out, or cancel the whole draft.
+// Fix someone's pay under People, then Recalculate brings the draft up to date.
+async function leaveOut(p: { id: string; employee_name: string }) {
+  if (!open.value || !window.confirm(`Leave ${p.employee_name} out of the ${open.value.period} draft payroll? Their approved overtime waits for the next payroll. Recalculate puts everyone back.`)) return
+  await act(() => api.del<PayrollRun>(`/people/payroll/runs/${open.value!.id}/payslips/${p.id}`))
+}
+async function cancelDraft() {
+  if (!open.value || !window.confirm(`Cancel the ${open.value.period} draft payroll? It is not in the books, so nothing else changes. You can prepare the month again later.`)) return
+  busy.value = true
+  error.value = ''
+  try {
+    await api.del(`/people/payroll/runs/${open.value.id}`)
+    open.value = null
+    await load()
+  } catch (e) {
+    report(e, 'Could not cancel it.')
+  } finally {
+    busy.value = false
+  }
+}
+
 function startRates() {
   if (!rates.value) return
   bandsText.value = rates.value.paye_bands
@@ -163,6 +184,8 @@ async function saveRates() {
           <div class="row">
             <button v-if="mayPrepare && open.status === 'draft'" class="btn-quiet btn-small" :disabled="busy"
                     @click="act(() => api.preparePayroll(open!.period))">Recalculate</button>
+            <button v-if="mayPrepare && open.status === 'draft'" class="btn-quiet btn-small danger" :disabled="busy"
+                    @click="cancelDraft">Cancel draft</button>
             <button v-if="mayApprove && open.status === 'draft'" class="btn-primary btn-small" :disabled="busy"
                     @click="act(() => api.approvePayroll(open!.id))">Approve</button>
             <button v-if="mayPay && open.status === 'approved'" class="btn-primary btn-small" :disabled="busy"
@@ -185,7 +208,11 @@ async function saveRates() {
                 <td class="num">{{ kwacha(p.napsa_employee_ngwee) }}</td>
                 <td class="num">{{ kwacha(p.nhima_employee_ngwee) }}</td>
                 <td class="num"><b>{{ kwacha(p.net_ngwee) }}</b></td>
-                <td><button class="btn-quiet btn-small" @click="slip = { run: open!, p }">Payslip</button></td>
+                <td class="row">
+                  <button class="btn-quiet btn-small" @click="slip = { run: open!, p }">Payslip</button>
+                  <button v-if="mayPrepare && open.status === 'draft'" class="btn-quiet btn-small" :disabled="busy"
+                          @click="leaveOut(p)">Leave out</button>
+                </td>
               </tr>
             </tbody>
           </table>

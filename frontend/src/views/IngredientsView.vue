@@ -98,6 +98,19 @@ async function repack(ingredient: MenuIngredient) {
   await patch(ingredient, { pack_name: name.trim(), pack_size_milli: Math.round(n * 1000) })
 }
 
+// Only an ingredient never bought, counted or in a recipe can be deleted;
+// otherwise the server explains and it can be retired instead.
+async function removeIngredient(ingredient: MenuIngredient) {
+  if (!window.confirm(`Delete ${ingredient.name}? Only an ingredient never bought, counted, used or in a recipe can be deleted. This cannot be undone.`)) return
+  error.value = ''
+  try {
+    await api.del(`/menu/ingredients/${ingredient.id}`)
+    ingredients.value = ingredients.value.filter((i) => i.id !== ingredient.id)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not delete it.'
+  }
+}
+
 async function patch(ingredient: MenuIngredient, changes: Record<string, unknown>) {
   error.value = ''
   try {
@@ -197,6 +210,7 @@ async function patch(ingredient: MenuIngredient, changes: Record<string, unknown
               <button class="btn-quiet btn-small" @click="patch(i, { is_active: !i.is_active })">
                 {{ i.is_active ? 'Retire' : 'Bring back' }}
               </button>
+              <button v-if="!i.is_active" class="btn-quiet btn-small danger" @click="removeIngredient(i)">Delete</button>
             </td>
           </tr>
         </tbody>

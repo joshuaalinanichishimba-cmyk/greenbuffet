@@ -111,6 +111,36 @@ async function toggleOnMenu(product: MenuProduct) {
   }
 }
 
+/** A copy to start a similar dish from: off the till until edited. */
+async function duplicate(product: MenuProduct) {
+  busyId.value = product.id
+  error.value = ''
+  try {
+    const copy = await api.post<MenuProduct>(`/menu/products/${product.id}/duplicate`)
+    await load()
+    edit(copy)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not copy it.'
+  } finally {
+    busyId.value = ''
+  }
+}
+
+/** Only a dish never sold can be deleted; the server says so otherwise. */
+async function deleteProduct(product: MenuProduct) {
+  if (!window.confirm(`Delete ${product.name} for good? Only a dish that has never been sold can be deleted. This cannot be undone.`)) return
+  busyId.value = product.id
+  error.value = ''
+  try {
+    await api.del(`/menu/products/${product.id}`)
+    products.value = products.value.filter((p) => p.id !== product.id)
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not delete it.'
+  } finally {
+    busyId.value = ''
+  }
+}
+
 async function addSection() {
   if (newSection.value.name.trim().length < 2) return
   newSection.value.saving = true
@@ -232,6 +262,9 @@ async function addSection() {
               <button class="btn-quiet btn-small" :disabled="busyId === p.id" @click="toggleOnMenu(p)">
                 {{ p.is_active ? 'Remove' : 'Put back' }}
               </button>
+              <button class="btn-quiet btn-small" :disabled="busyId === p.id" @click="duplicate(p)">Copy</button>
+              <button v-if="!p.is_active" class="btn-quiet btn-small danger" :disabled="busyId === p.id"
+                      @click="deleteProduct(p)">Delete</button>
             </td>
           </tr>
         </tbody>

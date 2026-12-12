@@ -56,6 +56,9 @@ class OfflineDevice(Base):
     reported_waiting: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reported_waiting_ngwee: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     reported_problems: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # Removed from the list (1.42.0). Kept in the records: past sales were
+    # signed by its key and are checked against it.
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     app_version: Mapped[str] = mapped_column(String(40), default="", nullable=False)
     # The device's own health, as it last reported it (service worker, cache,
     # local database version, storage, installed or not). Plain facts for IT;

@@ -68,6 +68,38 @@ async function toggle(p: Promo) {
   }
 }
 
+// Editing changes what a promotion gives from now on; orders already
+// discounted keep theirs. Only a promotion never used can be deleted.
+const editing = reactive({ id: '', label: '', kind: 'percent', value: '', minimum: '' })
+function startEdit(p: Promo) {
+  Object.assign(editing, { id: p.id, label: p.label, kind: p.kind,
+    value: p.kind === 'percent' ? String(p.value) : (p.value / 100).toFixed(2),
+    minimum: p.minimum_ngwee ? (p.minimum_ngwee / 100).toFixed(2) : '' })
+}
+async function saveEdit() {
+  const value = editing.kind === 'percent' ? Number(editing.value) : toNgwee(editing.value || '0')
+  if (!value || value <= 0) { error.value = 'Enter how much it takes off.'; return }
+  try {
+    await api.patch(`/dashboard/promotions/${editing.id}`, { label: editing.label, kind: editing.kind, value,
+      minimum_ngwee: toNgwee(editing.minimum || '0') ?? 0 })
+    editing.id = ''
+    note.value = 'Promotion updated.'
+    await load()
+  } catch (problem) {
+    error.value = problem instanceof Error ? problem.message : 'Could not save it.'
+  }
+}
+async function remove(p: Promo) {
+  if (!window.confirm(`Delete ${p.code}? It has never been used. This cannot be undone.`)) return
+  try {
+    await api.del(`/dashboard/promotions/${p.id}`)
+    note.value = `${p.code} deleted.`
+    await load()
+  } catch (problem) {
+    error.value = problem instanceof Error ? problem.message : 'Could not delete it.'
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -109,7 +141,19 @@ onMounted(load)
           <span class="muted">uses · {{ kwacha(p.discount_given_ngwee) }} given</span>
         </div>
         <span class="pill" :class="{ neutral: !p.is_active }">{{ p.is_active ? 'Running' : 'Stopped' }}</span>
-        <button v-if="canEdit" class="btn-quiet btn-small" @click="toggle(p)">{{ p.is_active ? 'Stop' : 'Start again' }}</button>
+        <span v-if="canEdit" class="row">
+          <button class="btn-quiet btn-small" @click="toggle(p)">{{ p.is_active ? 'Stop' : 'Start again' }}</button>
+          <button class="btn-quiet btn-small" @click="startEdit(p)">Edit</button>
+          <button v-if="!p.uses" class="btn-quiet btn-small danger" @click="remove(p)">Delete</button>
+        </span>
+        <form v-if="editing.id === p.id" class="form edit" @submit.prevent="saveEdit">
+          <label class="field grow">Name shown<input v-model="editing.label" type="text" maxlength="120" /></label>
+          <label class="field">Type<select v-model="editing.kind"><option value="percent">% off</option><option value="amount">Kwacha off</option></select></label>
+          <label class="field">{{ editing.kind === 'percent' ? 'Percent' : 'Kwacha' }}<input v-model="editing.value" type="text" inputmode="decimal" /></label>
+          <label class="field">Orders over (K)<input v-model="editing.minimum" type="text" inputmode="decimal" /></label>
+          <button class="btn-primary btn-small">Save</button>
+          <button type="button" class="btn-quiet btn-small" @click="editing.id = ''">Cancel</button>
+        </form>
       </article>
     </div>
   </AppShell>
@@ -123,6 +167,8 @@ onMounted(load)
 .form .grow { flex: 1 1 240px; }
 .list { display: grid; gap: .8rem; }
 .promo { display: grid; grid-template-columns: auto minmax(0, 1fr) auto auto auto; gap: 1rem; align-items: center; }
+.promo .edit { grid-column: 1 / -1; }
+@media (max-width: 640px) { .promo { grid-template-columns: 1fr; } }
 .promo.stopped { opacity: .7; }
 .code {
   font-family: var(--display); font-weight: 900; letter-spacing: .04em;

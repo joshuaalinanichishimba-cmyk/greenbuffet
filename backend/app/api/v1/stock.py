@@ -898,3 +898,22 @@ def finish_shopping(item_id: str, what: str, db: Session = Depends(get_db), user
     record(db, user.name, "stock", "Bought" if what == "bought" else "Taken off the shopping list", row.name)
     db.commit()
     return _shopping(db)
+
+
+@router.delete("/suppliers/{supplier_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_supplier(supplier_id: str, db: Session = Depends(get_db), user: User = Depends(can_buy)):
+    """Only a supplier with no purchases or payments can be deleted (1.42.0);
+    one with history is archived (switched off) instead."""
+    s = db.get(Supplier, supplier_id)
+    if not s:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Supplier not found.")
+    used = (db.scalar(select(func.count(Purchase.id)).where(Purchase.supplier_id == s.id)) or 0) + \
+        (db.scalar(select(func.count(SupplierPayment.id)).where(SupplierPayment.supplier_id == s.id)) or 0)
+    if used:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{s.name} has purchases or payments, so it cannot be deleted. Archive it instead; "
+                            "its history stays.")
+    record(db, user.name, "stock", "Supplier deleted", f"{s.name} (never used)", s.id)
+    db.delete(s)
+    db.commit()
+

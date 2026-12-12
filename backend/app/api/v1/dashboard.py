@@ -675,6 +675,49 @@ def toggle_promotion(promo_id: str, db: Session = Depends(get_db), user: User = 
     return _promo_out(promo)
 
 
+class PromoEditIn(BaseModel):
+    label: str = Field(default="", max_length=120)
+    kind: str = Field(default="percent", max_length=10)
+    value: int = Field(gt=0, le=100_000_000)
+    minimum_ngwee: int = Field(default=0, ge=0, le=100_000_000)
+
+
+@router.patch("/promotions/{promo_id}")
+def edit_promotion(promo_id: str, body: PromoEditIn, db: Session = Depends(get_db), user: User = Depends(can_promote)):
+    """Changes what a promotion gives from now on (1.42.0). The code stays, and
+    orders already discounted keep the discount they had."""
+    promo = db.get(Promotion, promo_id)
+    if not promo:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Promotion not found.")
+    if body.kind not in PROMO_KINDS:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose percent off or kwacha off.")
+    if body.kind == "percent" and body.value > 100:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A percentage cannot be more than 100.")
+    before = _promo_out(promo)["summary"]
+    promo.label, promo.kind, promo.value, promo.minimum_ngwee = body.label.strip(), body.kind, body.value, body.minimum_ngwee
+    record(db, user.name, "sales", "Promotion changed", f"{promo.code}: {before} to {_promo_out(promo)['summary']}", promo.code)
+    db.commit()
+    db.refresh(promo)
+    return _promo_out(promo)
+
+
+@router.delete("/promotions/{promo_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_promotion(promo_id: str, db: Session = Depends(get_db), user: User = Depends(can_promote)):
+    """Only a promotion never used on an order can be deleted; a used one is stopped instead."""
+    from app.models.sales import Order
+    promo = db.get(Promotion, promo_id)
+    if not promo:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Promotion not found.")
+    used = db.scalar(select(func.count(Order.id)).where(Order.promo_code == promo.code)) or 0
+    if used or promo.uses:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{promo.code} has been used on orders, so it cannot be deleted. Stop it instead; "
+                            "the orders keep their discount.")
+    record(db, user.name, "sales", "Promotion deleted", promo.code, promo.code)
+    db.delete(promo)
+    db.commit()
+
+
 @router.get("/promotions/check/{code}")
 def check_promotion(code: str, food_ngwee: int = Query(ge=0), db: Session = Depends(get_db),
                     _: User = Depends(requires("pos.use"))):

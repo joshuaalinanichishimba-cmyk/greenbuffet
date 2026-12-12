@@ -627,6 +627,72 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
     return _run_out(run)
 
 
+# ---- correcting a draft payroll (1.42.0) ------------------------------------------
+# A draft is not in the books: it can be recalculated (prepare it again after
+# fixing someone's pay), someone can be left out of it, or it can be cancelled.
+# Approved or paid payroll is in the books and is never changed here.
+
+def _draft(db: Session, run_id: str) -> PayrollRun:
+    run = db.get(PayrollRun, run_id)
+    if not run:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Payroll not found.")
+    if run.status != "draft":
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"That payroll is already {run.status}, so it is in the books and cannot be changed here. "
+                            "Corrections go into next month's payroll.")
+    return run
+
+
+def _release_overtime(db: Session, run_id: str, employee_id: str | None = None) -> None:
+    q = select(OvertimeRecord).where(OvertimeRecord.payroll_run_id == run_id)
+    if employee_id:
+        q = q.where(OvertimeRecord.employee_id == employee_id)
+    for ot in db.scalars(q).all():
+        ot.payroll_run_id, ot.pay_ngwee = None, 0
+
+
+def _retotal(run: PayrollRun) -> None:
+    slips = list(run.payslips)
+    run.gross_ngwee = sum(p.gross_ngwee for p in slips)
+    run.net_ngwee = sum(p.net_ngwee for p in slips)
+    run.paye_ngwee = sum(p.paye_ngwee for p in slips)
+    run.napsa_ngwee = sum(p.napsa_employee_ngwee + p.napsa_employer_ngwee for p in slips)
+    run.nhima_ngwee = sum(p.nhima_employee_ngwee + p.nhima_employer_ngwee for p in slips)
+    run.employer_cost_ngwee = sum(p.gross_ngwee + p.napsa_employer_ngwee + p.nhima_employer_ngwee for p in slips)
+
+
+@router.delete("/payroll/runs/{run_id}/payslips/{payslip_id}", response_model=RunOut)
+def leave_out_of_draft(run_id: str, payslip_id: str, db: Session = Depends(get_db),
+                       user: User = Depends(can_prepare_pay)):
+    """Takes one person out of a draft payroll; their approved overtime waits
+    for the next payroll. Preparing the month again puts everyone back."""
+    run = _draft(db, run_id)
+    slip = next((p for p in run.payslips if p.id == payslip_id), None)
+    if not slip:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That person is not in this payroll.")
+    _release_overtime(db, run.id, slip.employee_id)
+    run.payslips.remove(slip)
+    db.flush()
+    _retotal(run)
+    record(db, user.name, "people", "Left out of draft payroll", f"{slip.employee_name} ({run.period})", run.period)
+    db.commit()
+    db.refresh(run)
+    return _run_out(run)
+
+
+@router.delete("/payroll/runs/{run_id}", status_code=status.HTTP_204_NO_CONTENT)
+def cancel_draft_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(can_prepare_pay)):
+    """Cancels a draft payroll completely. Nothing was in the books."""
+    run = _draft(db, run_id)
+    _release_overtime(db, run.id)
+    period, people = run.period, len(run.payslips)
+    run.payslips.clear()
+    db.flush()
+    db.delete(run)
+    record(db, user.name, "people", "Draft payroll cancelled", f"{period}, {people} payslip(s)", period)
+    db.commit()
+
+
 @router.post("/payroll/runs/{run_id}/approve", response_model=RunOut)
 def approve_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(can_approve_pay)):
     """Approval puts the month in the books: wages and the employer's share as

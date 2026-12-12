@@ -97,6 +97,45 @@ async function load() {
 }
 onMounted(load)
 
+// Supplier records (1.42.0): edit details, archive (no longer offered; its
+// purchases stay), restore, or delete one that was never used.
+const archivedSuppliers = ref<Supplier[]>([])
+const editingSupplier = reactive({ id: '', name: '', contact: '', phone: '', email: '', note: '' })
+const showArchivedSuppliers = ref(false)
+async function loadArchivedSuppliers() {
+  const all = await api.get<Supplier[]>('/stock/suppliers?include_hidden=true').catch(() => [] as Supplier[])
+  archivedSuppliers.value = all.filter((s) => !s.is_active)
+}
+function editSupplier(s: Supplier) {
+  Object.assign(editingSupplier, { id: s.id, name: s.name, contact: s.contact, phone: s.phone, email: s.email, note: s.note })
+}
+async function saveSupplier(s: Supplier, active = s.is_active) {
+  error.value = ''
+  const body = editingSupplier.id === s.id
+    ? { name: editingSupplier.name.trim(), contact: editingSupplier.contact.trim(), phone: editingSupplier.phone.trim(),
+        email: editingSupplier.email.trim(), note: editingSupplier.note.trim(), is_active: active }
+    : { name: s.name, contact: s.contact, phone: s.phone, email: s.email, note: s.note, is_active: active }
+  try {
+    await api.patch(`/stock/suppliers/${s.id}`, body)
+    editingSupplier.id = ''
+    await load()
+    await loadArchivedSuppliers()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not save the supplier.'
+  }
+}
+async function deleteSupplier(s: Supplier) {
+  if (!window.confirm(`Delete ${s.name}? They have no purchases or payments. This cannot be undone.`)) return
+  error.value = ''
+  try {
+    await api.del(`/stock/suppliers/${s.id}`)
+    await load()
+    await loadArchivedSuppliers()
+  } catch (e) {
+    error.value = e instanceof ApiError ? e.message : 'Could not delete the supplier.'
+  }
+}
+
 async function addSupplier() {
   if (newSupplier.name.trim().length < 2) {
     error.value = 'Give the supplier a name.'
@@ -439,7 +478,7 @@ function when(iso: string) {
       <div v-else class="table-wrap">
         <table>
           <thead>
-            <tr><th>Supplier</th><th>Contact</th><th>Phone</th><th>Deliveries</th><th>Spent</th></tr>
+            <tr><th>Supplier</th><th>Contact</th><th>Phone</th><th>Deliveries</th><th>Spent</th><th></th></tr>
           </thead>
           <tbody>
             <tr v-for="s in suppliers" :key="s.id">
@@ -448,15 +487,51 @@ function when(iso: string) {
               <td>{{ s.phone || '—' }}</td>
               <td class="num">{{ s.purchases }}</td>
               <td class="num">{{ kwacha(s.spent_ngwee) }}</td>
+              <td class="row">
+                <button class="btn-quiet btn-small" @click="editSupplier(s)">Edit</button>
+                <button class="btn-quiet btn-small" @click="saveSupplier(s, false)">Archive</button>
+                <button v-if="!s.purchases" class="btn-quiet btn-small danger" @click="deleteSupplier(s)">Delete</button>
+              </td>
+            </tr>
+            <tr v-if="editingSupplier.id" class="edit-row">
+              <td colspan="6">
+                <form class="row wrap" @submit.prevent="saveSupplier(suppliers.find((x) => x.id === editingSupplier.id)!)">
+                  <label class="field">Name<input v-model="editingSupplier.name" type="text" maxlength="80" /></label>
+                  <label class="field">Contact<input v-model="editingSupplier.contact" type="text" maxlength="80" /></label>
+                  <label class="field">Phone<input v-model="editingSupplier.phone" type="tel" maxlength="24" /></label>
+                  <label class="field">Email<input v-model="editingSupplier.email" type="email" maxlength="120" /></label>
+                  <label class="field">Note<input v-model="editingSupplier.note" type="text" maxlength="300" /></label>
+                  <button class="btn-primary btn-small">Save</button>
+                  <button type="button" class="btn-quiet btn-small" @click="editingSupplier.id = ''">Cancel</button>
+                </form>
+              </td>
             </tr>
           </tbody>
         </table>
+        <p style="margin-top: .6rem">
+          <button class="btn-quiet btn-small" @click="showArchivedSuppliers = !showArchivedSuppliers; loadArchivedSuppliers()">
+            {{ showArchivedSuppliers ? 'Hide archived suppliers' : 'Show archived suppliers' }}</button>
+        </p>
+        <ul v-if="showArchivedSuppliers" class="archived-list">
+          <li v-if="!archivedSuppliers.length" class="muted">No archived suppliers.</li>
+          <li v-for="s in archivedSuppliers" :key="s.id">
+            <span>{{ s.name }} · {{ s.purchases }} deliveries</span>
+            <span class="row">
+              <button class="btn-quiet btn-small" @click="saveSupplier(s, true)">Restore</button>
+              <button v-if="!s.purchases" class="btn-quiet btn-small danger" @click="deleteSupplier(s)">Delete</button>
+            </span>
+          </li>
+        </ul>
       </div>
     </template>
   </AppShell>
 </template>
 
 <style scoped>
+.archived-list { list-style: none; padding: 0; margin: .4rem 0 0; display: grid; gap: .35rem; }
+.archived-list li { display: flex; justify-content: space-between; align-items: center; gap: .6rem; flex-wrap: wrap;
+  padding: .45rem .6rem; border: 1px solid var(--line); border-radius: 10px; }
+.edit-row .field { flex: 1 1 140px; }
 .spacer { flex: 1; }
 .draft { margin-bottom: 1rem; }
 .draft > header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.7rem; }

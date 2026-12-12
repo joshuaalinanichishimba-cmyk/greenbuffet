@@ -179,7 +179,8 @@ def register(body: RegisterIn, request: Request, db: Session = Depends(get_db), 
 
 @router.get("/devices")
 def list_devices(db: Session = Depends(get_db), user: User = Depends(can_view)) -> dict:
-    devices = db.scalars(select(OfflineDevice).order_by(OfflineDevice.registered_at.desc())).all()
+    devices = db.scalars(select(OfflineDevice).where(OfflineDevice.archived_at.is_(None))
+                         .order_by(OfflineDevice.registered_at.desc())).all()
     since = _now() - timedelta(days=30)
     offline_orders = select(Order).where(Order.offline_id.is_not(None), Order.offline_synced_at >= since)
     rows = db.scalars(offline_orders).all()
@@ -242,6 +243,42 @@ def revoke(device_id: str, body: DecideIn, db: Session = Depends(get_db), user: 
         record(db, user.name, "security", "Offline device revoked", f"{d.name}: {body.reason.strip()}", d.id)
         db.commit()
     return _device_out(d, db)
+
+
+class RenameIn(BaseModel):
+    name: str = Field(min_length=2, max_length=60)
+
+
+@router.patch("/devices/{device_id}")
+def rename_device(device_id: str, body: RenameIn, db: Session = Depends(get_db), user: User = Depends(can_manage)) -> dict:
+    d = db.get(OfflineDevice, device_id)
+    if not d:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such device.")
+    old, d.name = d.name, " ".join(body.name.split())
+    record(db, user.name, "security", "Offline device renamed", f"{old} to {d.name}", d.id)
+    db.commit()
+    return _device_out(d, db)
+
+
+@router.post("/devices/{device_id}/remove")
+def remove_device(device_id: str, db: Session = Depends(get_db), user: User = Depends(can_manage)) -> dict:
+    """Takes a device off the list (1.42.0). Only one that is revoked or was
+    never approved, and that last reported no sales waiting: removing a till
+    must never hide cash it still holds. Its record stays, so sales it signed
+    can still be checked."""
+    d = db.get(OfflineDevice, device_id)
+    if not d:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such device.")
+    if d.status == "approved":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Revoke the device first (with a reason), then remove it.")
+    if d.reported_waiting:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"This device last reported {d.reported_waiting} sale(s) not yet sent. Send them, or have a "
+                            "manager deal with them, before removing it.")
+    d.archived_at = _now()
+    record(db, user.name, "security", "Offline device removed from the list", d.name, d.id)
+    db.commit()
+    return {"removed": True}
 
 
 @router.post("/devices/{device_id}/reauthorise")

@@ -59,7 +59,7 @@ function report(e: unknown, fallback: string) {
 }
 const note = ref('')
 const busy = ref(false)
-const show = ref<'all' | 'waiting' | 'posted' | 'rejected' | 'voided'>('all')
+const show = ref<'all' | 'waiting' | 'posted' | 'rejected' | 'voided' | 'withdrawn'>('all')
 
 const today = () => new Date(Date.now() + 2 * 3600_000).toISOString().slice(0, 10)
 const form = reactive({
@@ -79,7 +79,7 @@ const monthTotal = computed(() => {
   return items.value.filter((e) => e.status === 'posted' && e.spent_on.startsWith(month)).reduce((n, e) => n + e.amount_ngwee, 0)
 })
 
-const STATUS: Record<string, string> = { waiting: 'Waiting for approval', posted: 'In the books', rejected: 'Not approved', voided: 'Voided' }
+const STATUS: Record<string, string> = { waiting: 'Waiting for approval', posted: 'In the books', rejected: 'Not approved', voided: 'Voided', withdrawn: 'Withdrawn' }
 
 function fail(e: unknown, fallback: string) {
   report(e, fallback)
@@ -119,9 +119,81 @@ async function addCategory() {
   }
 }
 
+// ---- correcting mistakes (1.42.0) ----
+// Waiting spending can be edited or withdrawn by the person who recorded it
+// (or an approver). Spending already in the books is corrected: voided and
+// the right one recorded, in one step, with a reason.
+const editing = reactive<{ id: string; mode: '' | 'edit' | 'correct'; number: string; reason: string; receipt: string | null }>(
+  { id: '', mode: '', number: '', reason: '', receipt: null })
+const me = computed(() => session.user.value?.name ?? '')
+function mayEdit(e: Expense) { return e.status === 'waiting' && (e.recorded_by === me.value || canApprove.value) }
+function startEdit(e: Expense, mode: 'edit' | 'correct') {
+  Object.assign(form, { spent_on: e.spent_on, account_code: e.account_code, paid_from: e.paid_from, payee: e.payee,
+    description: e.description.replace(/ \(corrects EXP-[^)]+\)$/, ''), amount: (e.amount_ngwee / 100).toFixed(2),
+    reference: e.reference })
+  Object.assign(editing, { id: e.id, mode, number: e.number, reason: '', receipt: e.receipt_file_id })
+  note.value = ''
+  error.value = ''
+  window.scrollTo({ top: 0, behavior: 'smooth' })
+}
+function stopEdit() {
+  Object.assign(editing, { id: '', mode: '', number: '', reason: '', receipt: null })
+  Object.assign(form, { payee: '', description: '', amount: '', reference: '' })
+}
+async function withdraw(e: Expense) {
+  if (busy.value || !window.confirm(`Withdraw ${e.number} (${kwacha(e.amount_ngwee)}, ${e.description})? It is not in the books yet, so nothing else changes. Its number stays used.`)) return
+  busy.value = true
+  try {
+    await api.post(`/expenses/${e.id}/withdraw`, { reason: 'Withdrawn' })
+    note.value = `${e.number} withdrawn.`
+    await load()
+  } catch (err) { fail(err, 'Could not withdraw it.') } finally { busy.value = false }
+}
+
+// ---- spending categories you added ----
+interface Custom { code: string; name: string; is_active: boolean; used: number }
+const custom = ref<Custom[]>([])
+const renaming = reactive<{ code: string; name: string }>({ code: '', name: '' })
+async function loadCustom() {
+  if (!isOwner.value) return
+  try { custom.value = await api.get<Custom[]>('/expenses/categories') } catch { custom.value = [] }
+}
+async function renameCategory() {
+  if (busy.value || renaming.name.trim().length < 2) return
+  busy.value = true
+  try {
+    await api.patch(`/expenses/categories/${renaming.code}`, { name: renaming.name.trim() })
+    note.value = 'Category renamed.'
+    renaming.code = ''
+    await Promise.all([load(), loadCustom()])
+  } catch (e) { fail(e, 'Could not rename it.') } finally { busy.value = false }
+}
+async function setCategoryActive(c: Custom, active: boolean) {
+  if (busy.value) return
+  busy.value = true
+  try {
+    await api.post(`/expenses/categories/${c.code}/active`, { is_active: active })
+    note.value = active ? `${c.name} is offered again.` : `${c.name} archived: no longer offered, its history stays.`
+    await Promise.all([load(), loadCustom()])
+  } catch (e) { fail(e, 'Could not change it.') } finally { busy.value = false }
+}
+async function deleteCategory(c: Custom) {
+  if (busy.value || !window.confirm(`Delete the category "${c.name}"? Nothing has been recorded against it. This cannot be undone.`)) return
+  busy.value = true
+  try {
+    await api.del(`/expenses/categories/${c.code}`)
+    note.value = `${c.name} deleted.`
+    await Promise.all([load(), loadCustom()])
+  } catch (e) { fail(e, 'Could not delete it.') } finally { busy.value = false }
+}
+
 async function record() {
   error.value = ''
   note.value = ''
+  if (editing.mode === 'correct' && editing.reason.trim().length < 5) {
+    error.value = 'Say what was wrong, so the books show why it was corrected.'
+    return
+  }
   if (!form.account_code || form.description.trim().length < 3) {
     error.value = 'Enter what the money was spent on and choose its accounting category.'
     return
@@ -132,17 +204,25 @@ async function record() {
   }
   busy.value = true
   try {
-    let receiptId: string | null = null
+    let receiptId: string | null = editing.mode ? editing.receipt : null
     if (receipt.value) {
       const stored = await api.uploadFile(receipt.value, { kind: 'receipt', attached_to: 'expense', note: form.description })
       receiptId = (stored as { id: string }).id
     }
-    const saved = await api.post<Expense>('/expenses', {
+    const fields = {
       spent_on: form.spent_on, account_code: form.account_code, paid_from: form.paid_from, payee: form.payee,
       description: form.description, amount_ngwee: amountNgwee.value, reference: form.reference,
       receipt_file_id: receiptId,
-    })
-    note.value = saved.status === 'posted'
+    }
+    const wasNumber = editing.number
+    const mode = editing.mode
+    const saved = mode === 'edit' ? await api.patch<Expense>(`/expenses/${editing.id}`, fields)
+      : mode === 'correct' ? await api.post<Expense>(`/expenses/${editing.id}/correct`, { ...fields, reason: editing.reason })
+      : await api.post<Expense>('/expenses', fields)
+    if (mode) stopEdit()
+    note.value = mode === 'edit' ? `${saved.number} updated. It still waits for approval.`
+      : mode === 'correct' ? `${wasNumber} was voided and ${saved.number} recorded with the right details.`
+      : saved.status === 'posted'
       ? `${saved.number} is in the books.`
       : `${saved.number} is over the ${kwacha(setup.value?.approval_over_ngwee ?? 0)} limit, so it waits for someone else to approve it.`
     Object.assign(form, { payee: '', description: '', amount: '', reference: '' })
@@ -267,7 +347,7 @@ const date = (iso: string | null) =>
   iso ? new Date(iso).toLocaleString('en-GB', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : ''
 
 watch(tab, load)
-onMounted(load)
+onMounted(() => { void load(); void loadCustom() })
 </script>
 
 <template>
@@ -303,6 +383,8 @@ onMounted(load)
                 <button class="btn-quiet btn-small" @click="startDecision(e, 'reject')">Turn down</button>
               </template>
               <span v-else class="muted small">{{ canApprove ? 'Yours: someone else approves it' : 'An approver decides' }}</span>
+              <button v-if="mayEdit(e)" class="btn-quiet btn-small" :disabled="busy" @click="startEdit(e, 'edit')">Edit</button>
+              <button v-if="mayEdit(e)" class="btn-quiet btn-small" :disabled="busy" @click="withdraw(e)">Withdraw</button>
             </div>
             <div v-if="deciding.id === e.id && deciding.action !== 'void'" class="decide">
               <label class="field grow">
@@ -317,7 +399,11 @@ onMounted(load)
       </section>
 
       <section v-if="canRecord && setup" class="card add">
-        <h3>Record spending</h3>
+        <h3>{{ editing.mode === 'edit' ? `Edit ${editing.number}` : editing.mode === 'correct' ? `Correct ${editing.number}` : 'Record spending' }}</h3>
+        <p v-if="editing.mode === 'correct'" class="notice">
+          {{ editing.number }} is already in the books. Saving voids it (a mirror entry dated today) and records the
+          right one. Nothing is deleted.
+        </p>
         <div class="form">
           <label class="field">Date<input v-model="form.spent_on" type="date" :max="today()" /></label>
           <label class="field">
@@ -350,7 +436,13 @@ onMounted(load)
             <input ref="fileInput" type="file" accept="image/*,application/pdf"
                    @change="receipt = ($event.target as HTMLInputElement).files?.[0] ?? null" />
           </label>
-          <button class="btn-primary" :disabled="busy || !form.account_code || form.description.trim().length < 3" @click="record">Record</button>
+          <label v-if="editing.mode === 'correct'" class="field grow">What was wrong?
+            <input v-model="editing.reason" type="text" maxlength="200" placeholder="e.g. Amount typed as K1,500 instead of K150" /></label>
+          <div class="row">
+            <button class="btn-primary" :disabled="busy || !form.account_code || form.description.trim().length < 3" @click="record">
+              {{ editing.mode === 'edit' ? 'Save changes' : editing.mode === 'correct' ? 'Void and record the right one' : 'Record' }}</button>
+            <button v-if="editing.mode" type="button" class="btn-quiet" :disabled="busy" @click="stopEdit">Cancel</button>
+          </div>
         </div>
         <p class="muted small">
           Type any specific expense in the description. Select its accounting category, or add a new category if authorised. Up to {{ kwacha(setup.approval_over_ngwee) }} goes straight into the books.
@@ -359,10 +451,36 @@ onMounted(load)
         </p>
       </section>
 
+      <details v-if="isOwner && custom.length" class="card categories">
+        <summary><b>Spending categories you added</b> ({{ custom.length }})</summary>
+        <ul class="rows">
+          <li v-for="c in custom" :key="c.code">
+            <div class="what">
+              <template v-if="renaming.code === c.code">
+                <input v-model="renaming.name" type="text" maxlength="80" aria-label="New name" @keyup.enter="renameCategory" />
+              </template>
+              <span v-else><b>{{ c.name }}</b> <span v-if="!c.is_active" class="pill neutral">Archived</span></span>
+              <span class="muted small">{{ c.used ? `${c.used} record(s) use it` : 'Not used yet' }}</span>
+            </div>
+            <div class="row">
+              <template v-if="renaming.code === c.code">
+                <button class="btn-primary btn-small" :disabled="busy" @click="renameCategory">Save</button>
+                <button class="btn-quiet btn-small" @click="renaming.code = ''">Cancel</button>
+              </template>
+              <template v-else>
+                <button class="btn-quiet btn-small" :disabled="busy" @click="renaming.code = c.code; renaming.name = c.name">Rename</button>
+                <button class="btn-quiet btn-small" :disabled="busy" @click="setCategoryActive(c, !c.is_active)">{{ c.is_active ? 'Archive' : 'Restore' }}</button>
+                <button v-if="!c.used" class="btn-quiet btn-small danger" :disabled="busy" @click="deleteCategory(c)">Delete</button>
+              </template>
+            </div>
+          </li>
+        </ul>
+      </details>
+
       <div class="list-bar">
         <span class="muted">This month in the books: <b>{{ kwacha(monthTotal) }}</b></span>
         <nav class="seg small-seg">
-          <button v-for="s in (['all', 'waiting', 'posted', 'rejected', 'voided'] as const)" :key="s"
+          <button v-for="s in (['all', 'waiting', 'posted', 'rejected', 'voided', 'withdrawn'] as const)" :key="s"
                   :aria-pressed="show === s" @click="show = s">{{ s === 'all' ? 'All' : STATUS[s] }}</button>
         </nav>
       </div>
@@ -383,6 +501,7 @@ onMounted(load)
           <div class="row">
             <span class="pill" :class="{ neutral: e.status === 'rejected' || e.status === 'voided', warn: e.status === 'waiting' }">{{ STATUS[e.status] }}</span>
             <button v-if="e.receipt_file_id" class="btn-quiet btn-small" @click="openReceipt(e)">Receipt</button>
+            <button v-if="canApprove && e.status === 'posted' && canRecord" class="btn-quiet btn-small" @click="startEdit(e, 'correct')">Correct</button>
             <button v-if="canApprove && e.status === 'posted'" class="btn-quiet btn-small" @click="startDecision(e, 'void')">Void</button>
           </div>
           <div v-if="deciding.id === e.id && deciding.action === 'void'" class="decide">

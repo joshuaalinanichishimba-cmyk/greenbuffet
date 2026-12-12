@@ -85,6 +85,19 @@ const approve = (d: Device) => act(() => api.post(`/offline/devices/${d.id}/appr
 const saveHours = () => act(() => api.put('/offline/policy', { hours: hours.value, open_till: openTill.value }),
   `Saved. Passes last ${hours.value} hours; opening a till offline is ${openTill.value ? 'allowed' : 'not allowed'}. `
   + 'Passes already issued keep their own rules until they are renewed.')
+// Rename, and take a revoked device with nothing waiting off the list.
+const renaming = ref<{ id: string; name: string } | null>(null)
+async function rename() {
+  if (!renaming.value || renaming.value.name.trim().length < 2) return
+  const r = renaming.value
+  await act(() => api.patch(`/offline/devices/${r.id}`, { name: r.name.trim() }), 'Renamed.')
+  renaming.value = null
+}
+const removeDevice = (d: Device) => {
+  if (!window.confirm(`Take ${d.name} off the list? Its record is kept so sales it signed can still be checked.`)) return
+  return act(() => api.post(`/offline/devices/${d.id}/remove`, {}), `${d.name} removed from the list.`)
+}
+
 async function revoke() {
   if (!revoking.value) return
   const r = revoking.value
@@ -135,7 +148,14 @@ async function revoke() {
             <div v-if="data.can_manage" class="actions">
               <button v-if="d.status === 'waiting'" class="btn btn-primary btn-small" @click="approve(d)">Approve</button>
               <button v-if="d.status !== 'revoked'" class="btn btn-ghost btn-small" @click="revoking = { id: d.id, reason: '' }">Revoke</button>
+              <button class="btn btn-ghost btn-small" @click="renaming = { id: d.id, name: d.name }">Rename</button>
+              <button v-if="d.status !== 'approved'" class="btn btn-ghost btn-small" @click="removeDevice(d)">Remove</button>
             </div>
+            <form v-if="renaming && renaming.id === d.id" class="rename" @submit.prevent="rename">
+              <input v-model="renaming.name" type="text" maxlength="60" aria-label="Device name" />
+              <button class="btn btn-primary btn-small">Save</button>
+              <button type="button" class="btn btn-ghost btn-small" @click="renaming = null">Cancel</button>
+            </form>
             <div v-else-if="data.can_reauthorise && d.status === 'approved'" class="actions">
               <button class="btn btn-ghost btn-small" @click="reauthorise(d)">Ask for re-authorisation</button>
             </div>
