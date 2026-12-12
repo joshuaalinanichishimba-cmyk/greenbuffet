@@ -33,7 +33,7 @@ from app.api.v1.kitchen import announce, send_to_kitchen
 from app.api.v1.sales import _next_number, _order_out, _post_books, can_sell
 from app.api.v1.stock import take_stock_for_order
 from app.core.database import get_db
-from app.models.access import User
+from app.models.access import Setting, User
 from app.models.kitchen import KitchenItem
 from app.models.sales import ORDER_TYPES, Order, Payment, Shift
 from app.schemas.sales import OrderLineIn, OrderOut
@@ -89,6 +89,19 @@ def _ngwee(value: int) -> str:
     return f"K{value / 100:,.2f}"
 
 
+def _cleaned_at(db: Session) -> datetime | None:
+    """When the one-time production cleanup ran (data_cleanup.MARKER), or None."""
+    from app.data_cleanup import MARKER
+    value = db.scalar(select(Setting.value).where(Setting.key == MARKER))
+    try:
+        moment = datetime.fromisoformat(value.split()[1]) if value else None
+    except (IndexError, ValueError):
+        return None
+    if moment and moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    return moment
+
+
 @router.post("/sales", response_model=OfflineSaleOut)
 def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user: User = Depends(can_sell)):
     existing = db.scalar(select(Order).where(Order.offline_id == body.id.lower()))
@@ -103,6 +116,14 @@ def record_offline_sale(body: OfflineSaleIn, db: Session = Depends(get_db), user
     if taken_at < now - OLDEST:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             "This sale is more than a week old. A manager needs to enter it by hand.")
+    # The data generation (1.42.0): a sale taken before the system was cleaned
+    # for launch is test trade from a till's old queue and must never come
+    # back. The till keeps it, marked, for a person to look at; nothing is
+    # recorded here.
+    cleaned = _cleaned_at(db)
+    if cleaned and taken_at < cleaned:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Taken before the system was cleaned for launch (test trade). Not recorded.")
     if body.order_type not in ORDER_TYPES:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Unknown order type.")
     if body.tendered_ngwee is not None and body.tendered_ngwee < body.charged_ngwee:

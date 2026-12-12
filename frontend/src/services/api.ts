@@ -155,6 +155,28 @@ async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
   } finally {
     window.clearTimeout(limit)
   }
+  // The relay answered but the system behind it did not (1.42.0): Vercel's
+  // own 502/504 when the hosted server is down or asleep, or the server's
+  // 503 "starting"/"failed". For the till this is the same as no network:
+  // the server cannot take the sale, so offline sign-in and cash sales apply.
+  // A 503 the system sends on purpose (a feature switched off) keeps its own
+  // message and is not an outage.
+  if (response.status === 502 || response.status === 504 || response.status === 503) {
+    let state = ''
+    let purposeful = false
+    try {
+      const body = await response.clone().json()
+      state = typeof body.server_state === 'string' ? body.server_state
+        : (typeof body.status === 'string' ? body.status : '')
+      purposeful = typeof body.detail === 'string' && !state && response.status === 503
+    } catch { /* the relay's own page */ }
+    if (!purposeful) {
+      stopWaiting(false)
+      reached(false)
+      throw new ApiError(0, state === 'starting' ? 'The server is starting. This may take a moment.'
+        : 'The server is not answering right now.', state || 'unavailable')
+    }
+  }
   stopWaiting(true)
   reached(true)
 

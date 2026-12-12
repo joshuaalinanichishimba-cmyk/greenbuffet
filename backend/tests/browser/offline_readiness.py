@@ -10,6 +10,8 @@ Against the isolated test server (127.0.0.1:18000) with the built screens:
 - reloaded, it stays ready without asking for the PIN;
 - when the pass is close to running out, it renews by itself, still without
   the PIN, and the renewed pass is a new one signed by the server;
+- with the server down but the internet up (relay 502), the till offers
+  the offline sign-in, and a wrong PIN is refused;
 - the PIN chosen there opens the till offline.
 """
 import os
@@ -100,8 +102,21 @@ def main():
               "a pass close to running out is renewed by itself, with no PIN")
         check(page.locator("input[aria-label='Offline PIN']").count() == 0, "the renewal did not ask for the PIN")
 
-        # The PIN works offline.
+        # The internet works but the server does not (Render down or asleep):
+        # the relay answers 502. The till offers the offline sign-in, as for
+        # no network; a wrong PIN is refused.
         page.wait_for_timeout(2500)  # let the service worker keep the screens
+        page.route("**/api/v1/**", lambda r: r.fulfill(status=502, body="Bad gateway"))
+        page.goto(f"{BASE}/till")
+        page.wait_for_selector("text=Unlock Offline POS", timeout=20000)
+        check(True, "server down while the internet works: the offline sign-in is offered")
+        page.fill("#pin", "999999")
+        page.click("button:has-text('Unlock Offline POS')")
+        page.wait_for_selector("text=Wrong PIN", timeout=15000)
+        check(True, "a wrong offline PIN is refused")
+        page.unroute("**/api/v1/**")
+
+        # The PIN works offline.
         ctx.set_offline(True)
         page.goto(f"{BASE}/till")
         page.wait_for_selector("text=Unlock Offline POS", timeout=20000)

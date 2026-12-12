@@ -140,6 +140,14 @@ onMounted(() => {
 // the line above the form says why.
 function explain(e: unknown, fallback: string): string {
   if (e instanceof ApiError) {
+    if (e.status === 0 && e.serverState === 'starting') {
+      void retryNow()
+      return 'The server is starting. This may take a moment. Try again in a few seconds.'
+    }
+    if (e.status === 0 && e.serverState) {
+      void retryNow()
+      return 'The server is not answering yet. It may be starting; try again in a moment.'
+    }
     if (e.status === 0) {
       void retryNow()
       return navigator.onLine === false ? 'This device has no internet connection.'

@@ -172,3 +172,35 @@ def test_needs_the_till_permission(owner, drink):
             "lines": [{"product_id": drink["id"], "quantity": 1}], "charged_ngwee": 5000}
     assert api("POST", "/sales/offline/sales", kitchen["token"], json=body).status_code == 403
     assert api("POST", "/sales/offline/sales", None, json=body).status_code == 401
+
+
+def test_a_sale_taken_before_the_launch_cleanup_never_comes_back(owner, drink):
+    """The data generation: an old till queue holding test trade from before
+    the production cleanup is refused (and kept on the till for a person to
+    look at); sales taken after the cleanup are recorded as usual."""
+    from app.core.database import SessionLocal
+    from app.data_cleanup import MARKER
+    from app.models.access import Setting
+    c = cashier_with_till(owner)
+    cleaned = datetime.now(timezone.utc) - timedelta(minutes=30)
+    with SessionLocal() as db:
+        before = db.get(Setting, MARKER)
+        kept = before.value if before else None
+        if before:
+            before.value = f"testfp {cleaned.isoformat(timespec='seconds')}"
+        else:
+            db.add(Setting(key=MARKER, value=f"testfp {cleaned.isoformat(timespec='seconds')}", label="test"))
+        db.commit()
+    try:
+        old, _ = sale(c, drink, taken=ago(hours=2))
+        assert old.status_code == 409 and "cleaned for launch" in old.json()["detail"]
+        new, _ = sale(c, drink, taken=ago(minutes=5))
+        assert new.status_code == 200, new.text
+    finally:
+        with SessionLocal() as db:
+            row = db.get(Setting, MARKER)
+            if kept is None:
+                db.delete(row)
+            else:
+                row.value = kept
+            db.commit()
