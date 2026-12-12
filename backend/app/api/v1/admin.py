@@ -235,6 +235,15 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
     )
     db.add(created)
     db.flush()
+    # The staff record, with its staff number, in the same transaction: the
+    # person is registered once and can clock in straight away (1.44.0).
+    from app.services import staffrecord
+    try:
+        staff_row, _ = staffrecord.ensure_employee(db, created, user.name)
+    except Exception:
+        db.rollback()
+        raise HTTPException(status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            "The staff record could not be made, so no account was saved. Try again.")
     if invite:
         code, until = staffcreds.new_access_code(db, created, user.name, emailed=True)
         try:
@@ -251,7 +260,7 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
     if email:
         db.query(LoginAttempt).filter(LoginAttempt.email == email).delete()
     record(db, user.name, "security", "User account created",
-           f"{created.name} as {body.role_id}" + (", invitation emailed" if invite else
+           (f"staff no. {staff_row.number}, " if staff_row else "") + f"{created.name} as {body.role_id}" + (", invitation emailed" if invite else
                                                    "" if email else ", no email: access code issued"),
            staffcreds.shown_identity(created))
     notify_owners(db, "account_created", f"New account: {created.name}",
@@ -350,6 +359,8 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
                             "An account without email needs a username or a staff number.")
     if body.name:
         target.name = body.name.strip()
+        from app.services import staffrecord
+        staffrecord.follow_account(db, target)
     if body.email:
         new_email = body.email.strip().lower()
         if new_email != target.email:

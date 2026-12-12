@@ -185,6 +185,9 @@ class AttendanceOut(BaseModel):
     clock_in: str
     clock_out: str | None
     hours: float | None
+    break_minutes: int = 0
+    on_break: bool = False
+    break_started_at: str | None = None
 
 
 class ClockIn(BaseModel):
@@ -291,13 +294,26 @@ def create_employee(body: EmployeeIn, db: Session = Depends(get_db), user: User 
     # The counter can be behind numbers already used (staff entered before it
     # existed, or a restored backup); skip on to the first free number rather
     # than fail with a duplicate.
+    if body.user_id:
+        existing = db.scalar(select(Employee).where(Employee.user_id == body.user_id))
+        if existing:
+            # Accounts get their staff record automatically (1.44.0). Adding the
+            # same person here fills in that record instead of making a second.
+            for field, value in body.model_dump(exclude={"user_id"}).items():
+                setattr(existing, field, value)
+            existing.name = existing.name.strip()
+            account = db.get(User, existing.user_id)
+            if account and existing.name and account.name != existing.name:
+                account.name = existing.name
+            record(db, user.name, "people", "Employee changed", existing.name, existing.number)
+            db.commit()
+            db.refresh(existing)
+            return _employee_out(db, existing)
     number = numbered(db, "GB", width=3)
     for _ in range(10_000):
         if not db.scalar(select(Employee.id).where(Employee.number == number)):
             break
         number = numbered(db, "GB", width=3)
-    if body.user_id and db.scalar(select(Employee.id).where(Employee.user_id == body.user_id)):
-        raise HTTPException(status.HTTP_409_CONFLICT, "That account is already linked to someone on the staff list.")
     employee = Employee(number=number, created_by=user.name, **body.model_dump())
     employee.name = employee.name.strip()
     db.add(employee)
@@ -315,8 +331,21 @@ def update_employee(
     if not employee:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Employee not found.")
     before = {"basic": employee.basic_ngwee, "allowances": employee.allowances_ngwee}
+    linked_before = employee.user_id
+    if body.user_id and body.user_id != linked_before and db.scalar(
+            select(Employee.id).where(Employee.user_id == body.user_id, Employee.id != employee.id)):
+        raise HTTPException(status.HTTP_409_CONFLICT, "That account already has its own staff record.")
     for field, value in body.model_dump().items():
         setattr(employee, field, value)
+    employee.name = employee.name.strip()
+    if linked_before and employee.user_id != linked_before:
+        # The link between an account and its record is made by the system;
+        # moving it would split one person into two.
+        employee.user_id = linked_before
+    if employee.user_id:
+        account = db.get(User, employee.user_id)
+        if account and employee.name and account.name != employee.name:
+            account.name = employee.name   # one identity everywhere
     record(db, user.name, "people", "Employee changed", employee.name, employee.number,
            before=before, after={"basic": employee.basic_ngwee, "allowances": employee.allowances_ngwee})
     db.commit()
@@ -329,6 +358,8 @@ def update_employee(
 # ---------------------------------------------------------------------------
 
 def _who_is_clocking(db: Session, body: ClockIn, user: User) -> Employee:
+    """Whose clocking this is, with that person's record locked for the rest
+    of the request, so two quick presses cannot both clock in."""
     if body.employee_id:
         allowed = {"attendance.manage", "hr.manage"} & set(user.permission_codes)
         employee = db.get(Employee, body.employee_id)
@@ -336,25 +367,49 @@ def _who_is_clocking(db: Session, body: ClockIn, user: User) -> Employee:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Employee not found.")
         if employee.user_id != user.id and not allowed:
             raise HTTPException(status.HTTP_403_FORBIDDEN, "You can only clock yourself in.")
-        return employee
-    employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
-    if not employee:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Your sign-in is not linked to an employee record. Ask a manager to link it.",
-        )
+    else:
+        employee = _my_record(db, user)
+    if not employee.is_active:
+        raise HTTPException(status.HTTP_409_CONFLICT, f"{employee.name} is no longer on the staff list.")
+    if employee.user_id:
+        owner_of_record = db.get(User, employee.user_id)
+        if owner_of_record and (not owner_of_record.is_active or owner_of_record.archived_at):
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{employee.name}'s account is suspended or archived, so they cannot clock in.")
+    db.execute(select(Employee.id).where(Employee.id == employee.id).with_for_update())
     return employee
+
+
+def _my_record(db: Session, user: User) -> Employee:
+    """My staff record. Every active account has one: made with the account,
+    or (for an account made before 1.44.0) made now, once, with a staff number."""
+    from app.services import staffrecord
+    employee = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    if employee is None:
+        employee, why = staffrecord.ensure_employee(db, user, "system (first clock-in)")
+        if employee is None:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                "There is more than one staff record with your name. Ask an owner to link the right one "
+                                "to your account under Staff.")
+        db.commit()
+    return employee
+
+
+def _open_row(db: Session, employee: Employee) -> Attendance | None:
+    return db.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.clock_out.is_(None)))
 
 
 @router.post("/clock-in", response_model=AttendanceOut)
 def clock_in(body: ClockIn, db: Session = Depends(get_db), user: User = Depends(requires("attendance.clock", "attendance.manage", "hr.manage"))):
     employee = _who_is_clocking(db, body, user)
-    if db.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.clock_out.is_(None))):
+    if _open_row(db, employee):
         raise HTTPException(status.HTTP_409_CONFLICT, f"{employee.name} is already clocked in.")
-    now = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)   # the server's clock, never the phone's
     row = Attendance(employee_id=employee.id, day=now.astimezone(LUSAKA).date(), clock_in=now,
                      note=body.note.strip(), created_by=user.name)
     db.add(row)
+    if employee.user_id != user.id:
+        record(db, user.name, "people", "Clocked in for someone else", employee.name, employee.number)
     db.commit()
     db.refresh(row)
     return _attendance_out(row, employee.name)
@@ -363,23 +418,58 @@ def clock_in(body: ClockIn, db: Session = Depends(get_db), user: User = Depends(
 @router.post("/clock-out", response_model=AttendanceOut)
 def clock_out(body: ClockIn, db: Session = Depends(get_db), user: User = Depends(requires("attendance.clock", "attendance.manage", "hr.manage"))):
     employee = _who_is_clocking(db, body, user)
-    row = db.scalar(select(Attendance).where(Attendance.employee_id == employee.id, Attendance.clock_out.is_(None)))
+    row = _open_row(db, employee)
     if not row:
         raise HTTPException(status.HTTP_409_CONFLICT, f"{employee.name} is not clocked in.")
-    row.clock_out = datetime.now(timezone.utc)
+    now = datetime.now(timezone.utc)
+    if row.break_started_at is not None:
+        # Clocking out ends a break still going on.
+        row.break_seconds = row.break_total(now)
+        row.break_started_at = None
+    # An overnight shift is one record: the day is the day it started.
+    row.clock_out = max(now, row.clock_in)
+    if employee.user_id != user.id:
+        record(db, user.name, "people", "Clocked out for someone else", employee.name, employee.number)
+    db.commit()
+    db.refresh(row)
+    return _attendance_out(row, employee.name)
+
+
+@router.post("/break-start", response_model=AttendanceOut)
+def break_start(body: ClockIn, db: Session = Depends(get_db), user: User = Depends(requires("attendance.clock", "attendance.manage", "hr.manage"))):
+    employee = _who_is_clocking(db, body, user)
+    row = _open_row(db, employee)
+    if not row:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Clock in first, then start your break.")
+    if row.break_started_at is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You are already on a break.")
+    row.break_started_at = datetime.now(timezone.utc)
+    db.commit()
+    db.refresh(row)
+    return _attendance_out(row, employee.name)
+
+
+@router.post("/break-end", response_model=AttendanceOut)
+def break_end(body: ClockIn, db: Session = Depends(get_db), user: User = Depends(requires("attendance.clock", "attendance.manage", "hr.manage"))):
+    employee = _who_is_clocking(db, body, user)
+    row = _open_row(db, employee)
+    if not row or row.break_started_at is None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "You are not on a break.")
+    row.break_seconds = row.break_total(datetime.now(timezone.utc))
+    row.break_started_at = None
     db.commit()
     db.refresh(row)
     return _attendance_out(row, employee.name)
 
 
 def _attendance_out(row: Attendance, name: str) -> AttendanceOut:
-    hours = None
-    if row.clock_out:
-        hours = round((row.clock_out - row.clock_in).total_seconds() / 3600, 2)
+    hours = round(row.worked_seconds() / 3600, 2) if row.clock_out else None
     return AttendanceOut(
         id=row.id, employee_id=row.employee_id, employee_name=name, day=row.day.isoformat(),
         clock_in=row.clock_in.isoformat(), clock_out=row.clock_out.isoformat() if row.clock_out else None,
-        hours=hours,
+        hours=hours, break_minutes=row.break_total(datetime.now(timezone.utc)) // 60,
+        on_break=row.break_started_at is not None and row.clock_out is None,
+        break_started_at=row.break_started_at.isoformat() if row.break_started_at else None,
     )
 
 
@@ -390,19 +480,99 @@ def my_clocking(
 ):
     """My own clocking, for anyone who clocks in but may not see the staff
     list: cashiers, kitchen and store-room staff. Only their own rows."""
-    employee = db.scalar(select(Employee).where(Employee.user_id == user.id, Employee.is_active.is_(True)))
-    if not employee:
-        return {"linked": False, "name": user.name, "rows": [], "clocked_in": False}
-    since = datetime.now(LUSAKA).date() - timedelta(days=13)
+    from app.models.operations import RotaShift
+    employee = _my_record(db, user)
+    today = datetime.now(LUSAKA).date()
+    since = today - timedelta(days=13)
     rows = db.scalars(
         select(Attendance).where(Attendance.employee_id == employee.id, Attendance.day >= since)
         .order_by(Attendance.clock_in.desc())
     ).all()
+    open_row = next((r for r in rows if r.clock_out is None), None)
+    now_utc = datetime.now(timezone.utc)
+    shifts = db.scalars(select(RotaShift).where(RotaShift.employee_id == employee.id, RotaShift.day == today)
+                        .order_by(RotaShift.starts)).all()
+    today_rows = [r for r in rows if r.day == today]
     return {
         "linked": True, "name": employee.name, "employee_id": employee.id,
-        "clocked_in": any(r.clock_out is None for r in rows),
+        "staff_no": employee.number, "department": employee.department, "job_title": employee.job_title,
+        "photo_id": user.photo_id,
+        "clocked_in": open_row is not None,
+        "on_break": bool(open_row and open_row.break_started_at),
+        "open": _attendance_out(open_row, employee.name).model_dump() if open_row else None,
+        "worked_today_minutes": sum(r.worked_seconds(now_utc) for r in today_rows) // 60,
+        "break_today_minutes": sum(r.break_total(now_utc) for r in today_rows) // 60,
+        "schedule": [{"starts": s.starts, "ends": s.ends, "station": s.station} for s in shifts],
+        "server_time": now_utc.isoformat(),
         "rows": [_attendance_out(r, employee.name).model_dump() for r in rows],
     }
+
+
+@router.get("/attendance/today")
+def attendance_today(db: Session = Depends(get_db), _: User = Depends(can_see_people)) -> dict:
+    """Who is in, on a break, gone home, late, or not in yet, for the owner and
+    managers. Someone not on today's rota who has not come in is "not
+    scheduled", not absent."""
+    from app.models.operations import RotaShift
+    from app.services.analytics.settings import number
+    today = datetime.now(LUSAKA).date()
+    now_utc = datetime.now(timezone.utc)
+    late_after = number(db, "people.late_minutes", 10)
+    staff = db.scalars(select(Employee).where(Employee.is_active.is_(True)).order_by(Employee.name)).all()
+    rows = db.scalars(select(Attendance).where(
+        (Attendance.day == today) | Attendance.clock_out.is_(None))).all()
+    by_emp: dict[str, list[Attendance]] = {}
+    for r in rows:
+        by_emp.setdefault(r.employee_id, []).append(r)
+    shifts: dict[str, list[RotaShift]] = {}
+    for sh in db.scalars(select(RotaShift).where(RotaShift.day == today)).all():
+        shifts.setdefault(sh.employee_id, []).append(sh)
+    leave_ids = set(db.scalars(select(LeaveRequest.employee_id).where(
+        LeaveRequest.status == "approved", LeaveRequest.start <= today, LeaveRequest.end >= today)).all())
+    people, counts = [], {"on_duty": 0, "on_break": 0, "gone_home": 0, "on_leave": 0, "late": 0,
+                          "not_in": 0, "not_scheduled": 0, "open_from_earlier": 0}
+    worked_total = 0
+    for e in staff:
+        mine = sorted(by_emp.get(e.id, []), key=lambda r: r.clock_in)
+        open_row = next((r for r in mine if r.clock_out is None), None)
+        scheduled = shifts.get(e.id, [])
+        worked = sum(r.worked_seconds(now_utc) for r in mine if r.day == today)
+        worked_total += worked
+        late = False
+        first_today = next((r for r in mine if r.day == today), None)
+        if scheduled and first_today:
+            h, m = (int(x) for x in min(s.starts for s in scheduled).split(":"))
+            started = first_today.clock_in.astimezone(LUSAKA)
+            late = started.hour * 60 + started.minute > h * 60 + m + late_after
+        if open_row and open_row.break_started_at:
+            state = "on_break"
+        elif open_row:
+            state = "on_duty"
+        elif first_today:
+            state = "gone_home"
+        elif e.id in leave_ids:
+            state = "on_leave"
+        elif scheduled:
+            state = "not_in"
+        else:
+            state = "not_scheduled"
+        counts[state] += 1
+        if late:
+            counts["late"] += 1
+        if open_row and open_row.day < today:
+            counts["open_from_earlier"] += 1
+        people.append({"employee_id": e.id, "name": e.name, "staff_no": e.number, "department": e.department,
+                       "state": state, "late": late,
+                       "since": (open_row.clock_in.isoformat() if open_row else None),
+                       "rota": ", ".join(f"{s.starts}-{s.ends}" for s in scheduled),
+                       "worked_minutes": worked // 60,
+                       "open_from_earlier": bool(open_row and open_row.day < today)})
+    from app.models.hours import AttendanceCorrection
+    return {"day": today.isoformat(), "active": len(staff), "counts": counts, "people": people,
+            "worked_minutes": worked_total // 60,
+            "pending_overtime": db.scalar(select(func.count(OvertimeRecord.id)).where(OvertimeRecord.status == "waiting")) or 0,
+            "pending_corrections": db.scalar(select(func.count(AttendanceCorrection.id)).where(
+                AttendanceCorrection.status == "waiting")) or 0}
 
 
 @router.get("/attendance", response_model=list[AttendanceOut])
@@ -571,6 +741,18 @@ def prepare_run(body: RunIn, db: Session = Depends(get_db), user: User = Depends
     totals = {"gross": 0, "net": 0, "paye": 0, "napsa": 0, "nhima": 0, "employer": 0}
     policy = overtime_policy(db)
     warnings: list[str] = []
+    # A staff record made automatically with an account has no pay yet. It
+    # can clock in from day one; payroll leaves it out and says so, rather
+    # than printing a K0 payslip (1.44.0).
+    no_pay = [e for e in staff if not e.basic_ngwee and not e.allowances_ngwee]
+    staff = [e for e in staff if e.basic_ngwee or e.allowances_ngwee]
+    if no_pay:
+        warnings.append("Not in this payroll because no pay is set on their staff record: "
+                        + ", ".join(f"{e.name} ({e.number})" for e in no_pay)
+                        + ". Set their pay under Staff and prepare the payroll again.")
+    if not staff:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            "Nobody on the staff list has pay set yet. Set pay under Staff first.")
     for employee in staff:
         unpaid = db.scalar(
             select(func.coalesce(func.sum(LeaveRequest.days), 0)).where(

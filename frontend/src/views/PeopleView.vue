@@ -33,7 +33,19 @@ const leaveForm = reactive({ open: false, employee_id: '', kind: 'annual', start
 // own clocking.
 const seesStaff = computed(() => session.canAny('hr.view', 'hr.manage', 'attendance.manage'))
 
+interface Today {
+  day: string; active: number; worked_minutes: number; pending_overtime: number; pending_corrections: number
+  counts: Record<'on_duty' | 'on_break' | 'gone_home' | 'on_leave' | 'late' | 'not_in' | 'not_scheduled' | 'open_from_earlier', number>
+  people: { employee_id: string; name: string; staff_no: string; department: string; state: string; late: boolean
+    since: string | null; rota: string; worked_minutes: number }[]
+}
+const today = ref<Today | null>(null)
+const todayFilter = ref('')
+const STATE: Record<string, string> = { on_duty: 'On duty', on_break: 'On a break', gone_home: 'Clocked out',
+  on_leave: 'On leave', not_in: 'Not in yet', not_scheduled: 'Not scheduled' }
+
 async function load() {
+  api.get<Today>('/people/attendance/today').then((t) => { today.value = t }).catch(() => { /* staff list still shows */ })
   if (!seesStaff.value) return
   loading.value = true
   error.value = ''
@@ -139,7 +151,6 @@ function time(iso: string | null) {
       <h1>Clocking</h1>
       <p class="lead">Clock in when you start and out when you finish.</p>
       <MyClocking />
-      <p class="muted">Forgot to clock, or worked past the rota? <RouterLink to="/hours">Ask for a correction or claim overtime</RouterLink>.</p>
     </template>
     <template v-else>
     <h1>Staff</h1>
@@ -148,17 +159,9 @@ function time(iso: string | null) {
     <p v-if="error" class="error">{{ error }}</p>
     <p v-if="notice" class="notice">{{ notice }}</p>
 
-    <section v-if="me" class="panel mine">
-      <div>
-        <b>{{ me.name }}</b>
-        <span class="muted">{{ me.clocked_in ? 'Clocked in' : 'Not clocked in' }} · {{ me.leave_left }} days of leave left</span>
-      </div>
-      <div class="row">
-        <button v-if="!me.clocked_in" class="btn-primary" @click="clock('in')">Clock in</button>
-        <button v-else class="btn-quiet" @click="clock('out')">Clock out</button>
-        <button class="btn-quiet" @click="Object.assign(leaveForm, { open: true, employee_id: me.id })">Ask for leave</button>
-      </div>
-    </section>
+    <MyClocking @changed="load" />
+    <p v-if="me" class="muted small">{{ me.leave_left }} days of leave left ·
+      <button class="link" @click="Object.assign(leaveForm, { open: true, employee_id: me.id })">Ask for leave</button></p>
 
     <div class="tabs">
       <button :class="{ on: tab === 'staff' }" @click="tab = 'staff'">Employees</button>
@@ -217,6 +220,34 @@ function time(iso: string | null) {
       <div class="row"><button class="btn-primary" @click="askLeave">Send</button></div>
     </section>
 
+    <section v-if="tab === 'attendance' && today" class="panel today">
+      <div class="today-counts">
+        <span><b>{{ today.active }}</b> on the staff list</span>
+        <span class="good"><b>{{ today.counts.on_duty }}</b> on duty</span>
+        <span><b>{{ today.counts.on_break }}</b> on a break</span>
+        <span><b>{{ today.counts.gone_home }}</b> clocked out</span>
+        <span><b>{{ today.counts.on_leave }}</b> on leave</span>
+        <span :class="{ warn: today.counts.late }"><b>{{ today.counts.late }}</b> late</span>
+        <span :class="{ warn: today.counts.not_in }"><b>{{ today.counts.not_in }}</b> on the rota, not in yet</span>
+        <span><b>{{ today.counts.not_scheduled }}</b> not scheduled</span>
+        <span><b>{{ Math.floor(today.worked_minutes / 60) }}h {{ String(today.worked_minutes % 60).padStart(2, '0') }}m</b> worked today</span>
+      </div>
+      <p v-if="today.counts.open_from_earlier" class="muted small warn">{{ today.counts.open_from_earlier }} clocked in on an earlier day and never clocked out: check whether it is a night shift or a missed clock-out.</p>
+      <p class="muted small">
+        <RouterLink to="/hours">{{ today.pending_corrections }} correction(s) and {{ today.pending_overtime }} overtime claim(s) waiting</RouterLink>
+      </p>
+      <select v-model="todayFilter" aria-label="Show">
+        <option value="">Everyone</option><option value="on_duty">On duty</option><option value="on_break">On a break</option>
+        <option value="gone_home">Clocked out</option><option value="not_in">Not in yet</option><option value="late">Late</option>
+        <option value="not_scheduled">Not scheduled</option><option value="on_leave">On leave</option>
+      </select>
+      <ul class="today-list">
+        <li v-for="p in today.people.filter((x) => !todayFilter || (todayFilter === 'late' ? x.late : x.state === todayFilter))" :key="p.employee_id">
+          <span><b>{{ p.name }}</b> <small class="muted">{{ p.staff_no }}<template v-if="p.department"> · {{ p.department }}</template><template v-if="p.rota"> · rota {{ p.rota }}</template></small></span>
+          <span class="small">{{ STATE[p.state] }}<template v-if="p.since"> since {{ time(p.since) }}</template><template v-if="p.late"> · late</template> · {{ Math.floor(p.worked_minutes / 60) }}h {{ String(p.worked_minutes % 60).padStart(2, '0') }}m</span>
+        </li>
+      </ul>
+    </section>
     <p v-if="loading" class="muted">Loading…</p>
 
     <div v-else-if="tab === 'staff'" class="table-wrap">
@@ -226,7 +257,10 @@ function time(iso: string | null) {
           <tr v-for="e in employees" :key="e.id">
             <td><b>{{ e.name }}</b><small class="muted">{{ e.number }}</small></td>
             <td>{{ e.job_title }}<small class="muted">{{ e.department }}</small></td>
-            <td class="num">{{ kwacha(e.basic_ngwee + e.allowances_ngwee) }}</td>
+            <td class="num">
+              <template v-if="e.basic_ngwee + e.allowances_ngwee">{{ kwacha(e.basic_ngwee + e.allowances_ngwee) }}</template>
+              <span v-else class="tag off" title="Can clock in; left out of payroll until pay is set">Pay not set</span>
+            </td>
             <td class="num">{{ e.leave_left }} of {{ e.leave_days_per_year }}</td>
             <td><span class="tag" :class="{ off: !e.clocked_in }">{{ e.clocked_in ? 'In' : 'Out' }}</span></td>
             <td class="actions">
@@ -289,4 +323,12 @@ function time(iso: string | null) {
 td small { display: block; font-size: 0.76rem; }
 .actions { display: flex; gap: 0.35rem; flex-wrap: wrap; }
 @media (min-width: 760px) { .grid { grid-template-columns: repeat(4, 1fr); } .span2 { grid-column: span 2; } }
+.today { display: grid; gap: .5rem; margin-bottom: .8rem; }
+.today-counts { display: flex; flex-wrap: wrap; gap: .4rem; }
+.today-counts span { border: 1px solid var(--line); border-radius: 999px; padding: .25rem .7rem; font-size: .9rem; }
+.today-counts .good { border-color: var(--green); }
+.today-counts .warn, .warn { color: var(--amber, #c98a1a); }
+.today select { max-width: 220px; }
+.today-list { list-style: none; margin: 0; padding: 0; }
+.today-list li { display: flex; justify-content: space-between; gap: .6rem; flex-wrap: wrap; padding: .4rem 0; border-top: 1px solid var(--line); }
 </style>

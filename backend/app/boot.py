@@ -172,6 +172,10 @@ def run_tasks() -> None:
         steps.append(("archive sample accounts", _archive_sample_accounts))
     if not live and settings.ENVIRONMENT in ("demo", "staging"):
         steps.append(("demo accounts", demo_public.main))
+    # Last, after sample accounts are archived: every active account has its
+    # staff record, so nobody is told they are "not on the staff list".
+    from app.services import staffrecord
+    steps.append(("staff records", staffrecord.main))
     for name, fn in steps:
         try:
             _quiet(fn)

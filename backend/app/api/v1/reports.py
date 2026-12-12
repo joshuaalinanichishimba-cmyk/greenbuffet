@@ -274,7 +274,7 @@ def _staff_hours(db: Session, days: int):
         entry = grouped.setdefault(employee.id, {"name": employee.name, "job": employee.job_title, "days": set(), "hours": 0.0})
         entry["days"].add(row.day)
         if row.clock_out:
-            entry["hours"] += (row.clock_out - row.clock_in).total_seconds() / 3600
+            entry["hours"] += row.worked_seconds() / 3600
     rows = [
         [r["name"], r["job"], len(r["days"]), f"{r['hours']:.1f}",
          f"{r['hours'] / len(r['days']):.1f}" if r["days"] else "0"]

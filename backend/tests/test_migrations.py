@@ -48,7 +48,7 @@ def test_alembic_initial_revision_builds_empty_database_and_is_repeatable():
             ), {"schema": schema}).all())
             assert set(Base.metadata.tables) <= names
             assert "alembic_version" in names
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "e7f2a4c9d1b6"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "f1a3c5e7b9d2"
             assert connection.scalar(text("SELECT 1 FROM pg_indexes WHERE schemaname=:schema "
                                           "AND indexname='orders_offline_id_once'"), {"schema": schema}) == 1
             assert connection.scalar(text("SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid "
@@ -99,7 +99,7 @@ def test_existing_schema_can_be_stamped_without_removing_retired_history():
             stamp_existing_schema(connection)
             assert connection.scalar(text("SELECT count(*) FROM messages WHERE id='legacy-message'")) == 1
             assert connection.scalar(text("SELECT sum(deposit_ngwee) FROM catering_bookings")) == 12000
-            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "e7f2a4c9d1b6"
+            assert connection.scalar(text("SELECT version_num FROM alembic_version")) == "f1a3c5e7b9d2"
     finally:
         _drop_schema(root, schema)
         root.dispose()

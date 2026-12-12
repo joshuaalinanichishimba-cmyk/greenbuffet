@@ -207,7 +207,7 @@ def people(ctx: Ctx) -> dict:
     for a in att:
         w = worked[a.employee_id]
         if a.clock_out:
-            w["actual"] += int((a.clock_out - a.clock_in).total_seconds() // 60)
+            w["actual"] += a.worked_seconds() // 60
             h, end_h = a.clock_in.astimezone(LUSAKA).hour, a.clock_out.astimezone(LUSAKA).hour
             for hh in range(h, min(end_h, 23) + 1):
                 staffed_by_hour[hh] += 1

@@ -346,7 +346,8 @@ def update_my_profile(body: MyProfileIn, user: User = Depends(current_user), db:
             changes_before["name"], changes_after["name"] = user.name, new_name
             user.name = new_name
             employee = _employees_by_user(db, [user.id]).get(user.id)
-            if employee and employee.name == actor:
+            # One identity: the staff record carries the same name (1.44.0).
+            if employee:
                 employee.name = new_name
     if body.phone is not None:
         phone = "".join(ch for ch in body.phone if ch.isdigit() or ch in "+ ").strip()
@@ -715,8 +716,7 @@ def attendance(user_id: str, user: User = Depends(current_user), db: Session = D
                         .order_by(Shift.opened_at.desc()).limit(15)).all()
     hours = 0.0
     for a in rows:
-        end = a.clock_out or now()
-        hours += max(0.0, (end - a.clock_in).total_seconds() / 3600)
+        hours += a.worked_seconds(now()) / 3600
     return {
         "on_staff_list": e is not None,
         "duty": _duty(db, {t.id: e} if e else {}, [t])[t.id],
@@ -1147,7 +1147,7 @@ def update_details(user_id: str, body: DetailsIn, user: User = Depends(current_u
     changed = {k: after[k] for k in after if after[k] != before[k]}
     if changed:
         if "name" in changed:
-            if e and e.name == t.name:
+            if e:
                 e.name = after["name"]
             t.name = after["name"]
         if "phone" in changed:

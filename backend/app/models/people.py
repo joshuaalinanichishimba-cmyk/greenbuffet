@@ -53,6 +53,26 @@ class Attendance(Base, TimestampMixin):
     corrected: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     original_clock_in: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     original_clock_out: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Breaks (1.44.0): the one going on now, and the seconds of those finished.
+    # Worked time is clock-in to clock-out less breaks.
+    break_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    break_seconds: Mapped[int] = mapped_column(Integer, default=0, nullable=False, server_default="0")
+
+    def break_total(self, at: datetime | None = None) -> int:
+        """Seconds on break, counting one still going on."""
+        extra = 0
+        if self.break_started_at is not None:
+            end = self.clock_out or at
+            if end is not None:
+                extra = max(0, int((end - self.break_started_at).total_seconds()))
+        return (self.break_seconds or 0) + extra
+
+    def worked_seconds(self, at: datetime | None = None) -> int:
+        """Clock-in to clock-out (or to `at` while still in), less breaks. Never negative."""
+        end = self.clock_out or at
+        if end is None or end <= self.clock_in:
+            return 0
+        return max(0, int((end - self.clock_in).total_seconds()) - self.break_total(end))
 
 
 class LeaveRequest(Base, TimestampMixin):

@@ -321,7 +321,7 @@ def _day_figures(db: Session, employee_id: str, day: date) -> tuple[int, int]:
     """(scheduled, worked) minutes for one person on one day."""
     scheduled = sum(_shift_minutes(s) for s in db.scalars(
         select(RotaShift).where(RotaShift.employee_id == employee_id, RotaShift.day == day)).all())
-    worked = sum(_minutes(a.clock_in, a.clock_out) for a in db.scalars(
+    worked = sum(a.worked_seconds() // 60 for a in db.scalars(
         select(Attendance).where(Attendance.employee_id == employee_id, Attendance.day == day)).all())
     return scheduled, worked
 
