@@ -152,6 +152,9 @@ def find_account(db: Session, typed: str) -> User | None:
     if not value:
         return None
     low = value.lower()
+    if value.startswith("@") and "@" not in value[1:]:
+        value = value[1:].strip()
+        low = value.lower()
     if "@" in value:
         return db.scalar(select(User).where(func.lower(User.email) == low))
     return db.scalar(select(User).where(func.lower(User.username) == low)) or \
@@ -229,9 +232,12 @@ def take_access_code(db: Session, user: User | None, code: str) -> AuthChallenge
     raw = "".join(ch for ch in (code or "").upper() if ch in CODE_ALPHABET)
     if user is None:
         return None
-    current = db.scalars(select(AuthChallenge).where(
+    query = select(AuthChallenge).where(
         AuthChallenge.purpose == "access", AuthChallenge.user_id == user.id, AuthChallenge.used_at.is_(None),
-        AuthChallenge.expires_at > now())).all()
+        AuthChallenge.expires_at > now())
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        query = query.with_for_update()
+    current = db.scalars(query.execution_options(populate_existing=True)).all()
     if not current:
         return None
     match = next((c for c in current if hmac.compare_digest(c.value_hash, _digest("access", raw))), None)
