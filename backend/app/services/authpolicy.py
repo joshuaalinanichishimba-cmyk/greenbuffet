@@ -8,8 +8,8 @@ Simple version:
   a personal six-digit PIN, but only on a till an owner approved.
 - A role is "privileged" if it holds any permission that touches money
   approvals, pay, the books, settings, accounts, security or IT controls.
-  Privileged roles always need an email address, never use a PIN, and keep
-  the stronger recovery (email link, or the owners' own procedure). The
+  Privileged roles never use a PIN. Email is mandatory only for roles
+  subject to mandatory two-step sign-in. The
   owners can narrow who may use a PIN, but cannot give a PIN to a privileged
   role: the server checks the role's permissions on every sign-in, so
   changing a setting or a screen cannot get round it.
@@ -63,9 +63,10 @@ def privileged(role: Role | None) -> bool:
     return role.id == "owner" or bool(PRIVILEGED_PERMISSIONS & set(role.permission_codes))
 
 
-def email_required(role: Role | None) -> bool:
-    """Privileged roles always need an email address (recovery and codes)."""
-    return privileged(role)
+def email_required(role: Role | None, db: Session | None = None) -> bool:
+    """Email is required for roles subject to mandatory email two-step."""
+    from app.services.accounts import two_step_roles
+    return role is None or role.id in (two_step_roles(db) if db is not None else {"owner", "it"})
 
 
 def _ids(db: Session, key: str, default: str) -> set[str] | None:
@@ -107,7 +108,7 @@ def methods_for(db: Session, user: User) -> dict:
         "password": True,
         "pin": pin_allowed(db, user.role),
         "passkey": passkey_allowed(db, user.role),
-        "email_required": email_required(user.role),
+        "email_required": email_required(user.role, db),
         "privileged": privileged(user.role),
     }
 
@@ -147,5 +148,5 @@ def describe(db: Session) -> dict:
         "lock_minute_choices": list(LOCK_MINUTE_CHOICES),
         "roles": [{"id": r.id, "label": r.label, "privileged": privileged(r),
                    "pin": pin_allowed(db, r), "passkey": passkey_allowed(db, r),
-                   "email_required": email_required(r)} for r in roles],
+                   "email_required": email_required(r, db)} for r in roles],
     }
