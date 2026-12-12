@@ -19,6 +19,7 @@ import { busy as saleOpenForUpdates } from '../services/appUpdate'
 import { myPass } from '../services/offlineDevice'
 import { saveThermalReceipt } from '../services/receiptPdf'
 import DigitalReceiptActions from '../components/DigitalReceiptActions.vue'
+import OfflineReadiness from '../components/OfflineReadiness.vue'
 import { printDirect, receiptBytes, ticketBytes, thermalNote } from '../services/thermal'
 
 type CartLine = {
@@ -1154,6 +1155,7 @@ function startNextOrder() {
       </section>
 
       <template v-else>
+        <OfflineReadiness v-if="!offline" :shift-open="!!shift?.is_open" />
         <section class="shift-bar panel">
           <div>
             <b>Till open</b>

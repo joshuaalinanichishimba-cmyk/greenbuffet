@@ -260,10 +260,8 @@ export async function myPass(userId: string): Promise<PassSummary | null> {
   return passes.value.find((p) => p.user_id === userId) ?? null
 }
 
-/** Signed in online: gets a fresh pass for this person on this device. */
-export async function prepareOffline(userId: string, pin: string): Promise<PassSummary> {
-  const problem = pinProblem(pin)
-  if (problem) throw new Error(problem)
+/** Asks the server for a signed pass for this person on this device. */
+async function fetchPass(userId: string): Promise<{ pass: string; checked: PassPayload; server_time: string }> {
   if (!device.value) throw new Error('Register this device first.')
   await fetchServerKey()
   const { challenge } = await api.get<{ challenge: string }>(`/offline/devices/${device.value.id}/challenge`)
@@ -274,25 +272,56 @@ export async function prepareOffline(userId: string, pin: string): Promise<PassS
   if (!checked || checked.uid !== userId || checked.did !== device.value.id) {
     throw new Error('The pass the server sent could not be checked on this device. Try again.')
   }
-  const salt = crypto.getRandomValues(new Uint8Array(16))
-  const before = (await allPasses()).find((x) => x.user_id === userId)
-  const stored: StoredPass = {
-    user_id: userId, name: checked.name, role: checked.role, pass: out.pass, payload: checked,
-    salt: b64(salt), verifier: await pinHash(pin, salt, PIN_ITERATIONS), iterations: PIN_ITERATIONS,
-    failures: 0, next_try_at: 0, locked: false, prepared_at: new Date().toISOString(),
-    biometric: before?.biometric,
-  }
+  return { pass: out.pass, checked, server_time: out.server_time }
+}
+
+async function keepPass(stored: StoredPass, serverTime: string, event: string): Promise<PassSummary> {
   await store.put('passes', stored)
-  await sawTime(Math.max(Date.parse(out.server_time), Date.now()))
-  if (device.value.status !== 'approved') {
+  await sawTime(Math.max(Date.parse(serverTime), Date.now()))
+  if (device.value && device.value.status !== 'approved') {
     const next: DeviceInfo = { ...toRaw(device.value), status: 'approved' }
     await store.put('device', next, 'info')
     device.value = next
   }
-  await logEvent('pass_prepared', `Until ${new Date(checked.exp * 1000).toISOString()}`, checked.uid, checked.name)
+  await logEvent(event, `Until ${new Date(stored.payload.exp * 1000).toISOString()}`, stored.user_id, stored.name)
   await askToKeepStorage()
   await refreshPasses()
-  return passes.value.find((p) => p.user_id === userId)!
+  return passes.value.find((p) => p.user_id === stored.user_id)!
+}
+
+/** Signed in online: gets a fresh pass for this person on this device. */
+export async function prepareOffline(userId: string, pin: string): Promise<PassSummary> {
+  const problem = pinProblem(pin)
+  if (problem) throw new Error(problem)
+  const { pass, checked, server_time } = await fetchPass(userId)
+  const salt = crypto.getRandomValues(new Uint8Array(16))
+  const before = (await allPasses()).find((x) => x.user_id === userId)
+  return keepPass({
+    user_id: userId, name: checked.name, role: checked.role, pass, payload: checked,
+    salt: b64(salt), verifier: await pinHash(pin, salt, PIN_ITERATIONS), iterations: PIN_ITERATIONS,
+    failures: 0, next_try_at: 0, locked: false, prepared_at: new Date().toISOString(),
+    biometric: before?.biometric,
+  }, server_time, 'pass_prepared')
+}
+
+/** Whether this person has chosen an offline PIN on this device before. */
+export async function hasOfflinePin(userId: string): Promise<boolean> {
+  const p = (await allPasses()).find((x) => x.user_id === userId)
+  return !!(p && p.verifier && !p.locked)
+}
+
+/**
+ * Renews this person's pass without asking for the PIN again (1.42.0): the
+ * PIN they chose before stays (only its slow hash is kept here); the server
+ * signs a fresh pass for another shift. A locked pass (too many wrong PINs)
+ * is never renewed this way: the PIN must be chosen again.
+ */
+export async function renewOffline(userId: string): Promise<PassSummary> {
+  const before = (await allPasses()).find((x) => x.user_id === userId)
+  if (!before || !before.verifier || before.locked) throw new Error('Choose an offline PIN first.')
+  const { pass, checked, server_time } = await fetchPass(userId)
+  return keepPass({ ...before, name: checked.name, role: checked.role, pass, payload: checked,
+    failures: 0, next_try_at: 0, prepared_at: new Date().toISOString() }, server_time, 'pass_renewed')
 }
 
 /** Removes this person's pass from the device (their choice, or revoked). */
