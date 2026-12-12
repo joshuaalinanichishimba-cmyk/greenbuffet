@@ -53,6 +53,7 @@ const pinNote = computed(() => {
 })
 
 async function submit() {
+  if (busy.value) return
   error.value = ''
   if (!account.value.trim() || code.value.trim().length < 6) {
     error.value = 'Type your username or staff number and the code your manager gave you.'
@@ -69,7 +70,7 @@ async function submit() {
   busy.value = true
   try {
     const result = await api.post<LoginResult>('/auth/activate', {
-      account: account.value.trim(), code: code.value.trim(), new_password: next.value,
+      account: account.value.trim(), code: code.value.trim().toUpperCase(), new_password: next.value,
       ...(pin.value ? { pin: pin.value } : {}),
     })
     next.value = again.value = pin.value = pin2.value = ''
@@ -92,7 +93,7 @@ async function submit() {
               :back="{ to: '/login', label: 'Back to sign in' }">
     <form novalidate @submit.prevent="submit">
       <div class="field">
-        <label for="account">{{ invited ? 'Email address' : 'Username or staff number' }}</label>
+        <label for="account">{{ invited ? 'Email address' : 'Username, staff number or email' }}</label>
         <input id="account" v-model="account" class="in" type="text" autocomplete="username" autocapitalize="off"
                spellcheck="false" required />
       </div>
@@ -100,7 +101,7 @@ async function submit() {
         <label for="code">Access code</label>
         <input id="code" v-model="code" class="in code" type="text" autocomplete="one-time-code" autocapitalize="characters"
                spellcheck="false" placeholder="ABCDE-FGH23" required />
-        <p class="muted-note">It works once, for 24 hours. If it has run out, ask your manager for a new one.</p>
+        <p class="muted-note">Use the latest code issued for your account. It works once, for 24 hours. A new code cancels the old one. If you already set your password, go back to sign in.</p>
       </div>
       <PasswordInput id="new" v-model="next" label="Choose a password" autocomplete="new-password" describedby="rules" />
       <PasswordInput id="con" v-model="again" label="Type it again" autocomplete="new-password"
