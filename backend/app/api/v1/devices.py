@@ -505,6 +505,33 @@ def check_sale_pass(db: Session, user: User, *, device_id: str | None, grant_id:
     return ""
 
 
+def check_clock_pass(db: Session, user: User, *, device_id: str | None, grant_id: str | None,
+                     signature: str | None, event_id: str, kind: str, at: datetime) -> str:
+    """Why an offline clock-in or clock-out does not check out, or "".
+
+    Stricter than a sale: a sale is cash already in the drawer and is always
+    kept, but a clocking without a valid pass and signature changes nothing.
+    """
+    if not device_id or not grant_id or not signature:
+        return "Not made under an offline pass on an approved till."
+    d = db.get(OfflineDevice, device_id)
+    g = db.get(OfflineGrant, grant_id)
+    if not d or d.status != "approved" and not (d.status == "revoked" and d.decided_at and d.decided_at > at):
+        return "Made on a till that is not approved."
+    if not g or g.device_id != d.id or g.user_id != user.id:
+        return "The offline pass is not this person's pass on this till."
+    slack = timedelta(minutes=10)
+    if at < g.issued_at - slack or at > g.expires_at + slack:
+        return "Made outside the time the offline pass was valid."
+    if g.revoked_at and g.revoked_at < at and g.revoked_why != "replaced by a newer pass":
+        return f"Made after the offline pass was revoked ({g.revoked_why})."
+    message = f"gb-offline-clock|{event_id}|{kind}|{at.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S')}"
+    if not op.device_signed(d.public_key, message, signature):
+        return "The till's signature on this clocking does not match."
+    d.last_sync_at = _now()
+    return ""
+
+
 def has_offline_devices(db: Session) -> int:
     return db.scalar(select(func.count()).select_from(OfflineDevice)) or 0
 

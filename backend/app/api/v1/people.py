@@ -17,7 +17,7 @@ from app.core.database import get_db
 from app.core.permissions import current_user, requires
 from app.models.access import Setting, User
 from app.models.hours import OvertimeRecord
-from app.models.people import LEAVE_KINDS, Attendance, Employee, LeaveRequest, PayrollRun, Payslip
+from app.models.people import LEAVE_KINDS, Attendance, Employee, LeaveRequest, OfflineClockEvent, PayrollRun, Payslip
 from app.services.audit import record
 from app.services.numbering import numbered
 from app.services.posting import Unbalanced, already_posted, post
@@ -517,7 +517,7 @@ def attendance_today(db: Session = Depends(get_db), _: User = Depends(can_see_pe
     from app.services.analytics.settings import number
     today = datetime.now(LUSAKA).date()
     now_utc = datetime.now(timezone.utc)
-    late_after = number(db, "people.late_minutes", 10)
+    late_after = attendance_rules(db)["late_minutes"]
     staff = db.scalars(select(Employee).where(Employee.is_active.is_(True)).order_by(Employee.name)).all()
     rows = db.scalars(select(Attendance).where(
         (Attendance.day == today) | Attendance.clock_out.is_(None))).all()
@@ -572,7 +572,9 @@ def attendance_today(db: Session = Depends(get_db), _: User = Depends(can_see_pe
             "worked_minutes": worked_total // 60,
             "pending_overtime": db.scalar(select(func.count(OvertimeRecord.id)).where(OvertimeRecord.status == "waiting")) or 0,
             "pending_corrections": db.scalar(select(func.count(AttendanceCorrection.id)).where(
-                AttendanceCorrection.status == "waiting")) or 0}
+                AttendanceCorrection.status == "waiting")) or 0,
+            "offline_review": db.scalar(select(func.count(OfflineClockEvent.id)).where(
+                OfflineClockEvent.status == "review")) or 0}
 
 
 @router.get("/attendance", response_model=list[AttendanceOut])
@@ -959,3 +961,306 @@ def pay_run(run_id: str, db: Session = Depends(get_db), user: User = Depends(can
     db.commit()
     db.refresh(run)
     return _run_out(run)
+
+
+# ---------------------------------------------------------------------------
+# clocking while the server could not be reached (1.45.0)
+# ---------------------------------------------------------------------------
+
+class OfflineClockIn(BaseModel):
+    id: str = Field(min_length=16, max_length=36, pattern=r"^[0-9a-fA-F-]+$")
+    kind: str = Field(pattern=r"^(in|out)$")
+    at: datetime
+    device_id: str | None = Field(default=None, max_length=32)
+    grant_id: str | None = Field(default=None, max_length=32)
+    signature: str | None = Field(default=None, max_length=200)
+
+
+def _offline_out(ev: OfflineClockEvent, name: str = "") -> dict:
+    return {"id": ev.id, "kind": ev.kind, "at": ev.at.isoformat(), "status": ev.status, "note": ev.note,
+            "employee_id": ev.employee_id, "name": name, "attendance_id": ev.attendance_id,
+            "checked_by": ev.checked_by}
+
+
+@router.post("/offline-clock")
+def offline_clock(body: OfflineClockIn, db: Session = Depends(get_db), user: User = Depends(current_user)) -> dict:
+    """Sent by the till when it can reach the server again. One id, one event:
+    a retry returns what happened the first time."""
+    from app.api.v1.devices import check_clock_pass
+    from app.services.accounts import notify_owners
+    event_id = body.id.lower()
+    existing = db.get(OfflineClockEvent, event_id)
+    if existing:
+        if existing.user_id != user.id:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "That clocking belongs to someone else.")
+        return {**_offline_out(existing), "already": True}
+    at = body.at if body.at.tzinfo else body.at.replace(tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    employee = _my_record(db, user)
+    db.execute(select(Employee.id).where(Employee.id == employee.id).with_for_update())
+    problem = check_clock_pass(db, user, device_id=body.device_id, grant_id=body.grant_id,
+                               signature=body.signature, event_id=event_id, kind=body.kind, at=at)
+    if not problem and at > now + timedelta(minutes=10):
+        problem = "Dated in the future: check the date and time on the till."
+    if not problem and at < now - timedelta(days=7):
+        problem = "More than a week old."
+    ev = OfflineClockEvent(id=event_id, user_id=user.id, employee_id=employee.id, kind=body.kind, at=at,
+                           device_id=body.device_id, grant_id=body.grant_id, created_by=user.name)
+    open_row = _open_row(db, employee)
+    if not problem and body.kind == "in":
+        if open_row:
+            problem = f"Already clocked in since {open_row.clock_in.astimezone(LUSAKA):%d %b %H:%M}."
+        elif db.scalar(select(Attendance.id).where(Attendance.employee_id == employee.id,
+                                                   Attendance.clock_in <= at, Attendance.clock_out >= at)):
+            problem = "Falls inside time already recorded."
+        else:
+            row = Attendance(employee_id=employee.id, day=at.astimezone(LUSAKA).date(), clock_in=at,
+                             note="clocked in offline", created_by=user.name)
+            db.add(row)
+            db.flush()
+            ev.attendance_id = row.id
+    elif not problem:
+        if not open_row:
+            problem = "Not clocked in, so there was nothing to clock out of."
+        elif at <= open_row.clock_in:
+            problem = "Earlier than the clock-in."
+        else:
+            if open_row.break_started_at is not None:
+                open_row.break_seconds = open_row.break_total(at)
+                open_row.break_started_at = None
+            open_row.clock_out = at
+            ev.attendance_id = open_row.id
+    if problem:
+        ev.status, ev.note = "review", problem[:300]
+        notify_owners(db, "attendance_review", f"Offline clocking to check: {employee.name}",
+                      f"Clock-{body.kind} at {at.astimezone(LUSAKA):%d %b %H:%M}. {problem}", "/people?tab=attendance",
+                      level="warn")
+    record(db, user.name, "people", f"Offline clock-{body.kind} " + ("recorded" if not problem else "kept for review"),
+           f"{employee.name} at {at.astimezone(LUSAKA):%d %b %H:%M}" + (f": {problem}" if problem else ""),
+           employee.number)
+    db.add(ev)
+    db.commit()
+    return {**_offline_out(ev, employee.name), "already": False}
+
+
+@router.get("/offline-clock")
+def offline_clock_list(state: str = "review", db: Session = Depends(get_db),
+                       _: User = Depends(requires("attendance.manage", "hr.manage"))) -> list[dict]:
+    stmt = select(OfflineClockEvent).order_by(OfflineClockEvent.at.desc()).limit(200)
+    if state != "all":
+        stmt = stmt.where(OfflineClockEvent.status == state)
+    names = {e.id: e.name for e in db.scalars(select(Employee)).all()}
+    return [_offline_out(ev, names.get(ev.employee_id or "", "")) for ev in db.scalars(stmt).all()]
+
+
+@router.post("/offline-clock/{event_id}/checked")
+def offline_clock_checked(event_id: str, db: Session = Depends(get_db),
+                          user: User = Depends(requires("attendance.manage", "hr.manage"))) -> dict:
+    """An owner has looked at it (and made any correction under Hours). The
+    event itself is kept unchanged."""
+    ev = db.get(OfflineClockEvent, event_id)
+    if not ev:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Not found.")
+    if ev.status == "review":
+        ev.status, ev.checked_by = "checked", user.name
+        record(db, user.name, "people", "Offline clocking checked", ev.note, ev.id)
+        db.commit()
+    return _offline_out(ev)
+
+
+# ---------------------------------------------------------------------------
+# attendance rules (1.45.0)
+# ---------------------------------------------------------------------------
+
+RULES = {
+    # key in the settings table: (default, lowest, highest)
+    "analytics.people.late_minutes": (10, 0, 180),
+    "people.early_minutes": (10, 0, 180),
+    "people.break_minutes": (60, 0, 240),
+}
+
+
+def attendance_rules(db: Session) -> dict:
+    def num(key: str) -> int:
+        row = db.get(Setting, key)
+        v = (row.value if row else "").strip()
+        return int(v) if v.isdigit() else RULES[key][0]
+    shift_row = db.get(Setting, "people.default_shift")
+    return {"late_minutes": num("analytics.people.late_minutes"), "early_minutes": num("people.early_minutes"),
+            "break_minutes": num("people.break_minutes"),
+            "default_shift": (shift_row.value if shift_row else "").strip()}
+
+
+class RulesIn(BaseModel):
+    late_minutes: int = Field(ge=0, le=180)
+    early_minutes: int = Field(ge=0, le=180)
+    break_minutes: int = Field(ge=0, le=240)
+    default_shift: str = Field(default="", max_length=11, pattern=r"^$|^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$")
+
+
+@router.get("/attendance/rules")
+def get_rules(db: Session = Depends(get_db), _: User = Depends(can_see_people)) -> dict:
+    return attendance_rules(db)
+
+
+@router.put("/attendance/rules")
+def put_rules(body: RulesIn, db: Session = Depends(get_db), user: User = Depends(requires("hr.manage"))) -> dict:
+    before = attendance_rules(db)
+    values = {"analytics.people.late_minutes": str(body.late_minutes), "people.early_minutes": str(body.early_minutes),
+              "people.break_minutes": str(body.break_minutes), "people.default_shift": body.default_shift}
+    for key, value in values.items():
+        row = db.get(Setting, key)
+        if row:
+            row.value = value
+        else:
+            db.add(Setting(key=key, value=value))
+    after = body.model_dump()
+    record(db, user.name, "people", "Attendance rules changed",
+           ", ".join(k for k in after if after[k] != before[k]) or "no change", before=before, after=after)
+    db.commit()
+    return attendance_rules(db)
+
+
+# ---------------------------------------------------------------------------
+# attendance report (1.45.0)
+# ---------------------------------------------------------------------------
+
+def _hhmm(text_value: str) -> int:
+    h, m = (int(x) for x in text_value.split(":"))
+    return h * 60 + m
+
+
+def attendance_report(db: Session, start: date, end: date, department: str = "", employee_id: str = "") -> dict:
+    """Per person and per day, from the genuine clocking only."""
+    from app.models.hours import AttendanceCorrection
+    from app.models.operations import RotaShift
+    rules = attendance_rules(db)
+    default = rules["default_shift"].split("-") if rules["default_shift"] else None
+    now_utc = datetime.now(timezone.utc)
+    staff_stmt = select(Employee).order_by(Employee.name)
+    if department:
+        staff_stmt = staff_stmt.where(Employee.department == department)
+    if employee_id:
+        staff_stmt = staff_stmt.where(Employee.id == employee_id)
+    staff = {e.id: e for e in db.scalars(staff_stmt).all()}
+    if not staff:
+        return {"start": start.isoformat(), "end": end.isoformat(), "people": [], "days": [], "rules": rules}
+    rows = db.scalars(select(Attendance).where(Attendance.employee_id.in_(staff), Attendance.day >= start,
+                                               Attendance.day <= end).order_by(Attendance.clock_in)).all()
+    shifts: dict[tuple[str, date], list[RotaShift]] = {}
+    for s in db.scalars(select(RotaShift).where(RotaShift.employee_id.in_(staff), RotaShift.day >= start,
+                                                RotaShift.day <= end)).all():
+        shifts.setdefault((s.employee_id, s.day), []).append(s)
+    by_day: dict[tuple[str, date], list[Attendance]] = {}
+    for r in rows:
+        by_day.setdefault((r.employee_id, r.day), []).append(r)
+    people = {eid: {"employee_id": eid, "name": e.name, "staff_no": e.number, "department": e.department,
+                    "days": 0, "worked_minutes": 0, "break_minutes": 0, "late": 0, "early": 0, "long_breaks": 0,
+                    "incomplete": 0, "overtime_minutes": 0, "unpaid_leave_days": 0, "corrections": 0}
+              for eid, e in staff.items()}
+    days_out = []
+    for (eid, day), recs in sorted(by_day.items(), key=lambda kv: (kv[0][1], staff[kv[0][0]].name)):
+        p = people[eid]
+        p["days"] += 1
+        worked = sum(r.worked_seconds(now_utc if r.clock_out is None and r.day == now_utc.astimezone(LUSAKA).date() else None)
+                     for r in recs) // 60
+        breaks = sum(r.break_total() for r in recs) // 60
+        incomplete = any(r.clock_out is None and r.day < now_utc.astimezone(LUSAKA).date() for r in recs)
+        plan = shifts.get((eid, day))
+        start_m = min(_hhmm(s.starts) for s in plan) if plan else (_hhmm(default[0]) if default else None)
+        end_m = max(_hhmm(s.ends) for s in plan) if plan else (_hhmm(default[1]) if default else None)
+        first_in = recs[0].clock_in.astimezone(LUSAKA)
+        last_out = max((r.clock_out for r in recs if r.clock_out), default=None)
+        late = start_m is not None and first_in.hour * 60 + first_in.minute > start_m + rules["late_minutes"]
+        early = False
+        if end_m is not None and last_out and not any(r.clock_out is None for r in recs):
+            lo = last_out.astimezone(LUSAKA)
+            out_m = lo.hour * 60 + lo.minute + (24 * 60 if lo.date() > day else 0)
+            target = end_m + (24 * 60 if start_m is not None and end_m <= start_m else 0)
+            early = out_m < target - rules["early_minutes"]
+        long_break = rules["break_minutes"] > 0 and breaks > rules["break_minutes"]
+        p["worked_minutes"] += worked
+        p["break_minutes"] += breaks
+        p["late"] += int(late)
+        p["early"] += int(early)
+        p["long_breaks"] += int(long_break)
+        p["incomplete"] += int(incomplete)
+        days_out.append({"day": day.isoformat(), "employee_id": eid, "name": staff[eid].name,
+                         "staff_no": staff[eid].number, "department": staff[eid].department,
+                         "in": first_in.strftime("%H:%M"),
+                         "out": last_out.astimezone(LUSAKA).strftime("%H:%M") if last_out else "",
+                         "worked_minutes": worked, "break_minutes": breaks,
+                         "rota": ", ".join(f"{s.starts}-{s.ends}" for s in plan) if plan else "",
+                         "late": late, "early": early, "long_break": long_break, "incomplete": incomplete,
+                         "corrected": any(r.corrected for r in recs)})
+    for o in db.scalars(select(OvertimeRecord).where(OvertimeRecord.employee_id.in_(staff),
+                                                     OvertimeRecord.status == "approved",
+                                                     OvertimeRecord.day >= start, OvertimeRecord.day <= end)).all():
+        people[o.employee_id]["overtime_minutes"] += o.minutes
+    for lv in db.scalars(select(LeaveRequest).where(LeaveRequest.employee_id.in_(staff), LeaveRequest.kind == "unpaid",
+                                                    LeaveRequest.status == "approved", LeaveRequest.start <= end,
+                                                    LeaveRequest.end >= start)).all():
+        overlap = (min(lv.end, end) - max(lv.start, start)).days + 1
+        people[lv.employee_id]["unpaid_leave_days"] += max(0, min(lv.days, overlap))
+    for c in db.scalars(select(AttendanceCorrection).where(AttendanceCorrection.employee_id.in_(staff),
+                                                           AttendanceCorrection.status == "approved",
+                                                           AttendanceCorrection.day >= start,
+                                                           AttendanceCorrection.day <= end)).all():
+        people[c.employee_id]["corrections"] += 1
+    return {"start": start.isoformat(), "end": end.isoformat(), "rules": rules, "days": days_out,
+            "people": [p for p in people.values() if p["days"] or p["overtime_minutes"] or p["unpaid_leave_days"]
+                       or employee_id]}
+
+
+def _report_range(period: str, start: date | None, end: date | None) -> tuple[date, date]:
+    today = datetime.now(LUSAKA).date()
+    if start and end:
+        if end < start or (end - start).days > 366:
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose up to a year, the end after the start.")
+        return start, end
+    if period == "today":
+        return today, today
+    if period == "week":
+        return today - timedelta(days=today.weekday()), today
+    if period == "last_month":
+        first = today.replace(day=1)
+        last = first - timedelta(days=1)
+        return last.replace(day=1), last
+    return today.replace(day=1), today
+
+
+@router.get("/attendance/report")
+def attendance_report_view(period: str = "month", start: date | None = None, end: date | None = None,
+                           department: str = "", employee_id: str = "", fmt: str = "",
+                           view: str = "people", db: Session = Depends(get_db),
+                           _: User = Depends(can_see_people)):
+    from fastapi.responses import Response
+    from app.services.exports import render
+    first, last = _report_range(period, start, end)
+    data = attendance_report(db, first, last, department, employee_id)
+    if not fmt:
+        return data
+    if fmt not in ("csv", "xlsx", "pdf"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose csv, xlsx or pdf.")
+    hm = lambda m: f"{m // 60}:{m % 60:02d}"  # noqa: E731
+    if view == "days":
+        headings = ["Day", "Staff no.", "Name", "Department", "Rota", "In", "Out", "Worked (h:mm)", "Breaks (h:mm)",
+                    "Late", "Left early", "Long break", "Incomplete", "Corrected"]
+        rows = [[d["day"], d["staff_no"], d["name"], d["department"], d["rota"], d["in"], d["out"],
+                 hm(d["worked_minutes"]), hm(d["break_minutes"]), "yes" if d["late"] else "",
+                 "yes" if d["early"] else "", "yes" if d["long_break"] else "", "yes" if d["incomplete"] else "",
+                 "yes" if d["corrected"] else ""] for d in data["days"]]
+        title = "Attendance by day"
+    else:
+        headings = ["Staff no.", "Name", "Department", "Days worked", "Worked (h:mm)", "Breaks (h:mm)", "Late",
+                    "Left early", "Long breaks", "Incomplete", "Approved overtime (h:mm)", "Unpaid leave days",
+                    "Corrections"]
+        rows = [[p["staff_no"], p["name"], p["department"], p["days"], hm(p["worked_minutes"]), hm(p["break_minutes"]),
+                 p["late"], p["early"], p["long_breaks"], p["incomplete"], hm(p["overtime_minutes"]),
+                 p["unpaid_leave_days"], p["corrections"]] for p in data["people"]]
+        title = "Attendance summary"
+    note = f"{first:%d %b %Y} to {last:%d %b %Y}, Lusaka time. Late after {data['rules']['late_minutes']} min; " \
+           f"early more than {data['rules']['early_minutes']} min before the rota end."
+    content, media, filename = render(fmt, headings, rows, title, note)
+    return Response(content=content, media_type=media,
+                    headers={"Content-Disposition": f'attachment; filename="{filename}"'})

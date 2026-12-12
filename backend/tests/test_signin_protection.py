@@ -71,8 +71,10 @@ PHONE = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/126.
 LAPTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/126.0 Safari/537.36 Edg/126.0"
 
 
-@pytest.fixture(scope="module")
+@pytest.fixture()
 def owner_token():
+    # Fresh for each test: "not me" in an earlier test ends the owner's
+    # other sessions, which a module-wide token would not survive.
     _verify(OWNER["email"])
     return login(OWNER["email"], OWNER["password"])["token"]
 

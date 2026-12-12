@@ -221,6 +221,9 @@ def open_shift(body: ShiftOpenIn, db: Session = Depends(get_db), user: User = De
     )
     db.add(shift)
     record(db, user.name, "sales", "Till opened", f"float {body.float_ngwee} ngwee")
+    if body.clock_in:
+        from app.services import staffrecord
+        staffrecord.clock_in_if_out(db, user, shift.opened_at, "with the till")
     db.commit()
     db.refresh(shift)
     return _shift_out(db, shift, user)

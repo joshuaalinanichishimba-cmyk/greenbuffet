@@ -34,7 +34,7 @@ import { ApiError, APP_VERSION, api } from './api'
 import { updateReady, workerState, workerVersion } from './appUpdate'
 import { install } from './install'
 import {
-  DB_VERSION, lastSyncError, lastSynced, onAfterSync, onOutage, problemCount, store, useSaleSigner, waiting, waitingCount, waitingNgwee,
+  DB_VERSION, keep, kept, lastSyncError, lastSynced, onAfterSync, onOutage, problemCount, store, useSaleSigner, waiting, waitingCount, waitingNgwee,
   type OfflineSale,
 } from './offline'
 
@@ -653,7 +653,79 @@ export function reportAfterSync(userId: string) {
 }
 onAfterSync((ok) => {
   if (reportingFor) reportIn(reportingFor, ok).catch(() => undefined)
+  if (ok && reportingFor) sendOfflineClocks(reportingFor).catch(() => undefined)
 })
+
+// ---- clocking while the server cannot be reached (1.45.0) -------------------------
+//
+// Only on an approved till, under the person's own offline pass, signed with
+// the till's key. Kept here until the server answers; the server changes
+// attendance only if the signature, pass and times check out, and otherwise
+// keeps the clocking for an owner to look at.
+
+export interface OfflineClock {
+  id: string; user_id: string; user_name: string; kind: 'in' | 'out'; at: string
+  device_id: string; grant_id: string; signature: string
+  state: 'waiting' | 'sent' | 'review'; note: string
+}
+export const offlineClocks = ref<OfflineClock[]>([])
+
+async function loadClocks(): Promise<OfflineClock[]> {
+  offlineClocks.value = (await kept<OfflineClock[]>('clock-queue')) ?? []
+  return offlineClocks.value
+}
+
+/** Clock in or out with no server. Refused, with a reason, when this till is
+ * not approved or the person has no usable offline pass. */
+export async function clockOffline(userId: string, userName: string, kind: 'in' | 'out'): Promise<OfflineClock> {
+  const info = device.value ?? (await loadDevice())
+  if (!info || info.status !== 'approved') throw new Error('Clocking offline needs a till the owners have approved.')
+  const p = (await allPasses()).find((x) => x.user_id === userId)
+  if (!p || p.locked || p.payload.exp * 1000 <= Date.now()) {
+    throw new Error('You need a current offline pass on this till. Use Request a correction when the server is back.')
+  }
+  const list = await loadClocks()
+  const last = [...list].reverse().find((c) => c.user_id === userId)
+  if (last && last.kind === kind && last.state === 'waiting') {
+    throw new Error(kind === 'in' ? 'Already clocked in on this till.' : 'Already clocked out on this till.')
+  }
+  const at = new Date()
+  await sawTime(at.getTime())
+  const id = crypto.randomUUID()
+  const stamp = at.toISOString().slice(0, 19)
+  const signature = await signWithDevice(`gb-offline-clock|${id}|${kind}|${stamp}`)
+  const entry: OfflineClock = { id, user_id: userId, user_name: userName, kind, at: stamp + 'Z',
+    device_id: info.id, grant_id: p.payload.gid, signature, state: 'waiting', note: '' }
+  await keep('clock-queue', [...list, entry].slice(-200))
+  await logEvent('clock', kind, userId, userName)
+  await loadClocks()
+  return entry
+}
+
+/** This person's clockings still on the till, sent now. */
+export async function sendOfflineClocks(userId: string): Promise<number> {
+  const list = await loadClocks()
+  let sent = 0
+  for (const c of list) {
+    if (c.user_id !== userId || c.state !== 'waiting') continue
+    try {
+      const r = await api.post<{ status: string; note: string }>('/people/offline-clock', {
+        id: c.id, kind: c.kind, at: c.at, device_id: c.device_id, grant_id: c.grant_id, signature: c.signature })
+      c.state = r.status === 'applied' ? 'sent' : 'review'
+      c.note = r.note
+      sent += 1
+    } catch (e) {
+      if (e instanceof ApiError && e.status >= 400 && e.status < 500 && e.status !== 401) {
+        c.state = 'review'
+        c.note = e.message
+      } else break
+    }
+  }
+  await keep('clock-queue', list)
+  await loadClocks()
+  return sent
+}
+loadClocks().catch(() => undefined)
 
 // ---- what the device tells IT about itself -----------------------------------------
 

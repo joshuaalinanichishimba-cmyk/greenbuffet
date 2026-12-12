@@ -146,3 +146,26 @@ class Payslip(Base):
     run: Mapped[PayrollRun] = relationship(back_populates="payslips")
 
     __table_args__ = (UniqueConstraint("run_id", "employee_id", name="uq_payslip"),)
+
+
+class OfflineClockEvent(Base, TimestampMixin):
+    """A clock-in or clock-out made on an approved till while the server could
+    not be reached (1.45.0). The id is made on the device before anything is
+    sent, so a retry finds the same row. It changes attendance only when the
+    device's signature and the person's offline pass check out and the times
+    fit; otherwise it is kept for an owner to look at and attendance is left
+    as it was."""
+
+    __tablename__ = "offline_clock_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    employee_id: Mapped[str | None] = mapped_column(ForeignKey("employees.id"), nullable=True, index=True)
+    kind: Mapped[str] = mapped_column(String(8), nullable=False)          # in | out
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+    device_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    grant_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    status: Mapped[str] = mapped_column(String(12), default="applied", nullable=False)  # applied | review | checked
+    note: Mapped[str] = mapped_column(String(300), default="", nullable=False)
+    attendance_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    checked_by: Mapped[str] = mapped_column(String(80), default="", nullable=False)

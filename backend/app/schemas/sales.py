@@ -12,6 +12,10 @@ from app.services.approvals import ApprovalIn
 class ShiftOpenIn(BaseModel):
     float_ngwee: int = Field(default=0, ge=0, le=100_000_000)
     note: str = Field(default="", max_length=300)
+    # Clock in at the same moment, if not clocked in already (1.45.0). The
+    # till and attendance stay separate records: closing the till never
+    # clocks anyone out.
+    clock_in: bool = False
 
 
 class ShiftCloseIn(BaseModel):

@@ -1004,8 +1004,8 @@ export const api = {
 
   // ---- the till ----
   currentShift: () => request<Shift | null>('/sales/shifts/current'),
-  openShift: (float_ngwee: number) =>
-    request<Shift>('/sales/shifts', { method: 'POST', body: JSON.stringify({ float_ngwee }) }),
+  openShift: (float_ngwee: number, clock_in = false) =>
+    request<Shift>('/sales/shifts', { method: 'POST', body: JSON.stringify({ float_ngwee, clock_in }) }),
   closeShift: (id: string, counted_ngwee: number, note = '') =>
     request<Shift>(`/sales/shifts/${id}/close`, {
       method: 'POST',

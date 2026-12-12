@@ -151,3 +151,19 @@ def main() -> None:
                 c["linked already"], c["left"])
     for line in result["flagged"]:
         log.warning("  staff record needs an owner: %s", line)
+
+
+def clock_in_if_out(db: Session, user: User, at, note: str) -> bool:
+    """Clocks the person in at `at` unless they are clocked in already.
+    Part of the caller's transaction. True when a clock-in was made."""
+    from app.models.people import Attendance
+    from app.services.accounts import LUSAKA
+    e, _ = ensure_employee(db, user, user.name)
+    if e is None or not e.is_active:
+        return False
+    db.execute(select(Employee.id).where(Employee.id == e.id).with_for_update())
+    if db.scalar(select(Attendance.id).where(Attendance.employee_id == e.id, Attendance.clock_out.is_(None))):
+        return False
+    db.add(Attendance(employee_id=e.id, day=at.astimezone(LUSAKA).date(), clock_in=at, note=note[:160],
+                      created_by=user.name))
+    return True

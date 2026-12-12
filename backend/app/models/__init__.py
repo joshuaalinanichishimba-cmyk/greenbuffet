@@ -13,7 +13,7 @@ from app.models.customers import Customer, PointsEntry  # noqa: F401
 from app.models.files import Document  # noqa: F401
 from app.services.numbering import Counter  # noqa: F401
 from app.models.kitchen import KitchenItem  # noqa: F401
-from app.models.people import Attendance, Employee, LeaveRequest, PayrollRun, Payslip  # noqa: F401
+from app.models.people import Attendance, Employee, LeaveRequest, OfflineClockEvent, PayrollRun, Payslip  # noqa: F401
 from app.models.operations import (  # noqa: F401
     AccountingPeriod, ChecklistRun, ChecklistTemplate, Equipment, EquipmentFault, Expense, RotaShift,
     TemperatureReading, UseByLabel,

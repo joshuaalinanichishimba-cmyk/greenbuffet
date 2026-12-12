@@ -5,6 +5,7 @@ import { ApiError, api, type AttendanceRow, type Employee, type LeaveRow, type U
 import { kwacha, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import MyClocking from '../components/MyClocking.vue'
+import AttendanceReports from '../components/AttendanceReports.vue'
 
 const tab = ref<'staff' | 'attendance' | 'leave'>('staff')
 const employees = ref<Employee[]>([])
@@ -34,7 +35,7 @@ const leaveForm = reactive({ open: false, employee_id: '', kind: 'annual', start
 const seesStaff = computed(() => session.canAny('hr.view', 'hr.manage', 'attendance.manage'))
 
 interface Today {
-  day: string; active: number; worked_minutes: number; pending_overtime: number; pending_corrections: number
+  day: string; active: number; worked_minutes: number; pending_overtime: number; pending_corrections: number; offline_review: number
   counts: Record<'on_duty' | 'on_break' | 'gone_home' | 'on_leave' | 'late' | 'not_in' | 'not_scheduled' | 'open_from_earlier', number>
   people: { employee_id: string; name: string; staff_no: string; department: string; state: string; late: boolean
     since: string | null; rota: string; worked_minutes: number }[]
@@ -233,6 +234,7 @@ function time(iso: string | null) {
         <span><b>{{ Math.floor(today.worked_minutes / 60) }}h {{ String(today.worked_minutes % 60).padStart(2, '0') }}m</b> worked today</span>
       </div>
       <p v-if="today.counts.open_from_earlier" class="muted small warn">{{ today.counts.open_from_earlier }} clocked in on an earlier day and never clocked out: check whether it is a night shift or a missed clock-out.</p>
+      <p v-if="today.offline_review" class="muted small warn">{{ today.offline_review }} offline clocking(s) to check, listed below the clocking table.</p>
       <p class="muted small">
         <RouterLink to="/hours">{{ today.pending_corrections }} correction(s) and {{ today.pending_overtime }} overtime claim(s) waiting</RouterLink>
       </p>
@@ -286,8 +288,11 @@ function time(iso: string | null) {
         </tbody>
       </table>
     </div>
+    <AttendanceReports v-if="!loading && tab === 'attendance'"
+                       :departments="[...new Set(employees.map((e) => e.department).filter(Boolean))].sort()"
+                       :employees="employees.map((e) => ({ id: e.id, name: e.name }))" />
 
-    <div v-else class="table-wrap">
+    <div v-else-if="!loading && tab === 'leave'" class="table-wrap">
       <table>
         <thead><tr><th>Who</th><th>Kind</th><th>Dates</th><th>Days</th><th>State</th><th></th></tr></thead>
         <tbody>

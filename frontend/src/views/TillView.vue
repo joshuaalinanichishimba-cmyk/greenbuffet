@@ -16,7 +16,7 @@ import {
   type OfflineSale, type OfflineShift,
 } from '../services/offline'
 import { busy as saleOpenForUpdates } from '../services/appUpdate'
-import { myPass } from '../services/offlineDevice'
+import { clockOffline, myPass, offlineClocks } from '../services/offlineDevice'
 import { saveThermalReceipt } from '../services/receiptPdf'
 import DigitalReceiptActions from '../components/DigitalReceiptActions.vue'
 import OfflineReadiness from '../components/OfflineReadiness.vue'
@@ -711,6 +711,27 @@ onMounted(async () => {
   loadPaymentHelpers()
 })
 
+// Clock in with the till (1.45.0): ticked when the person is not clocked in.
+// Closing the till never clocks anyone out: a cashier may still be working.
+const clockWithTill = ref(true)
+const clockedInAlready = ref(false)
+api.get<{ clocked_in: boolean }>('/people/me').then((m) => { clockedInAlready.value = m.clocked_in }).catch(() => { clockedInAlready.value = true })
+
+// Clocking while offline, on an approved till under the person's offline pass.
+const offlineClockNote = ref('')
+const myOfflineClock = computed(() => [...offlineClocks.value].reverse().find((c) => c.user_id === session.user.value?.id))
+async function clockOfflineNow(kind: 'in' | 'out') {
+  const me = session.user.value
+  if (!me) return
+  offlineClockNote.value = ''
+  try {
+    const c = await clockOffline(me.id, me.name, kind)
+    offlineClockNote.value = `Clocked ${kind} at ${new Date(c.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' })}, saved on this till. It is sent when the server answers.`
+  } catch (e) {
+    offlineClockNote.value = e instanceof Error ? e.message : 'Could not clock offline.'
+  }
+}
+
 async function openTill() {
   const float = toNgwee(openFloat.value || '0')
   if (float === null) {
@@ -720,7 +741,8 @@ async function openTill() {
   busy.value = true
   error.value = ''
   try {
-    shift.value = await api.openShift(float)
+    shift.value = await api.openShift(float, !clockedInAlready.value && clockWithTill.value)
+    if (!clockedInAlready.value && clockWithTill.value) clockedInAlready.value = true
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not open the till.'
   } finally {
@@ -1069,6 +1091,20 @@ function startNextOrder() {
           {{ new Date(stockAsOf).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) }}, less what this
           till has sold since. Other tills' sales are not counted, so treat them as a guide.</template>
       </p>
+      <section v-if="offline" class="panel offline-clock">
+        <b>Clocking</b>
+        <span class="muted small">
+          <template v-if="myOfflineClock">Last on this till: clocked {{ myOfflineClock.kind }} at
+            {{ new Date(myOfflineClock.at).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', timeZone: 'Africa/Lusaka' }) }}
+            · {{ myOfflineClock.state === 'waiting' ? 'not sent yet' : myOfflineClock.state === 'sent' ? 'recorded' : 'kept for an owner to check' }}</template>
+          <template v-else>Clock in or out here while offline. It is signed by this till and sent when the server answers.</template>
+        </span>
+        <div class="row">
+          <button class="btn-outline btn-small" @click="clockOfflineNow('in')">Clock in (offline)</button>
+          <button class="btn-outline btn-small" @click="clockOfflineNow('out')">Clock out (offline)</button>
+        </div>
+        <p v-if="offlineClockNote" class="small">{{ offlineClockNote }}</p>
+      </section>
       <p v-if="thermalNote" class="notice">{{ thermalNote }}</p>
       <section v-if="mayOpenOffline && !offline" class="panel held">
         <b>Open the till offline</b>
@@ -1145,6 +1181,9 @@ function startNextOrder() {
           </label>
           <button class="btn-primary" :disabled="busy" @click="openTill">Open the till</button>
         </div>
+        <label v-if="!clockedInAlready" class="check">
+          <input v-model="clockWithTill" type="checkbox" /> Clock me in too
+        </label>
         <p v-if="shift && !shift.is_open" class="muted">
           Last till closed by {{ shift.closed_by }}: expected {{ kwacha(shift.expected_ngwee ?? 0) }},
           counted {{ kwacha(shift.counted_ngwee ?? 0) }},
