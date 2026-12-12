@@ -13,7 +13,7 @@ from app.schemas.access import (
     PasswordResetOut, PermissionOut, RoleCreateIn, RoleOut, RoleUpdateIn, UserCreateIn,
     UserCreateOut, UserOut, UserPatchIn,
 )
-from app.services.accounts import end_sessions, notify_owners
+from app.services.accounts import end_sessions, notify_owners, two_step_roles
 from app.services import authpolicy, dual, staffcreds
 from app.services import email as mail
 import secrets
@@ -126,17 +126,10 @@ def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db),
 
 def _apply_role(db: Session, role: Role, codes: list[str], label: str, who: str, who_id: str | None) -> None:
     before = role.permission_codes
-    # 1.40.0: a role that becomes privileged needs an email on every account
-    # in it, and its staff PINs stop working (they are not kept).
+    # Email is not a prerequisite for operational permissions. Privileged
+    # roles still cannot use a staff PIN; mandatory two-step policy is unchanged.
     if (role.id == "owner" or set(codes) & authpolicy.PRIVILEGED_PERMISSIONS) and \
             not (role.id == "owner" or set(before or []) & authpolicy.PRIVILEGED_PERMISSIONS):
-        without = db.scalars(select(User).where(User.role_id == role.id, User.is_active.is_(True),
-                                                User.email.is_(None))).all()
-        if without:
-            raise HTTPException(status.HTTP_409_CONFLICT,
-                                f"These permissions need an email address on every {role.label} account, and "
-                                f"{len(without)} have none ({', '.join(u.name for u in without[:3])}). "
-                                "Add their email addresses first, or move them to another role.")
         for member in db.scalars(select(User).where(User.role_id == role.id, User.pin_hash != "")).all():
             staffcreds.clear_pin(member)
     role.permissions.clear()
@@ -206,7 +199,7 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
     email = (str(body.email).strip().lower() if body.email else None) or None
     if email and db.scalar(select(User).where(func.lower(User.email) == email)):
         raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
-    if not email and authpolicy.email_required(role):
+    if not email and role.id in two_step_roles(db):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"{role.label} accounts need an email address, for sign-in codes and recovery.")
     username, employee_no = _names(db, body.username, body.employee_no)
@@ -346,7 +339,7 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
         target.username, target.employee_no = username, employee_no
     if body.role_id:
         new_role = db.get(Role, body.role_id)
-        if new_role and not target.email and not body.email and authpolicy.email_required(new_role):
+        if new_role and not target.email and not body.email and new_role.id in two_step_roles(db):
             raise HTTPException(status.HTTP_409_CONFLICT,
                                 f"{new_role.label} accounts need an email address. Add one first.")
         if new_role and authpolicy.privileged(new_role) and target.pin_hash:
