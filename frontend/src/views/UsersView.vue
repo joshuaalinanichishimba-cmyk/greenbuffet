@@ -15,7 +15,7 @@ const busyId = ref('')
 const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean } | null>(null)
 
 const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
-const everyday = (roleId: string) => roleId === 'cashier' || roleId === 'kitchen'
+const emailHint = (roleId: string) => ['owner', 'it'].includes(roleId) ? '(required)' : '(optional unless two-step is required)'
 const signsInAs = (u: User) => u.email || (u.username ? `@${u.username}` : '') || u.employee_no || '—'
 
 async function load() {
@@ -182,7 +182,7 @@ function changeEmail(user: User) {
           <input v-model="form.name" type="text" placeholder="Mary Banda" autocomplete="off" />
         </label>
         <label class="field">
-          Email <span class="muted">{{ everyday(form.role_id) ? '(optional)' : '(needed for this role)' }}</span>
+          Email <span class="muted">{{ emailHint(form.role_id) }}</span>
           <input v-model="form.email" type="email" placeholder="mary@greenbuffet.zm" autocomplete="off" />
         </label>
         <label class="field">
