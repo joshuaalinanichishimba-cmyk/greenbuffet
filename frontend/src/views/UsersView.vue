@@ -15,7 +15,8 @@ const busyId = ref('')
 const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean } | null>(null)
 
 const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
-const emailHint = (roleId: string) => ['owner', 'it'].includes(roleId) ? '(required)' : '(optional unless two-step is required)'
+const requiresEmail = (roleId: string) => ['owner', 'it', 'manager', 'accountant', 'analyst'].includes(roleId)
+const emailHint = (roleId: string) => requiresEmail(roleId) ? '(required for email sign-in)' : '(optional unless two-step is required)'
 const signsInAs = (u: User) => u.email || (u.username ? `@${u.username}` : '') || u.employee_no || '—'
 
 async function load() {
@@ -38,6 +39,10 @@ async function addUser() {
   error.value = ''
   if (form.name.trim().length < 3) {
     error.value = 'Enter the full name.'
+    return
+  }
+  if (requiresEmail(form.role_id) && !form.email.trim()) {
+    error.value = 'Enter the employee’s own email address for this role.'
     return
   }
   form.saving = true
@@ -66,6 +71,12 @@ async function addUser() {
 
 async function changeRole(user: User, role_id: string) {
   if (role_id === user.role_id) return
+  if (requiresEmail(role_id) && !user.email) {
+    const email = window.prompt("This role requires email sign-in. Enter the employee’s own email address.")?.trim()
+    if (!email) return
+    await patch(user, { role_id, email })
+    return
+  }
   await patch(user, { role_id })
 }
 
@@ -183,7 +194,7 @@ function changeEmail(user: User) {
         </label>
         <label class="field">
           Email <span class="muted">{{ emailHint(form.role_id) }}</span>
-          <input v-model="form.email" type="email" placeholder="mary@greenbuffet.zm" autocomplete="off" />
+          <input v-model="form.email" :required="requiresEmail(form.role_id)" type="email" placeholder="mary@greenbuffet.zm" autocomplete="off" />
         </label>
         <label class="field">
           Username <span class="muted">(for staff without email)</span>
