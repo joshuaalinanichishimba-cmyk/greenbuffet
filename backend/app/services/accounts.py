@@ -329,8 +329,8 @@ def has_two_step(user: User) -> bool:
 
 
 # ---- security policy, set by the owners -------------------------------------
-PRIVILEGED = ("owner", "it")
-DEFAULT_TWO_STEP_ROLES = "owner,it"
+PRIVILEGED = ("owner", "it", "manager", "accountant", "analyst")
+DEFAULT_TWO_STEP_ROLES = ",".join(PRIVILEGED)
 
 
 def policy(db: Session, key: str, fallback: str) -> str:
@@ -339,8 +339,8 @@ def policy(db: Session, key: str, fallback: str) -> str:
 
 
 def two_step_roles(db: Session) -> set[str]:
-    """Roles that must use two-step sign-in. Owners and IT always do; the
-    owners may add others (manager, accountant ...) under Security policy."""
+    """Roles that must use two-step sign-in. Owner, IT, manager, accountant
+    and business analyst always do; owners may add other roles."""
     chosen = {r.strip() for r in policy(db, "security.two_step_roles", DEFAULT_TWO_STEP_ROLES).split(",") if r.strip()}
     return chosen | set(PRIVILEGED)
 
@@ -366,7 +366,7 @@ def owner_alert_level(db: Session) -> str:
     return level if level in ("incidents", "privileged", "all") else "privileged"
 
 
-SENSITIVE_FOR_OWNERS = ("owner", "it", "manager", "accountant")
+SENSITIVE_FOR_OWNERS = PRIVILEGED
 
 
 def two_step_required(db: Session, user: User) -> bool:
