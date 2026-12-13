@@ -377,6 +377,20 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
             f"Choose {user.role.label} and sign in again.",
         )
 
+    from app.services.accounts import PRIVILEGED
+    if user.role_id in PRIVILEGED and two_step_required(db, user):
+        if not user.email:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "This role requires an email address. Ask an owner to add your own email.")
+        if body.email.strip().lower() != user.email.strip().lower():
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in with your registered email address for this role.")
+        if user.email_verified_at:
+            if user.totp_enabled:
+                _retire_app(db, user)
+            user.two_step_method = "email"
+            return _email_sign_in_code(db, user)
+        # The existing restricted setup session permits email verification only,
+        # not business operations, until mandatory two-step is configured.
+
     # The hosted test system with the second step paused (TWO_STEP_PAUSED,
     # refused in production): the password alone signs in.
     if settings.two_step_paused:
@@ -1067,14 +1081,14 @@ def revoke_all(user: User = Depends(current_user), db: Session = Depends(get_db)
 
 # ---- the owners' sign-in policy ------------------------------------------------
 
-POLICY_ROLES = ("manager", "accountant", "analyst", "cashier", "kitchen")
+POLICY_ROLES = ("cashier", "kitchen")
 
 
 def _policy_out(db: Session) -> dict:
-    from app.services.accounts import DEFAULT_TWO_STEP_ROLES, owner_alert_level, policy, two_step_roles
+    from app.services.accounts import DEFAULT_TWO_STEP_ROLES, PRIVILEGED, owner_alert_level, policy, two_step_roles
     return {
         "two_step_roles": sorted(two_step_roles(db)),
-        "always_two_step": ["owner", "it"],
+        "always_two_step": list(PRIVILEGED),
         "optional_roles": list(POLICY_ROLES),
         "trust_days": int(policy(db, "security.trust_days", "7") or 7),
         "owner_alerts": owner_alert_level(db),
@@ -1104,10 +1118,11 @@ def set_policy(body: PolicyIn, user: User = Depends(current_user), db: Session =
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner changes the sign-in policy.")
     if not verify_password(body.password, user.password_hash):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "That password is not right.")
-    unknown = [r for r in body.two_step_roles if r not in POLICY_ROLES + ("owner", "it")]
+    from app.services.accounts import PRIVILEGED
+    unknown = [r for r in body.two_step_roles if r not in POLICY_ROLES + PRIVILEGED]
     if unknown:
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Unknown role: {', '.join(unknown)}.")
-    roles = ",".join(sorted(set(body.two_step_roles) | {"owner", "it"}))
+    roles = ",".join(sorted(set(body.two_step_roles) | set(PRIVILEGED)))
     before = _policy_out(db)
     for key, value, label in (("security.two_step_roles", roles, "Roles that must use two-step sign-in"),
                               ("security.trust_days", str(body.trust_days), "Days a device may be trusted"),
