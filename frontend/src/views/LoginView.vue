@@ -326,6 +326,7 @@ async function submit() {
                autocapitalize="off" spellcheck="false" required :aria-invalid="emailBad ? 'true' : undefined"
                aria-describedby="email-msg" @blur="emailTouched = true" />
       </div>
+      <p class="muted-note">Owners, managers, business analysts, accountants and IT administrators: use your registered email and password, then your email sign-in code. Cashier and kitchen staff may use a username or staff number instead.</p>
       <p class="muted-note">New staff without email: use your one-time access code to choose a password before signing in.</p>
       <PasswordInput id="password" v-model="password" label="Password" autocomplete="current-password" />
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
@@ -353,7 +354,7 @@ async function submit() {
       <summary>Need help signing in?</summary>
       <ul>
         <li>Forgot your password: use <b>Forgot your password or PIN?</b> above. With an email address, the link goes there; without one, your manager is told.</li>
-        <li>No email, or no access to it any more: ask your manager or an owner. They check who you are and give you a one-time access code.</li>
+        <li>Staff without email: ask your manager or an owner for a new access code. Management and IT accounts must recover their registered email or contact an owner for authorized account recovery.</li>
         <li>New here: use <b>New staff? Activate with your access code</b> with the code your manager gave you.</li>
         <li>Account locked after wrong passwords: it unlocks by itself after a few minutes, or straight away with a password reset.</li>
       </ul>
