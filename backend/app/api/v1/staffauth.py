@@ -291,6 +291,32 @@ def remove_my_pin(body: PasswordOnlyIn, request: Request, user: User = Depends(c
 
 # ---- first sign-in and resets with an access code ---------------------------------------------
 
+def activation_reason(db: Session, users: list[User], typed_code: str) -> str:
+    """Why an access code was refused, for the security log and the owners'
+    diagnosis, never for the public answer. Only what the records show."""
+    typed = "".join(ch for ch in (typed_code or "").upper() if ch.isalnum())
+    if len(typed) != 10 or any(ch not in staffcreds.CODE_ALPHABET for ch in typed):
+        return "malformed code (wrong length, or a 0/O/1/I/L that codes never contain)"
+    reasons = []
+    for u in users:
+        latest = db.scalar(select(AuthChallenge).where(AuthChallenge.purpose == "access",
+                                                       AuthChallenge.user_id == u.id)
+                           .order_by(AuthChallenge.created_at.desc()).limit(1))
+        if latest is None:
+            reasons.append("no code issued")
+        elif latest.tries >= staffcreds.ACCESS_CODE_TRIES:
+            reasons.append("code switched off after 5 wrong tries")
+        elif latest.expires_at <= _now():
+            reasons.append("code expired")
+        elif latest.used_at is not None:
+            reasons.append("code already used or replaced by a newer one")
+        else:
+            reasons.append("code does not match the current one")
+    if len(users) > 1:
+        return "name matches several accounts; " + "; ".join(sorted(set(reasons)))
+    return reasons[0] if reasons else "account not found"
+
+
 class ActivateIn(BaseModel):
     account: str = Field(min_length=1, max_length=120)
     code: str = Field(min_length=6, max_length=20)
@@ -305,36 +331,39 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
     manager gave them. Signs them in."""
     request.state.response = response
     _auth._network_locked_out(db, request)
-    user = staffcreds.find_account(db, body.account)
+    # Every account the name could mean; the code itself picks the right one,
+    # because a code belongs to exactly one person (1.47.0).
+    candidates = [u for u in staffcreds.accounts_for(db, body.account) if u.is_active and not u.archived_at]
+    user = candidates[0] if candidates else staffcreds.find_account(db, body.account)
     key = f"code:{user.id}" if user else f"code:?{body.account.strip().lower()[:100]}"
-    _auth._locked_out(db, key)
-    if user and user.is_active:
+    for c in candidates:
+        _auth._locked_out(db, f"code:{c.id}")
+    if not candidates:
+        _auth._locked_out(db, key)
+    used = None
+    for c in candidates:
+        used = staffcreds.take_access_code(db, c, body.code, count_tries=len(candidates) == 1)
+        if used is not None:
+            user = c
+            key = f"code:{c.id}"
+            break
+    if used is not None:
         weak = password_problem(body.new_password, user.email or user.username or "", user.name)
-        if weak:
-            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, weak)
-        if body.pin:
+        if body.pin and not weak:
             if not authpolicy.pin_allowed(db, user.role):
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                    f"{user.role.label} accounts do not use a PIN. Leave it empty.")
-            problem = staffcreds.pin_problem(body.pin)
-            if problem:
-                raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
-    eligible = bool(user and user.is_active and not user.archived_at)
-    used = staffcreds.take_access_code(db, user, body.code) if eligible else None
+                weak = f"{user.role.label} accounts do not use a PIN. Leave it empty."
+            else:
+                weak = staffcreds.pin_problem(body.pin)
+        if weak:
+            # The code is right but the password or PIN is not acceptable:
+            # the code is NOT spent, so the person simply fixes it and retries.
+            db.rollback()
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, weak)
+    eligible = bool(candidates)
     if used is None:
         _attempt(db, key, False, request, "access code")
-        reason = "account not found" if not user else "account inactive" if not eligible else "code mismatch or no current code"
-        if eligible:
-            latest = db.scalar(select(AuthChallenge).where(AuthChallenge.purpose == "access",
-                AuthChallenge.user_id == user.id).order_by(AuthChallenge.created_at.desc()).limit(1))
-            if latest is None:
-                reason = "no code issued"
-            elif latest.tries >= staffcreds.ACCESS_CODE_TRIES:
-                reason = "code invalidated by failed attempts"
-            elif latest.expires_at <= _now():
-                reason = "code expired"
-            elif latest.used_at is not None:
-                reason = "code already used or replaced"
+        reason = activation_reason(db, candidates, body.code) if eligible else (
+            "account not found" if not user else "account inactive or archived")
         security_event(db, "access_code_wrong", "low", f"Activation rejected: {reason}", account=key, ip=client_ip(request),
                        path=request.url.path, every_seconds=60)
         db.commit()
@@ -368,6 +397,18 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
                       f"{user.name} chose their own password from the emailed invitation.", "/team",
                       level="warn", exclude=user.id)
     db.flush()
+    from app.services.accounts import PRIVILEGED
+    if user.role_id in PRIVILEGED and user.email and user.email_verified_at and not emailed:
+        # A code a manager showed on screen proves nothing about the inbox; one
+        # that came by email to this address (an invitation) already is the
+        # email step, so that one signs in directly.
+        # Roles with mandatory email sign-in never get a session from a code
+        # alone: the new password is saved and the emailed code is the second
+        # step, exactly as at a normal sign-in (1.47.0).
+        if user.totp_enabled:
+            user.totp_enabled = False
+        user.two_step_method = "email"
+        return _auth._email_sign_in_code(db, user)
     return _auth._signed_in(db, user, request, how="access code")
 
 
@@ -624,3 +665,82 @@ def till_settings(device_id: str, body: TillSettingsIn, db: Session = Depends(ge
     security_event(db, "till_settings", "low", f"{user.name} changed PIN sign-in on {d.name}", every_seconds=0)
     db.commit()
     return {"id": d.id, "quick_login": d.quick_login, "staff_list": d.staff_list, "assigned": sorted(_assigned(d))}
+
+
+# ---- why an activation fails: for owners, managers and IT (1.47.0) -------------
+
+@router.get("/staff-auth/people/{user_id}/activation")
+def activation_status(user_id: str, db: Session = Depends(get_db), viewer: User = Depends(current_user)) -> dict:
+    """Everything the records show about one person's access code, and what to
+    do. Never the code, a hash or a password."""
+    from app.models.ops import SecurityEvent
+    from app.models.people import Employee
+    perms = set(viewer.permission_codes)
+    target = db.get(User, user_id)
+    if not target:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such account.")
+    if not ("staff.manage" in perms or "it.view" in perms or
+            ("hr.manage" in perms and not authpolicy.privileged(target.role))):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners, managers and IT can see this.")
+    record_row = db.scalar(select(Employee).where(Employee.user_id == target.id))
+    codes = db.scalars(select(AuthChallenge).where(AuthChallenge.purpose == "access", AuthChallenge.user_id == target.id)
+                       .order_by(AuthChallenge.created_at.desc()).limit(5)).all()
+    latest = codes[0] if codes else None
+    moment = _now()
+    if latest is None:
+        code_state = "no code issued"
+    elif latest.used_at is None and latest.expires_at > moment:
+        code_state = "current"
+    elif latest.tries >= staffcreds.ACCESS_CODE_TRIES:
+        code_state = "switched off after 5 wrong tries"
+    elif latest.used_at is not None and latest.expires_at > moment and latest.used_at < latest.expires_at:
+        code_state = "used, or replaced by a newer code"
+    else:
+        code_state = "expired" if latest.expires_at <= moment else "used"
+    # Names that point at more than one account.
+    conflicts = []
+    for label, value in (("username", target.username), ("sign-in staff number", target.employee_no),
+                         ("staff-record number", record_row.number if record_row else None)):
+        if value:
+            others = [u for u in staffcreds.accounts_for(db, value) if u.id != target.id]
+            if others:
+                conflicts.append({"identifier": label, "value": value, "also": [u.name for u in others]})
+    failure = db.scalar(select(SecurityEvent).where(SecurityEvent.kind == "access_code_wrong",
+                                                    SecurityEvent.account == f"code:{target.id}")
+                        .order_by(SecurityEvent.at.desc()).limit(1))
+    locked = db.scalar(select(func.count(LoginAttempt.id)).where(LoginAttempt.email == f"code:{target.id}",
+                                                                 LoginAttempt.succeeded.is_(False))) or 0
+    status_word = "active" if target.is_active and not target.archived_at else (
+        "archived" if target.archived_at else "switched off")
+    if status_word != "active":
+        advice = "Restore the account first, then give a new access code."
+    elif target.role_id in ("owner", "it", "manager", "accountant", "analyst"):
+        advice = ("This role signs in with email: send a password reset to the person's confirmed email, or, "
+                  "for a new account, use the emailed invitation.") if target.email else \
+            "Add the person's own email address first; this role signs in with email."
+    elif conflicts:
+        advice = ("The person can sign in with their username"
+                  + (f" @{target.username}" if target.username else "") + ". Give a new access code and "
+                  "use the personal link it shows, which names the account exactly.")
+    elif code_state == "current":
+        advice = "A code is waiting. Make sure the person uses the latest one; giving another cancels it."
+    elif code_state == "no code issued" and not target.must_change_password:
+        advice = "No code needed: the account already has a password. A forgotten password needs a new code."
+    else:
+        advice = "Give a new access code (it cancels any earlier one) and share the personal link it shows."
+    return {
+        "name": target.name, "role": target.role.label, "status": status_word,
+        "username": target.username or "", "sign_in_staff_no": target.employee_no or "",
+        "staff_record_no": record_row.number if record_row else "",
+        "email": "set, confirmed" if target.email and target.email_verified_at else ("set, not confirmed" if target.email else "none"),
+        "code": {"state": code_state,
+                 "issued_at": latest.created_at.isoformat() if latest else None,
+                 "expires_at": latest.expires_at.isoformat() if latest else None,
+                 "wrong_tries": latest.tries if latest else 0,
+                 "issued_by": (latest.created_by or "").replace("email:", "") if latest else "",
+                 "earlier_codes": max(0, len(codes) - 1)},
+        "account_wrong_tries_recent": locked,
+        "latest_failure": {"at": failure.at.isoformat(), "detail": failure.detail} if failure else None,
+        "conflicts": conflicts,
+        "advice": advice,
+    }

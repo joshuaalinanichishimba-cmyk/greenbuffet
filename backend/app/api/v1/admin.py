@@ -110,6 +110,9 @@ def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db),
     if user.role_id == role_id and "roles.manage" not in codes:
         raise HTTPException(status.HTTP_409_CONFLICT, "You cannot remove role management from your own role.")
 
+    # Checked before asking the other owner, so nobody approves a change
+    # that cannot be applied (1.47.0).
+    _refuse_high_trust_without_email(db, role, codes)
     if _role_change_is_critical(role_id, role.permission_codes, codes):
         added = sorted(set(codes) - set(role.permission_codes))
         removed = sorted(set(role.permission_codes) - set(codes))
@@ -124,14 +127,52 @@ def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db),
     return _role_out(role)
 
 
+# Permissions that hand over the business itself: people and roles, security,
+# settings, approving money and pay, closing periods, repairing the system.
+# A role with these may only hold people who sign in with a confirmed email
+# (1.47.0). Everything else, from the till to stock counts, needs no email.
+HIGH_TRUST_PERMISSIONS = frozenset(CRITICAL_PERMISSIONS | {"payroll.pay", "payroll.manage", "accounts.manage",
+                                                          "offline.manage", "books.edit", "journal.post"})
+
+
+def _role_holders(db: Session, role_id: str) -> list[User]:
+    """Everyone who has this role, as their main role or as an extra role."""
+    people = db.scalars(select(User).where(User.is_active.is_(True), User.archived_at.is_(None))).all()
+    return [u for u in people if u.role_id == role_id or role_id in (u.extra_role_ids or "").split(",")]
+
+
+def _refuse_high_trust_without_email(db: Session, role: Role, codes: list[str]) -> None:
+    before = role.permission_codes
+    adding = sorted((set(codes) - set(before or [])) & HIGH_TRUST_PERMISSIONS)
+    from app.services.accounts import two_step_roles
+    # Roles that must sign in with email and a code are already covered: their
+    # people cannot use anything until their email is confirmed.
+    if adding and role.id != "owner" and role.id not in two_step_roles(db):
+        without = [u.name for u in _role_holders(db, role.id) if not (u.email and u.email_verified_at)]
+        if without:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                f"{', '.join(adding)} give access to protected administrative or financial functions, so everyone "
+                f"holding {role.label} must sign in with a confirmed email. These people have no confirmed email: "
+                f"{', '.join(without[:8])}{' and others' if len(without) > 8 else ''}. Give the permission to a "
+                "role whose people sign in with email (such as Manager), or add and confirm their own email first. "
+                "Other permissions can be given to this role without email.")
+
+
 def _apply_role(db: Session, role: Role, codes: list[str], label: str, who: str, who_id: str | None) -> None:
     before = role.permission_codes
-    # Email is not a prerequisite for operational permissions. Privileged
-    # roles still cannot use a staff PIN; mandatory two-step policy is unchanged.
+    # Authentication and permissions are separate (1.47.0). Ordinary
+    # permissions (till, orders, kitchen, clocking, food safety, stock) never
+    # need an email. Only the high-trust ones below do, and only for the
+    # people in the role who have no confirmed email: they are named, so the
+    # owner knows exactly what to do.
+    _refuse_high_trust_without_email(db, role, codes)
     if (role.id == "owner" or set(codes) & authpolicy.PRIVILEGED_PERMISSIONS) and \
             not (role.id == "owner" or set(before or []) & authpolicy.PRIVILEGED_PERMISSIONS):
-        for member in db.scalars(select(User).where(User.role_id == role.id, User.pin_hash != "")).all():
-            staffcreds.clear_pin(member)
+        # A staff PIN is never kept on a role with sensitive permissions.
+        for member in _role_holders(db, role.id):
+            if member.pin_hash:
+                staffcreds.clear_pin(member)
     role.permissions.clear()
     db.flush()
     for code in codes:
@@ -173,6 +214,18 @@ def _names(db: Session, username: str | None, employee_no: str | None, except_id
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
     if username and db.scalar(select(User.id).where(func.lower(User.username) == username, User.id != except_id)):
         raise HTTPException(status.HTTP_409_CONFLICT, "That username is already taken.")
+    from app.models.people import Employee
+    # One name, one person (1.47.0): a username or sign-in number may not be
+    # another person's username, sign-in number or staff-record number.
+    for value in [v for v in (username, employee_no) if v]:
+        clash = db.scalar(select(User.id).where(User.id != except_id, (func.lower(User.username) == value.lower())
+                                                | (func.lower(User.employee_no) == value.lower())))
+        clash = clash or db.scalar(select(Employee.user_id).where(func.lower(Employee.number) == value.lower(),
+                                                                  Employee.user_id.is_not(None),
+                                                                  Employee.user_id != except_id))
+        if clash:
+            raise HTTPException(status.HTTP_409_CONFLICT,
+                                f"{value} is already someone else's username or staff number. Choose another.")
     if employee_no and db.scalar(select(User.id).where(func.lower(User.employee_no) == employee_no.lower(),
                                                        User.id != except_id)):
         raise HTTPException(status.HTTP_409_CONFLICT, "That staff number already has an account.")
@@ -400,6 +453,8 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
             end_sessions(db, target, "suspended", user.name)
         target.is_active = body.is_active
     if role_changed:
+        from app.services import staffrecord
+        staffrecord.follow_role(db, target, before["role"])
         # New permissions take effect on the next sign-in; end the old sessions
         # so nobody keeps powers they no longer have.
         target.token_version = (target.token_version or 0) + 1

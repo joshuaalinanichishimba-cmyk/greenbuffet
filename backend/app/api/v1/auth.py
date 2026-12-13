@@ -348,7 +348,9 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     # An email address, a username or a staff number (1.40.0). Failed tries
     # count against the account however its name was typed.
     _network_locked_out(db, request)
-    user = find_account(db, body.email)
+    from app.services.staffcreds import accounts_for
+    candidates = accounts_for(db, body.email)[:3]
+    user = candidates[0] if candidates else None
     email = sign_in_key(user) if user else body.email.strip().lower()
     _locked_out(db, email)
     # A password is checked even for an address with no account, against a
@@ -359,6 +361,14 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     # a burst of sign-ins used up every connection and other requests failed.
     db.commit()
     ok = verify_password(body.password, stored) and active
+    if not ok and len(candidates) > 1:
+        # A staff number that is also someone else's username or sign-in
+        # number: the password decides which of them this is (1.47.0).
+        for other in candidates[1:]:
+            if other.is_active and verify_password(body.password, other.password_hash):
+                user, ok, email = other, True, sign_in_key(other)
+                _locked_out(db, email)
+                break
     if not ok:
         _failed(db, email, request, "passwords")
         db.commit()

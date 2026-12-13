@@ -146,19 +146,47 @@ def pin_worked(user: User) -> None:
 
 # ---- finding an account ---------------------------------------------------------------
 
-def find_account(db: Session, typed: str) -> User | None:
-    """An email address, a username or a staff number, whatever the letter case."""
+def _clean_identifier(typed: str) -> str:
     value = (typed or "").strip()
-    if not value:
-        return None
-    low = value.lower()
     if value.startswith("@") and "@" not in value[1:]:
         value = value[1:].strip()
-        low = value.lower()
+    return value
+
+
+def accounts_for(db: Session, typed: str) -> list[User]:
+    """Every account the typed name could mean, most specific first (1.47.0).
+
+    An email address means exactly one account. Otherwise a username, the
+    sign-in staff number on the account, or the staff number on the person's
+    staff record (the one shown on their clocking card and payslip). Before
+    1.47.0 only the first two were looked at, and a staff-record number could
+    equal someone else's sign-in number, so the code was checked against the
+    wrong person (see documentation/AUTH-REVIEW-2026-12.md).
+    """
+    value = _clean_identifier(typed)
+    if not value:
+        return []
+    low = value.lower()
     if "@" in value:
-        return db.scalar(select(User).where(func.lower(User.email) == low))
-    return db.scalar(select(User).where(func.lower(User.username) == low)) or \
-        db.scalar(select(User).where(func.lower(User.employee_no) == low))
+        found = db.scalar(select(User).where(func.lower(User.email) == low))
+        return [found] if found else []
+    from app.models.people import Employee
+    out: list[User] = []
+    for stmt in (select(User).where(func.lower(User.username) == low),
+                 select(User).where(func.lower(User.employee_no) == low),
+                 select(User).join(Employee, Employee.user_id == User.id).where(func.lower(Employee.number) == low)):
+        for u in db.scalars(stmt).all():
+            if u not in out:
+                out.append(u)
+    return out
+
+
+def find_account(db: Session, typed: str) -> User | None:
+    """An email address, a username or a staff number, whatever the letter case.
+    When a name could mean more than one account, the most specific match
+    (username, then sign-in number, then staff-record number)."""
+    found = accounts_for(db, typed)
+    return found[0] if found else None
 
 
 def sign_in_key(user: User) -> str:
@@ -225,12 +253,18 @@ def new_access_code(db: Session, user: User, made_by: str, emailed: bool = False
     return f"{raw[:5]}-{raw[5:]}", until
 
 
-def take_access_code(db: Session, user: User | None, code: str) -> AuthChallenge | None:
+def take_access_code(db: Session, user: User | None, code: str, count_tries: bool = True) -> AuthChallenge | None:
     """The code's row, used up, when the code is this person's, current and
     unused; otherwise None.
     Five wrong codes against one person's current code switch it off."""
-    raw = "".join(ch for ch in (code or "").upper() if ch in CODE_ALPHABET)
+    typed = "".join(ch for ch in (code or "").upper() if ch.isalnum())
+    raw = "".join(ch for ch in typed if ch in CODE_ALPHABET)
     if user is None:
+        return None
+    if len(raw) != 10 or raw != typed:
+        # Not the shape of a code (a 0, O, 1, I or L, which codes never
+        # contain, or too short): refused without spending one of the five
+        # tries, so a typing slip cannot switch off the real code.
         return None
     query = select(AuthChallenge).where(
         AuthChallenge.purpose == "access", AuthChallenge.user_id == user.id, AuthChallenge.used_at.is_(None),
@@ -242,7 +276,7 @@ def take_access_code(db: Session, user: User | None, code: str) -> AuthChallenge
         return None
     match = next((c for c in current if hmac.compare_digest(c.value_hash, _digest("access", raw))), None)
     if match is None:
-        for c in current:
+        for c in current if count_tries else []:
             c.tries = (c.tries or 0) + 1
             if c.tries >= ACCESS_CODE_TRIES:
                 c.used_at = now()

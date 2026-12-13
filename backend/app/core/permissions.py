@@ -262,7 +262,8 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     if not has_two_step(user) and two_step_required(db, user) and not any(p in path for p in SETUP_MAY):
         raise HTTPException(
             status.HTTP_428_PRECONDITION_REQUIRED,
-            "Owner accounts must use two-step sign-in. Set it up under Security to carry on.",
+            f"{user.role.label} accounts sign in with email and a code. Confirm your email address "
+            "under My profile, Security to carry on.",
         )
     return user
 

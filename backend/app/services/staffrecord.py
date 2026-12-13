@@ -50,7 +50,11 @@ def next_staff_number(db: Session) -> str:
     number typed in by hand keeps the unique index happy."""
     number = numbered(db, "GB", width=3)
     for _ in range(10_000):
-        if not db.scalar(select(Employee.id).where(Employee.number == number)):
+        # Never a number already on a record, or used as anyone's username or
+        # sign-in staff number (1.47.0): a staff number means one person.
+        if not db.scalar(select(Employee.id).where(func.lower(Employee.number) == number.lower())) and \
+                not db.scalar(select(User.id).where((func.lower(User.employee_no) == number.lower())
+                                                    | (func.lower(User.username) == number.lower()))):
             return number
         number = numbered(db, "GB", width=3)
     raise RuntimeError("No free staff number.")
@@ -109,6 +113,22 @@ def ensure_employee(db: Session, user: User, who: str) -> tuple[Employee | None,
     _sync_sign_in_number(db, user, e)
     record(db, who, "people", "Employee added", f"{e.name}, automatically with their account", e.number)
     return e, "created"
+
+
+def follow_role(db: Session, user: User, old_role_id: str) -> None:
+    """After a role change: the staff record's job and department follow, but
+    only where they still hold the old role's defaults (an owner's own wording
+    is kept). Staff number, pay, attendance and history are untouched."""
+    from app.models.access import Role
+    e = db.scalar(select(Employee).where(Employee.user_id == user.id))
+    if not e:
+        return
+    old = db.get(Role, old_role_id)
+    new = db.get(Role, user.role_id)
+    if new and (not e.job_title or (old and e.job_title == old.label)):
+        e.job_title = new.label[:60]
+    if not e.department or e.department == DEPARTMENT_BY_ROLE.get(old_role_id, ""):
+        e.department = DEPARTMENT_BY_ROLE.get(user.role_id, e.department)
 
 
 def follow_account(db: Session, user: User) -> None:

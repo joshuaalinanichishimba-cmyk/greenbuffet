@@ -69,15 +69,39 @@ async function addUser() {
   }
 }
 
-async function changeRole(user: User, role_id: string) {
+// Changing someone's role (1.47.0): an in-page form, never a browser prompt.
+// Management roles sign in with email, so the person's own address is asked
+// for there; cancelling puts the list back exactly as it was saved.
+const promote = reactive({ user: null as User | null, role_id: '', email: '', saving: false, error: '' })
+const roleLabel = (id: string) => roles.value.find((r) => r.id === id)?.label ?? id
+function changeRole(user: User, role_id: string, select?: HTMLSelectElement) {
   if (role_id === user.role_id) return
-  if (requiresEmail(role_id) && !user.email) {
-    const email = window.prompt("This role requires email sign-in. Enter the employee’s own email address.")?.trim()
-    if (!email) return
-    await patch(user, { role_id, email })
+  if (select) select.value = user.role_id      // shown as saved until it is
+  Object.assign(promote, { user, role_id, email: '', saving: false, error: '' })
+}
+async function confirmRole() {
+  const u = promote.user
+  if (!u) return
+  const needsEmail = requiresEmail(promote.role_id) && !u.email
+  if (needsEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(promote.email.trim())) {
+    promote.error = 'Enter the employee’s own email address. Do not use your own.'
     return
   }
-  await patch(user, { role_id })
+  promote.saving = true
+  promote.error = ''
+  try {
+    await patch(u, needsEmail ? { role_id: promote.role_id, email: promote.email.trim() } : { role_id: promote.role_id })
+    if (error.value) {
+      promote.error = error.value
+      error.value = ''
+      return
+    }
+    promote.user = null
+  } catch (e) {
+    promote.error = e instanceof Error ? e.message : 'Could not change the role.'
+  } finally {
+    promote.saving = false
+  }
 }
 
 async function toggleActive(user: User) {
@@ -202,8 +226,8 @@ function changeEmail(user: User) {
                  spellcheck="false" />
         </label>
         <label class="field">
-          Staff number <span class="muted">(optional)</span>
-          <input v-model="form.employee_no" type="text" placeholder="GB014" autocomplete="off" />
+          Staff number <span class="muted">(leave empty: one is given automatically)</span>
+          <input v-model="form.employee_no" type="text" placeholder="automatic" autocomplete="off" />
         </label>
         <label class="field">
           Role
@@ -241,7 +265,7 @@ function changeEmail(user: User) {
               <select
                 :value="u.role_id"
                 :disabled="busyId === u.id"
-                @change="changeRole(u, ($event.target as HTMLSelectElement).value)"
+                @change="changeRole(u, ($event.target as HTMLSelectElement).value, $event.target as HTMLSelectElement)"
               >
                 <option v-for="r in roles" :key="r.id" :value="r.id">{{ r.label }}</option>
               </select>
@@ -273,6 +297,28 @@ function changeEmail(user: User) {
           </tr>
         </tbody>
       </table>
+    </div>
+  
+    <div v-if="promote.user" class="role-dialog" role="dialog" aria-modal="true" aria-labelledby="role-dialog-title">
+      <form class="card" @submit.prevent="confirmRole">
+        <h3 id="role-dialog-title">Change {{ promote.user.name }}'s role</h3>
+        <p>{{ roleLabel(promote.user.role_id) }} to <b>{{ roleLabel(promote.role_id) }}</b>. Their staff record, staff number,
+          attendance and pay history stay as they are. Their devices are signed out so the new permissions apply.</p>
+        <template v-if="requiresEmail(promote.role_id)">
+          <p class="muted small">{{ roleLabel(promote.role_id) }} accounts sign in with their own email, password and an
+            emailed code, like owners. Any staff PIN is removed.</p>
+          <label v-if="!promote.user.email" class="field">The employee’s own email address
+            <input v-model="promote.email" type="email" required autocomplete="off" placeholder="name@example.com" />
+          </label>
+          <p class="muted small">After saving, they sign in with this email and confirm it with the code sent there; until then
+            they can only finish setting up their account.</p>
+        </template>
+        <p v-if="promote.error" class="error" role="alert">{{ promote.error }}</p>
+        <div class="row">
+          <button class="btn-primary" type="submit" :disabled="promote.saving">{{ promote.saving ? 'Saving…' : 'Change role' }}</button>
+          <button class="btn-quiet" type="button" :disabled="promote.saving" @click="promote.user = null">Cancel</button>
+        </div>
+      </form>
     </div>
   </AppShell>
 </template>
@@ -309,4 +355,6 @@ tbody td { padding-top: 0.75rem; padding-bottom: 0.75rem; }
 @media (min-width: 760px) {
   .add-grid { grid-template-columns: 1.2fr 1.4fr 0.9fr auto; }
 }
+.role-dialog { position: fixed; inset: 0; background: rgba(0, 0, 0, .45); display: grid; place-items: center; padding: 1rem; z-index: 50; }
+.role-dialog .card { max-width: 480px; width: 100%; display: grid; gap: .6rem; }
 </style>

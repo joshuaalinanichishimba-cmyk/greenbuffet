@@ -265,4 +265,12 @@ def sign_in(body: SignInIn, request: Request, response: Response, db: Session = 
     passkey.last_used_at = _now()
     security_event(db, "passkey_used", "low", f"{user.name} signed in with a passkey", account=key,
                    ip=client_ip(request), path=request.url.path, every_seconds=300)
+    from app.services.accounts import PRIVILEGED
+    if user.role_id in PRIVILEGED:
+        # Owner, manager, accountant, business analyst and IT always finish
+        # with the emailed code, even after a passkey (1.47.0): the passkey
+        # stands in for the password, never for the email step.
+        if not (user.email and user.email_verified_at):
+            raise fail(f"Passkey sign-in refused for {user.role.label}: email sign-in not set up")
+        return _auth._email_sign_in_code(db, user)
     return _auth._signed_in(db, user, request, method="passkey", how=f"passkey: {passkey.name}")

@@ -107,6 +107,22 @@ async function giveCode(p: { id: string; name: string }) {
   }
 }
 
+// Why someone cannot activate (1.47.0): only what the records show.
+interface Diagnosis {
+  name: string; role: string; status: string; username: string; sign_in_staff_no: string; staff_record_no: string
+  email: string; advice: string; account_wrong_tries_recent: number
+  code: { state: string; issued_at: string | null; expires_at: string | null; wrong_tries: number; issued_by: string; earlier_codes: number }
+  latest_failure: { at: string; detail: string } | null
+  conflicts: { identifier: string; value: string; also: string[] }[]
+}
+const diagnosis = ref<Diagnosis | null>(null)
+async function diagnose(p: { id: string }) {
+  busy.value = p.id
+  try { diagnosis.value = await api.get<Diagnosis>(`/staff-auth/people/${p.id}/activation`) } catch (e) {
+    fail(e, 'Could not check this account.')
+  } finally { busy.value = '' }
+}
+
 async function resetPin(p: { id: string; name: string }) {
   const check = identity(p.name)
   if (!check) return
@@ -297,6 +313,18 @@ async function copy(text: string) {
           <h2>How each person signs in</h2>
           <input v-model="filter" type="search" placeholder="Find a person" aria-label="Find a person" />
         </div>
+        <section v-if="diagnosis" class="card diag" aria-live="polite">
+          <div class="card-head"><h3>{{ diagnosis.name }}: sign-in check</h3>
+            <button class="btn-quiet btn-small" @click="diagnosis = null">Close</button></div>
+          <p><b>What to do:</b> {{ diagnosis.advice }}</p>
+          <ul class="small">
+            <li>{{ diagnosis.role }} · account {{ diagnosis.status }} · email {{ diagnosis.email }}</li>
+            <li>Signs in as: {{ [diagnosis.username && '@' + diagnosis.username, diagnosis.sign_in_staff_no, diagnosis.staff_record_no && diagnosis.staff_record_no !== diagnosis.sign_in_staff_no ? diagnosis.staff_record_no + ' (staff record)' : ''].filter(Boolean).join(', ') || '—' }}</li>
+            <li>Access code: <b>{{ diagnosis.code.state }}</b><template v-if="diagnosis.code.issued_at"> · given {{ when(diagnosis.code.issued_at) }} by {{ diagnosis.code.issued_by }}, until {{ when(diagnosis.code.expires_at) }} · {{ diagnosis.code.wrong_tries }} wrong tries</template><template v-if="diagnosis.code.earlier_codes"> · {{ diagnosis.code.earlier_codes }} earlier code(s), now cancelled</template></li>
+            <li v-if="diagnosis.latest_failure">Last refusal {{ when(diagnosis.latest_failure.at) }}: {{ diagnosis.latest_failure.detail }}</li>
+            <li v-for="c in diagnosis.conflicts" :key="c.value">Their {{ c.identifier }} {{ c.value }} also matches {{ c.also.join(', ') }}: the code decides which account, but the username is clearest.</li>
+          </ul>
+        </section>
         <p v-if="matching.length > people.length" class="muted small">Showing {{ people.length }} of
           {{ matching.length }}. Search to find someone else.</p>
         <div class="table-wrap">
@@ -314,6 +342,7 @@ async function copy(text: string) {
                 <td class="actions">
                   <template v-if="p.may_reset && p.active && p.id !== session.user.value?.id">
                     <button class="btn-quiet btn-small" :disabled="busy === p.id" @click="giveCode(p)">Access code</button>
+                    <button class="btn-quiet btn-small" :disabled="busy === p.id" @click="diagnose(p)">Why can't they sign in?</button>
                     <button v-if="p.pin_set" class="btn-quiet btn-small" :disabled="busy === p.id" @click="resetPin(p)">Reset PIN</button>
                     <button v-if="p.passkeys" class="btn-quiet btn-small" :disabled="busy === p.id" @click="removePasskeys(p)">Remove passkeys</button>
                   </template>

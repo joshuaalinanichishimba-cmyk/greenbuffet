@@ -576,7 +576,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
       <section v-if="isMe && session.user.value?.two_step_required" class="card home-banner warn">
         <Icon name="shield" :size="22" />
         <div class="text">
-          <b>Owner accounts must use two-step sign-in</b>
+          <b>{{ session.user.value?.role_label }} accounts sign in with email and a code</b>
           <span>Confirm your email address and turn on email codes below. The rest of the system opens once they are on.</span>
         </div>
       </section>

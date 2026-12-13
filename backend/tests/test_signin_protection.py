@@ -324,8 +324,9 @@ def test_the_sign_in_policy_is_the_owners_and_needs_the_password(owner_token):
     body["password"] = OWNER["password"]
     try:
         changed = api("PUT", "/auth/policy", owner_token, json=body).json()
-        # Owners and IT stay in, whatever is sent.
-        assert set(changed["two_step_roles"]) == {"owner", "it", "manager"}
+        # The mandatory roles (owner, IT, manager, accountant, business
+        # analyst since a1bc994) stay in, whatever is sent.
+        assert set(changed["two_step_roles"]) == {"owner", "it", "manager", "accountant", "analyst"}
         assert changed["trust_days"] == 3 and changed["owner_alerts"] == "incidents"
         with SessionLocal() as db:
             from app.services.accounts import two_step_roles
