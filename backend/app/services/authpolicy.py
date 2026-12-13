@@ -60,13 +60,14 @@ EMPLOYEE_NO = re.compile(r"^[A-Za-z0-9][A-Za-z0-9-]{0,19}$")
 def privileged(role: Role | None) -> bool:
     if role is None:
         return True
-    return role.id == "owner" or bool(PRIVILEGED_PERMISSIONS & set(role.permission_codes))
+    from app.services.accounts import PRIVILEGED
+    return role.id in PRIVILEGED or bool(PRIVILEGED_PERMISSIONS & set(role.permission_codes))
 
 
 def email_required(role: Role | None, db: Session | None = None) -> bool:
     """Email is required for roles subject to mandatory email two-step."""
-    from app.services.accounts import two_step_roles
-    return role is None or role.id in (two_step_roles(db) if db is not None else {"owner", "it"})
+    from app.services.accounts import PRIVILEGED, two_step_roles
+    return role is None or role.id in (two_step_roles(db) if db is not None else set(PRIVILEGED))
 
 
 def _ids(db: Session, key: str, default: str) -> set[str] | None:
