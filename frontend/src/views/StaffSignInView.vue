@@ -63,7 +63,7 @@ const SHOW = 100
 const matching = computed(() => {
   const q = filter.value.trim().toLowerCase()
   return (data.value?.people ?? []).filter((p) => !q || [p.name, p.role, p.username, p.employee_no, p.email]
-    .some((v) => v.toLowerCase().includes(q)))
+    .some((v) => (v || '').toLowerCase().includes(q)))
 })
 const people = computed(() => matching.value.slice(0, SHOW))
 const assignFilter = ref('')
@@ -203,6 +203,22 @@ async function saveRules() {
     rules.saving = false
   }
 }
+function activationLink() {
+  const i = issued.value
+  if (!i || !i.account) return ''
+  return 'https://pos.thegreenbuffet.com/activate#' + new URLSearchParams({ account: i.account, code: i.code, staff: '1' }).toString()
+}
+async function shareActivation() {
+  const link = activationLink()
+  if (!link || !issued.value) return
+  const message = 'Green Buffet account setup for ' + issued.value.name + '. Open this private, single-use link to choose your password: ' + link
+  if (navigator.share) {
+    try { await navigator.share({ title: 'Green Buffet account setup', text: message }); return }
+    catch (e) { if (e instanceof Error && e.name === 'AbortError') return }
+  }
+  await copy(link)
+  note.value = 'Activation link copied. Send it privately to the verified employee only.'
+}
 async function copy(text: string) {
   try { await navigator.clipboard.writeText(text) } catch { /* on screen anyway */ }
 }
@@ -226,6 +242,9 @@ async function copy(text: string) {
         password (and PIN). It works once, until {{ when(issued.until) }}. It is not shown again.</p>
       <div class="issued-actions">
         <button class="btn-quiet btn-small" @click="copy(issued.code)">Copy code</button>
+        <button class="btn-quiet btn-small" @click="copy(activationLink())">Copy activation link</button>
+        <button class="btn-quiet btn-small" @click="shareActivation()">Share activation link</button>
+        <p class="muted">Send only to this verified employee. Anyone with the link can use the code. Do not share in a group.</p>
         <button class="btn-quiet btn-small" @click="issued = null">Done</button>
       </div>
     </div>
