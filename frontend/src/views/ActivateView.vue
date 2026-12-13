@@ -33,12 +33,14 @@ const error = ref('')
 // which browsers never send to a server. Read once, then wiped from the
 // address bar so it is not left in history.
 const invited = ref(false)
+const staffLink = ref(false)
 {
   const h = new URLSearchParams(window.location.hash.replace(/^#/, ''))
   if (h.get('code')) {
     account.value = h.get('account') || ''
     code.value = h.get('code') || ''
-    invited.value = true
+    staffLink.value = h.get('staff') === '1'
+    invited.value = !staffLink.value
     history.replaceState(history.state, '', window.location.pathname)
   }
 }
@@ -88,19 +90,19 @@ async function submit() {
 
 <template>
   <AuthLayout title="Set up your account" icon="check"
-              :lead="invited ? 'Your invitation is filled in below. Choose your own password: nobody else will ever know it.'
+              :lead="staffLink ? 'Your employee account and access code are filled in. Choose your own password.' : invited ? 'Your invitation is filled in below. Choose your own password: nobody else will ever know it.'
                 : 'Use the one-time access code your manager gave you, then choose your own password.'"
               :back="{ to: '/login', label: 'Back to sign in' }">
     <form novalidate @submit.prevent="submit">
       <div class="field">
         <label for="account">{{ invited ? 'Email address' : 'Username, staff number or email' }}</label>
         <input id="account" v-model="account" class="in" type="text" autocomplete="username" autocapitalize="off"
-               spellcheck="false" required />
+               spellcheck="false" :readonly="staffLink || invited" required />
       </div>
       <div class="field">
         <label for="code">Access code</label>
         <input id="code" v-model="code" class="in code" type="text" autocomplete="one-time-code" autocapitalize="characters"
-               spellcheck="false" placeholder="ABCDE-FGH23" required />
+               spellcheck="false" :readonly="staffLink || invited" placeholder="ABCDE-FGH23" required />
         <p class="muted-note">Use the latest code issued for your account. It works once, for 24 hours. A new code cancels the old one. If you already set your password, go back to sign in.</p>
       </div>
       <PasswordInput id="new" v-model="next" label="Choose a password" autocomplete="new-password" describedby="rules" />
