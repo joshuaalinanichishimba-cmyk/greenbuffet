@@ -31,7 +31,7 @@ from app.core.permissions import current_user, requires
 from app.core.security import hash_password, password_problem, verify_password
 from app.models.access import LoginAttempt, Role, Setting, User, UserSession
 from app.models.offline import OfflineDevice
-from app.models.staffauth import HelpRequest, PasskeyCredential
+from app.models.staffauth import AuthChallenge, HelpRequest, PasskeyCredential
 from app.schemas.access import LoginOut
 from app.services import authpolicy, staffcreds
 from app.services import offline_pass as op
@@ -319,10 +319,23 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
             problem = staffcreds.pin_problem(body.pin)
             if problem:
                 raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, problem)
-    used = staffcreds.take_access_code(db, user, body.code) if user and user.is_active else None
+    eligible = bool(user and user.is_active and not user.archived_at)
+    used = staffcreds.take_access_code(db, user, body.code) if eligible else None
     if used is None:
         _attempt(db, key, False, request, "access code")
-        security_event(db, "access_code_wrong", "low", "Wrong access code", account=key, ip=client_ip(request),
+        reason = "account not found" if not user else "account inactive" if not eligible else "code mismatch or no current code"
+        if eligible:
+            latest = db.scalar(select(AuthChallenge).where(AuthChallenge.purpose == "access",
+                AuthChallenge.user_id == user.id).order_by(AuthChallenge.created_at.desc()).limit(1))
+            if latest is None:
+                reason = "no code issued"
+            elif latest.tries >= staffcreds.ACCESS_CODE_TRIES:
+                reason = "code invalidated by failed attempts"
+            elif latest.expires_at <= _now():
+                reason = "code expired"
+            elif latest.used_at is not None:
+                reason = "code already used or replaced"
+        security_event(db, "access_code_wrong", "low", f"Activation rejected: {reason}", account=key, ip=client_ip(request),
                        path=request.url.path, every_seconds=60)
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED,
@@ -537,6 +550,9 @@ def give_access_code(user_id: str, body: ResetIn, db: Session = Depends(get_db),
     if not target.is_active:
         raise HTTPException(status.HTTP_409_CONFLICT, "This account is switched off. Restore it first.")
     code, until = staffcreds.new_access_code(db, target, manager.name)
+    # A verified manager has issued a fresh credential. Reset only the old
+    # account-specific activation attempt counter, not password or network limits.
+    db.query(LoginAttempt).filter(LoginAttempt.email == f"code:{target.id}").delete(synchronize_session=False)
     for req in db.scalars(select(HelpRequest).where(HelpRequest.user_id == target.id, HelpRequest.status == "open")).all():
         req.status, req.handled_by, req.handled_at = "done", manager.name, _now()
     record(db, manager.name, "security", "Access code given", f"{target.name}. Identity: {body.identity_check}", target.id)
