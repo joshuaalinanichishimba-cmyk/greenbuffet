@@ -253,7 +253,7 @@ def _actions(db: Session, viewer: User, t: User) -> dict:
         "suspend": staff and not me and not other_owner and t.is_active,
         "restore": (not t.is_active) and ((sec if t.archived_at else staff)),
         "archive": sec and not me and t.role_id != "owner" and not t.archived_at,
-        "reset_password": staff and not me,
+        "reset_password": staff and not me and (t.role_id != "owner" or (viewer.role_id == "owner" and t.is_active and bool(t.email))),
         "revoke_sessions": me or sec,
         "reset_two_step": sec and not me and t.role_id != "owner" and has_two_step(t),
     }
