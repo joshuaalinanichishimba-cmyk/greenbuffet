@@ -170,7 +170,8 @@ def _category(status_code: int, body: str) -> str:
 
 
 def send(db: Session, to: str, subject: str, text: str, purpose: str,
-         attachment: tuple[str, bytes] | None = None) -> EmailMessage:
+         attachment: tuple[str, bytes] | None = None, *, html: str | None = None,
+         reply_to: str = "", footer: str | None = None) -> EmailMessage:
     """Sends one email and logs the attempt with its evidence. Raises
     EmailNotSent. The log keeps who, why and what the provider said: never the
     body, a code, a link or the key."""
@@ -217,18 +218,26 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str,
     message["Subject"] = subject
     message["Message-ID"] = make_msgid(domain=from_address().partition("@")[2] or "greenbuffet.local")
     message["X-Correlation-ID"] = entry.correlation_id
-    message.set_content(text + FOOTER)
-    message.add_alternative(_html(text, subject), subtype="html")
+    # Customer emails (receipts, 1.48.0) bring their own layout and footer:
+    # nothing about the staff system appears in a customer's inbox.
+    plain_footer = FOOTER if footer is None else footer
+    html_body = html or _html(text, subject)
+    if reply_to:
+        message["Reply-To"] = reply_to
+    message.set_content(text + plain_footer)
+    message.add_alternative(html_body, subtype="html")
     if attachment:
         message.add_attachment(attachment[1], maintype="application", subtype="pdf", filename=attachment[0])
     try:
         if mode == "brevo":
             import httpx
             payload = {"sender": {"name": settings.EMAIL_FROM_NAME, "email": from_address()},
-                       "to": [{"email": to}], "subject": subject, "htmlContent": _html(text, subject),
-                       "textContent": text + FOOTER,
+                       "to": [{"email": to}], "subject": subject, "htmlContent": html_body,
+                       "textContent": text + plain_footer,
                        "headers": {"X-Correlation-ID": entry.correlation_id},
                        "tags": [f"gb-{purpose[:20]}"]}
+            if reply_to:
+                payload["replyTo"] = {"email": reply_to}
             if attachment:
                 payload["attachment"] = [{"name": attachment[0], "content": base64.b64encode(attachment[1]).decode("ascii")}]
             r = None

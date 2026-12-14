@@ -99,6 +99,10 @@ class Settings(BaseSettings):
     # accounts and passwords stay separate. Refused in production, and only
     # active when both are set.
     EMAIL_TEST_MODE: bool = False
+    # Background job worker in the server process (1.48.0). On by default
+    # everywhere except the automated tests, which run jobs themselves so
+    # each test sees a predictable state; set to true to run it there too.
+    GB_JOB_WORKER: bool = False
     EMAIL_TEST_RECIPIENT: str = ""
     # In sandbox testing, only mail for these made-up domains (and for the
     # demo accounts) goes to EMAIL_TEST_RECIPIENT. A real person's address is

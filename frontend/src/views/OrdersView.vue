@@ -20,6 +20,8 @@ import { kwacha, kwachaShort, toNgwee } from '../services/money'
 import { session } from '../stores/session'
 import ManagerApproval from '../components/ManagerApproval.vue'
 import DigitalReceiptActions from '../components/DigitalReceiptActions.vue'
+import { saveThermalReceipt } from '../services/receiptPdf'
+import { printDirect, receiptBytes } from '../services/thermal'
 
 interface Row {
   id: string; number: string; placed: string; customer: string; phone: string
@@ -194,6 +196,15 @@ onMounted(() => {
   }, 20000)
 })
 onBeforeUnmount(() => window.clearInterval(timer))
+
+// Reprinting a past receipt (1.48.0): to the receipt printer when one is
+// connected, otherwise the same receipt as a PDF to print. Reprints are
+// recorded when the receipt is opened (?reprint=true); nothing is re-sold.
+async function printThisReceipt() {
+  if (!receipt.value) return
+  if (await printDirect(receiptBytes(receipt.value))) return
+  saveThermalReceipt(receipt.value)
+}
 </script>
 
 <template>
@@ -289,7 +300,8 @@ onBeforeUnmount(() => window.clearInterval(timer))
           <div v-if="receipt.change_ngwee"><dt>Change</dt><dd>{{ kwacha(receipt.change_ngwee) }}</dd></div>
           <div v-if="receipt.vat_ngwee"><dt>VAT included</dt><dd>{{ kwacha(receipt.vat_ngwee) }}</dd></div>
         </dl>
-        <DigitalReceiptActions v-if="receiptOrderId && session.can('pos.use')" :key="receiptOrderId" :receipt="receipt" :order-id="receiptOrderId" />
+        <DigitalReceiptActions v-if="receiptOrderId && session.can('pos.use')" :key="receiptOrderId" :receipt="receipt" :order-id="receiptOrderId"
+                               @print="printThisReceipt" />
       </section>
     </div>
 

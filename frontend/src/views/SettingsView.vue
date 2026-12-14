@@ -242,13 +242,33 @@ function when(iso: string) {
       </section>
 
       <section v-if="session.user.value?.role_id === 'owner'" class="card set">
-        <h2>Digital receipts</h2>
-        <p class="muted">Control the delivery methods available at the till. Changes apply to new receipt links; existing links keep their original expiry.</p>
-        <label class="switch"><input type="checkbox" :checked="values['receipt.whatsapp_enabled'] === 'true'" :disabled="!mayEdit" @change="values['receipt.whatsapp_enabled'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Allow WhatsApp receipts</label>
+        <h2>Receipt &amp; Communication Settings</h2>
+        <p class="muted">How customers get their receipt: a QR code on the till straight after payment, an email
+          when they ask, or a printed copy. The business name, address, phone, email and TPIN above are printed
+          on every receipt. Only owners can change these.</p>
+        <label class="switch"><input type="checkbox" :checked="values['receipt.qr_enabled'] !== 'false'" :disabled="!mayEdit" @change="values['receipt.qr_enabled'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Show the receipt QR code after payment</label>
         <label class="switch"><input type="checkbox" :checked="values['receipt.email_enabled'] === 'true'" :disabled="!mayEdit" @change="values['receipt.email_enabled'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Allow email receipts</label>
-        <label class="field">Receipt link validity (days)
-          <input v-model="values['receipt.link_days']" type="text" inputmode="numeric" :disabled="!mayEdit" />
-          <small class="muted">Choose 1–30 days. Printing is not affected.</small>
+        <label class="switch"><input type="checkbox" :checked="values['receipt.show_logo'] !== 'false'" :disabled="!mayEdit" @change="values['receipt.show_logo'] = ($event.target as HTMLInputElement).checked ? 'true' : 'false'" /> Show the logo on digital and PDF receipts</label>
+        <div class="grid-2">
+          <label class="field">Printing paper size
+            <select v-model="values['receipt.paper']" :disabled="!mayEdit">
+              <option value="80mm">80 mm receipt roll</option>
+              <option value="58mm">58 mm receipt roll</option>
+              <option value="a4">A4 paper</option>
+            </select>
+          </label>
+          <label class="field">Receipt link validity (days)
+            <input v-model="values['receipt.link_days']" type="text" inputmode="numeric" :disabled="!mayEdit" />
+            <small class="muted">1–365 days. New links only; printing is not affected.</small>
+          </label>
+        </div>
+        <label class="field">Thank-you message
+          <input v-model="values['receipt.thank_you']" type="text" maxlength="160" :disabled="!mayEdit" />
+        </label>
+        <label class="field">Reply-to address for receipt emails
+          <input v-model="values['email.reply_to']" type="email" :disabled="!mayEdit" placeholder="Leave empty to use the business email" />
+          <small class="muted">When a customer replies to a receipt email, it goes here. Receipts are sent from the
+            restaurant's verified sender address, set up by IT.</small>
         </label>
       </section>
 

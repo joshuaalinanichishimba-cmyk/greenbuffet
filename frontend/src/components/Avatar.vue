@@ -17,8 +17,31 @@ const props = withDefaults(defineProps<{
 }>(), { size: 36, status: null, photoId: null, userId: '', suspended: false })
 
 const url = ref('')
-const cache = (window as unknown as { __gbPhotos?: Map<string, string> })
+const cache = (window as unknown as { __gbPhotos?: Map<string, string>; __gbPhotoLoads?: Map<string, Promise<string>> })
 cache.__gbPhotos ??= new Map()
+// One download per photo, however many avatars of that person are on screen
+// at once, and a photo that is not there (404) is not asked for again on
+// every page. Production logged five requests for one photo in a second
+// after the server woke, each competing for its small CPU (1.48.0).
+cache.__gbPhotoLoads ??= new Map()
+
+function fetchPhoto(key: string, userId: string): Promise<string> {
+  const loads = cache.__gbPhotoLoads!
+  const running = loads.get(key)
+  if (running) return running
+  const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+  const p = fetch(`${base}/profile/photo/${userId}`, { headers: authHeaders() })
+    .then(async (r) => {
+      if (r.status === 404) return ''                 // remembered: no photo
+      if (!r.ok) { loads.delete(key); return '' }     // signed out, offline: try again later
+      const made = URL.createObjectURL(await r.blob())
+      cache.__gbPhotos!.set(key, made)
+      return made
+    })
+    .catch(() => { loads.delete(key); return '' })
+  loads.set(key, p)
+  return p
+}
 
 async function load() {
   url.value = ''
@@ -29,16 +52,8 @@ async function load() {
     url.value = held
     return
   }
-  const base = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
-  try {
-    const r = await fetch(`${base}/profile/photo/${props.userId}`, { headers: authHeaders() })
-    if (!r.ok) return
-    const made = URL.createObjectURL(await r.blob())
-    cache.__gbPhotos!.set(key, made)
-    url.value = made
-  } catch {
-    /* initials stay */
-  }
+  const made = await fetchPhoto(key, props.userId)
+  if (made && `${props.userId}:${props.photoId}` === key) url.value = made   // initials stay otherwise
 }
 
 const initials = () => (props.name || '?').split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('')

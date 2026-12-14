@@ -20,17 +20,15 @@ export function thermalReceiptPdf(r: Receipt): File {
   }
   const rule = () => line('-'.repeat(cols))
   line(r.business, true, true)
-  line('DIGITAL SALES RECEIPT', true, true)
   if (r.address) line(r.address, false, true)
   if (r.phone) line('Tel: ' + r.phone, false, true)
   if (r.tpin) line('TPIN: ' + r.tpin, false, true)
   rule()
   line('SALES RECEIPT', true, true)
-  line('Order / receipt: ' + r.number)
+  line('Receipt No: ' + r.number)
   line(r.at)
   line(r.order_type)
-  line('Status: ' + r.status.toUpperCase())
-  if (r.served_by) line('Served by: ' + r.served_by)
+  line('Status: ' + (r.status === 'paid' ? 'PAID' : r.status.toUpperCase()))
   rule()
   pair('ITEM', 'AMOUNT', true)
   for (const item of r.lines) {
@@ -51,8 +49,8 @@ export function thermalReceiptPdf(r: Receipt): File {
     pair('Including VAT', kwacha(r.total_ngwee))
   }
   rule()
-  line(r.footer || 'Thank you for dining with Green Buffet.', false, true)
-  line('We look forward to serving you again.', false, true)
+  if (r.footer) line(r.footer, false, true)
+  line(r.thank_you || 'Thank you for choosing Green Buffet. We look forward to serving you again!', false, true)
   const font = Math.min(8, (width - 2 * margin) / (cols * .6))
   const step = font + 3
   const height = rows.length * step + 2 * margin + 5

@@ -5,6 +5,7 @@ receipt footer can change without a new release — and the receipt reads them
 rather than carrying them in Python.
 """
 import json
+import re
 import os
 import shutil
 import subprocess
@@ -69,9 +70,16 @@ BUSINESS_KEYS = {
     "business_vat_number": "",
     "vat_rate": "16",
     "receipt_footer": "Thank you. Prices include VAT.",
-    "receipt.whatsapp_enabled": "true",
+    # Kept so an old saved value is not "unknown"; WhatsApp receipts were removed in 1.48.0.
+    "receipt.whatsapp_enabled": "false",
     "receipt.email_enabled": "true",
-    "receipt.link_days": "7",
+    "receipt.link_days": "30",
+    # Receipt & communication (1.48.0)
+    "receipt.qr_enabled": "true",
+    "receipt.show_logo": "true",
+    "receipt.thank_you": "Thank you for choosing Green Buffet. We look forward to serving you again!",
+    "receipt.paper": "80mm",
+    "email.reply_to": "",
     "service_note": "",
     # The demo's Settings screen: social handle, WhatsApp line, the topping
     # charge, the kitchen's base time, the stamp card, and opening hours.
@@ -141,7 +149,7 @@ OPTIONAL_NUMBERS = {
 
 # Numbers that must stay numbers, with the range that makes sense for each.
 WHOLE_NUMBERS = {
-    "receipt.link_days": (1, 30),
+    "receipt.link_days": (1, 365),
     "service.prep_minutes": (1, 120),
     "loyalty.stamps_needed": (1, 50),
     "menu.topping_charge_ngwee": (0, 100_000),
@@ -231,7 +239,16 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
     if "business_tpin" in body.values and body.values["business_tpin"].strip() \
             and not body.values["business_tpin"].strip().isdigit():
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "A TPIN is digits only.")
-    for flag in ("loyalty.enabled", "signin.show_accounts", "tax.vat_registered", "receipt.whatsapp_enabled", "receipt.email_enabled"):
+    if "receipt.paper" in body.values and body.values["receipt.paper"] not in ("58mm", "80mm", "a4"):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Paper size must be 58mm, 80mm or a4.")
+    for key in ("email.reply_to", "business_email"):
+        value = body.values.get(key, "").strip()
+        if value and not re.fullmatch(r"[^\s@<>]+@[^\s@<>]+\.[A-Za-z]{2,}", value):
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{key} must be an email address, or empty.")
+    if len(body.values.get("receipt.thank_you", "")) > 160:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "The thank-you message is limited to 160 characters.")
+    for flag in ("loyalty.enabled", "signin.show_accounts", "tax.vat_registered", "receipt.whatsapp_enabled",
+                 "receipt.email_enabled", "receipt.qr_enabled", "receipt.show_logo"):
         if flag in body.values and body.values[flag] not in ("true", "false"):
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"{flag} must be true or false.")
 
@@ -247,8 +264,9 @@ def write_settings(body: SettingsIn, db: Session = Depends(get_db), user: User =
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "payroll.dual_approval must be true or false.")
 
     current = business_settings(db)
-    if any(k.startswith("receipt.") and current.get(k) != v.strip() for k, v in body.values.items()) and user.role.id != "owner":
-        raise HTTPException(403, "Only owners can change receipt delivery settings.")
+    if any((k.startswith("receipt.") or k.startswith("email.")) and current.get(k) != v.strip()
+           for k, v in body.values.items()) and user.role.id != "owner":
+        raise HTTPException(403, "Only owners can change receipt and email settings.")
     controls = {k: v.strip() for k, v in body.values.items() if k in CONTROL_KEYS and current.get(k) != v.strip()}
     if controls:
         from fastapi.responses import JSONResponse

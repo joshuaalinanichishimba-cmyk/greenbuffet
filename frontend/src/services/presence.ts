@@ -29,8 +29,15 @@ function onTouch() {
 
 const EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const
 
+let beating = false
+let firstBeat: number | undefined
+
 async function beat() {
   if (!getToken() || !session.signedIn.value) return
+  // Never two at once: a slow answer on a waking server is not a reason to
+  // send another (production saw six in one second, 1.48.0).
+  if (beating) return
+  beating = true
   const active = touched
   touched = false
   try {
@@ -46,6 +53,8 @@ async function beat() {
     // 0 = the server could not be reached at all.
     session.connected.value = status !== 0
     touched = touched || active
+  } finally {
+    beating = false
   }
   maybeLock()
 }
@@ -94,12 +103,15 @@ export function startPresence(path: () => string) {
   window.addEventListener('online', onShow)
   lastTouch = Date.now()
   touched = true
-  beat()
+  // The first one waits a few seconds, so the screen's own data loads
+  // first instead of queueing behind it on a small server (1.48.0).
+  firstBeat = window.setTimeout(beat, 4_000)
   timer = window.setInterval(beat, BEAT_MS)
 }
 
 export function stopPresence() {
   window.clearInterval(timer)
+  window.clearTimeout(firstBeat)
   for (const e of EVENTS) window.removeEventListener(e, onTouch)
   window.removeEventListener('pagehide', onHide)
   document.removeEventListener('visibilitychange', onShow)

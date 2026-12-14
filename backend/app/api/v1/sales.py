@@ -1079,6 +1079,10 @@ def _receipt_data(db: Session, found: Order) -> dict:
         "change_ngwee": sum(p.change_ngwee or 0 for p in found.payments),
         "footer": business["receipt_footer"] if found.vat_ngwee
                   else business["receipt_footer"].replace("Prices include VAT.", "").strip(),
+        # How the till prints it (1.48.0): set by the owners in Settings.
+        "paper": business.get("receipt.paper", "80mm"),
+        "thank_you": business.get("receipt.thank_you", ""),
+        "email": business.get("business_email", ""),
     }
 
 
@@ -1099,111 +1103,137 @@ class ShareReceiptIn(BaseModel):
     email: EmailStr | None = None
 
 
-@router.post("/orders/{order_id}/receipt/share")
-def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get_db),
-                  user: User = Depends(can_sell)):
-    if not body.consent:
-        raise HTTPException(422, "Customer consent is required.")
-    found = db.scalar(select(Order).where(Order.id == order_id).with_for_update())
+def _receipt_order(db: Session, order_id: str, user: User) -> Order:
+    found = db.get(Order, order_id)
     if not found:
         raise HTTPException(404, "Order not found.")
     if "orders.cancel" not in user.permission_codes:
         if not found.shift or found.shift.opened_by_id != user.id:
             raise HTTPException(403, "Only your own till receipts can be shared.")
-    if not _receipt_payment_confirmed(found):
-        raise HTTPException(409, "Only fully confirmed, unrefunded payments may be shared.")
+    return found
+
+
+@router.post("/orders/{order_id}/receipt/share")
+def share_receipt(order_id: str, body: ShareReceiptIn, db: Session = Depends(get_db),
+                  user: User = Depends(can_sell)):
+    """Kept for screens from before 1.48.0. WhatsApp receipts were removed;
+    an email is now queued (see /receipt/email)."""
+    if not body.consent:
+        raise HTTPException(422, "Customer consent is required.")
+    if not body.email:
+        raise HTTPException(410, "WhatsApp receipts were removed. Show the QR code, or send the receipt by email.")
+    return email_receipt(order_id, EmailReceiptIn(email=str(body.email), consent=True), db, user)
+
+
+@router.post("/orders/{order_id}/receipt/qr")
+def receipt_qr(order_id: str, db: Session = Depends(get_db), user: User = Depends(can_sell)):
+    """The link the receipt QR code holds, shown on the till straight after
+    payment (1.48.0). The same link comes back while it is good; nothing
+    here sends anything to anyone."""
+    from app.services import receipts
     from app.api.v1.settings_api import business_settings
-    receipt_settings = business_settings(db)
-    channel = "email" if body.email else "whatsapp"
-    if receipt_settings[f"receipt.{channel}_enabled"] != "true":
-        raise HTTPException(403, "This receipt delivery method is disabled by the owners.")
-    days = max(1, min(30, int(receipt_settings["receipt.link_days"])))
-    now = datetime.now(timezone.utc)
-    recent = db.scalar(select(func.count(ReceiptShare.id)).where(
-        ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5)))
-    if recent >= 5:
-        raise HTTPException(429, "Too many receipt links. Try again in five minutes.")
-    saved = db.get(DigitalReceipt, order_id)
-    if saved is None:
-        snapshot = _receipt_data(db, found)
-        snapshot.pop("customer", None)
-        for item in snapshot["lines"]:
-            item.pop("note", None)
-        for payment in snapshot["payments"]:
-            payment.pop("reference", None)
-        saved = DigitalReceipt(order_id=order_id, snapshot=json.dumps(snapshot), created_by=user.name)
-        db.add(saved)
-        db.flush()
-    if body.email:
-        if len(str(body.email)) > 160:
-            raise HTTPException(422, "Email address is too long.")
-        from app.services import email as mail
-        # A customer receipt goes only through a real provider (or the test
-        # file sink on a test machine), never while sandbox redirection is on.
-        mode = settings.EMAIL_MODE.lower()
-        sandbox = settings.EMAIL_TEST_MODE or bool(settings.email_test_recipient)
-        if not mail.configured() or sandbox or mode not in ("brevo", "smtp", "file"):
-            raise HTTPException(503, "Receipt email is not available on this server yet. Use WhatsApp, or print.")
-        from app.services.digital_receipt_pdf import make_pdf
-        pdf = make_pdf(json.loads(saved.snapshot))
-    token = secrets.token_urlsafe(32)
-    share = ReceiptShare(order_id=order_id, token_digest=hashlib.sha256(token.encode()).hexdigest(),
-                         expires_at=now + timedelta(days=days), actor_id=user.id,
-                         channel="email" if body.email else "whatsapp", created_by=user.name,
-                         delivery_state="processing" if body.email else "prepared")
-    db.add(share)
-    db.flush()
-    record(db, user.name, "sales", "Receipt link created", found.number, found.number)
-    link = settings.APP_URL.rstrip("/") + "/api/v1/sales/receipt-link/" + token
-    if body.email:
-        from app.models.access import EmailMessage
-        # Persist the attempt before contacting the provider. A repeat request
-        # for the same recipient within five minutes cannot send another email.
-        duplicate = db.scalar(select(ReceiptShare.id).join(EmailMessage, ReceiptShare.email_message_id == EmailMessage.id).where(
-            ReceiptShare.order_id == order_id, ReceiptShare.created_at >= now - timedelta(minutes=5),
-            func.lower(EmailMessage.to) == str(body.email).lower(),
-            ReceiptShare.delivery_state.notin_(["failed", "skipped", "rejected", "bounced", "invalid"])))
-        pending = db.scalar(select(ReceiptShare.id).where(ReceiptShare.order_id == order_id,
-            ReceiptShare.id != share.id, ReceiptShare.channel == "email", ReceiptShare.delivery_state.in_(["processing", "unknown"]),
-            ReceiptShare.created_at >= now - timedelta(minutes=5)))
-        if duplicate or pending:
-            db.rollback()
-            raise HTTPException(409, "A recent receipt email already exists or is being processed.")
-        db.commit()
-        try:
-            entry = mail.send(db, str(body.email), f"Your Green Buffet receipt - {found.number}",
-                f"Thank you for choosing The Green Buffet. Your receipt {found.number} is attached.\nView your receipt: {link}\nThis link expires in {days} day(s).",
-                "receipt", attachment=(f"GreenBuffet-Receipt-{found.number}.pdf", pdf))
-            share.email_message_id = entry.id
-            share.delivery_state = "accepted" if entry.delivery == "accepted" else entry.delivery
-        except mail.EmailNotSent:
-            share.delivery_state = "unknown"
-            # Preserve the link if the provider may already have accepted the email.
-            db.commit()
-            raise HTTPException(502, "Email acceptance could not be confirmed. Check delivery history before retrying.")
-        db.commit()
-        return {"delivery": share.delivery_state, "expires_at": share.expires_at}
+    found = _receipt_order(db, order_id, user)
+    if business_settings(db).get("receipt.qr_enabled", "true") == "false":
+        raise HTTPException(403, "QR receipts are switched off in Settings.")
+    try:
+        out = receipts.qr_link(db, found, user.id, user.name)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc))
     db.commit()
-    return {"url": link, "expires_at": share.expires_at}
+    return out
+
+
+class EmailReceiptIn(BaseModel):
+    email: str = Field(max_length=160)
+    consent: bool
+    resend: bool = False
+
+
+@router.post("/orders/{order_id}/receipt/email")
+def email_receipt(order_id: str, body: EmailReceiptIn, db: Session = Depends(get_db),
+                  user: User = Depends(can_sell)):
+    """Queues the receipt email and answers at once; the cashier carries on
+    while it is sent in the background (1.48.0). Pressing Send twice does
+    not send twice."""
+    from app.services import receipts
+    from app.services import jobs as jobq
+    from app.services import email as mail
+    from app.api.v1.settings_api import business_settings
+    if not body.consent:
+        raise HTTPException(422, "Please confirm the customer asked for the receipt.")
+    found = _receipt_order(db, order_id, user)
+    if business_settings(db).get("receipt.email_enabled", "true") != "true":
+        raise HTTPException(403, "Email receipts are switched off in Settings.")
+    if not mail.configured() or settings.EMAIL_TEST_MODE or settings.email_test_recipient \
+            or settings.EMAIL_MODE.lower() not in ("brevo", "smtp", "file"):
+        raise HTTPException(503, "Email receipts are not available right now. Show the QR code, or print.")
+    try:
+        job, created = receipts.queue_email(db, found, body.email, user.name, resend=body.resend,
+                                            actor_id=user.id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc))
+    except PermissionError as exc:
+        raise HTTPException(429, str(exc))
+    if created:
+        record(db, user.name, "sales", "Receipt email requested" + (" again" if body.resend else ""),
+               found.number, found.number)
+    db.commit()
+    return {"status": job.status, "label": jobq.LABELS.get(job.status, job.status), "created": created,
+            "message": "Receipt queued for delivery." if created
+            else "This receipt is already on its way to that address."}
+
+
+def _delivery_label(job, message) -> str:
+    if job.status != "done":
+        if job.status == "failed" and job.last_error in ("invalid", "bounced", "provider_rejected"):
+            return "Bounced"
+        return {"queued": "Queued", "processing": "Processing", "retrying": "Retrying",
+                "failed": "Failed", "cancelled": "Cancelled"}.get(job.status, job.status)
+    state = (message.delivery if message else "") or ""
+    if state == "delivered":
+        return "Delivered"
+    if state in ("bounced", "blocked", "invalid", "spam"):
+        return "Bounced"
+    if state == "failed":
+        return "Failed"
+    return "Sent"
+
+
+@router.get("/orders/{order_id}/receipt/deliveries")
+def receipt_deliveries(order_id: str, db: Session = Depends(get_db), user: User = Depends(can_sell)):
+    """Emailed receipts for this sale and where each one is (1.48.0).
+    "Sent" means the email provider accepted it; "Delivered" only once the
+    provider reports delivery. Addresses are masked unless you manage sales."""
+    from app.models.jobs import BackgroundJob
+    from app.models.access import EmailMessage
+    from app.services import email as mail
+    _receipt_order(db, order_id, user)
+    full = "orders.cancel" in user.permission_codes
+    out = []
+    for job in db.scalars(select(BackgroundJob).where(BackgroundJob.kind == "receipt_email",
+                                                      BackgroundJob.ref == order_id)
+                          .order_by(BackgroundJob.created_at.desc()).limit(50)).all():
+        message = db.get(EmailMessage, job.result_ref) if job.result_ref else None
+        if message is not None and message.delivery not in mail.FINAL:
+            try:
+                mail.check_delivery(db, message)
+            except Exception:
+                pass
+        address = message.to if message else json.loads(job.payload or "{}").get("email", "")
+        if not full and "@" in address:
+            address = address[:1] + "***@" + address.rsplit("@", 1)[-1]
+        out.append({"id": job.id, "status": _delivery_label(job, message), "recipient": address,
+                    "requested_at": job.created_at, "requested_by": job.requested_by, "attempts": job.attempts,
+                    "failure": job.last_error if full else "", "sent_at": message.at if message else None})
+    db.commit()
+    return out
 
 
 @router.get("/receipt-link/{token}", include_in_schema=False)
-def public_receipt(token: str, db: Session = Depends(get_db)):
-    if not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
-        raise HTTPException(404, "Receipt unavailable.")
-    share = db.scalar(select(ReceiptShare).where(
-        ReceiptShare.token_digest == hashlib.sha256(token.encode()).hexdigest(),
-        ReceiptShare.revoked_at.is_(None), ReceiptShare.expires_at > datetime.now(timezone.utc)))
-    saved = db.get(DigitalReceipt, share.order_id) if share else None
-    order = db.get(Order, saved.order_id) if saved else None
-    if not order or not _receipt_payment_confirmed(order):
-        raise HTTPException(404, "Receipt unavailable.", headers={"Cache-Control": "private, no-store"})
-    from app.services.digital_receipt_pdf import make_pdf
-    return Response(make_pdf(json.loads(saved.snapshot)), media_type="application/pdf", headers={
-        "Cache-Control": "private, no-store", "X-Robots-Tag": "noindex, nofollow, noarchive",
-        "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff",
-        "Content-Disposition": 'inline; filename="GreenBuffet-Receipt.pdf"',
-    })
+def public_receipt(token: str, request: Request, db: Session = Depends(get_db)):
+    """Links sent before 1.48.0 opened the PDF directly; they still do."""
+    from app.api.v1.receipts_public import receipt_pdf_response
+    return receipt_pdf_response(db, token, request)
 
 
 @router.get("/orders/{order_id}/receipt/shares")

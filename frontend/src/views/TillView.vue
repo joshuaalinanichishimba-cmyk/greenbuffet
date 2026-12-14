@@ -1312,6 +1312,7 @@ function startNextOrder() {
             Print the receipt for the customer and the ticket for the kitchen: the kitchen screen only
             sees this order once the connection is back.
           </p>
+          <p class="muted">Digital receipt will be available when the connection returns.</p>
           <div class="row">
             <button class="btn-primary" @click="printReceipt">Print the receipt</button>
             <button class="btn-quiet" @click="printOffline(offlineReceipt, 'ticket')">Print the kitchen ticket</button>
@@ -1320,16 +1321,11 @@ function startNextOrder() {
         </section>
 
         <section v-else-if="receipt" class="panel done">
-          <b>{{ receipt.number }} paid</b>
-          <p class="muted">
-            {{ kwacha(receipt.total_ngwee) }} ·
-            {{ receipt.payments.filter((p) => !p.is_refund).map((p) => p.label).join(' + ') }}
-            <template v-if="receipt.change_ngwee">· change {{ kwacha(receipt.change_ngwee) }}</template>
-          </p>
-          <DigitalReceiptActions v-if="placed" :receipt="receipt" :order-id="placed.id" />
-          <div class="row">
+          <DigitalReceiptActions v-if="placed" :receipt="receipt" :order-id="placed.id" show-next
+                                 @print="printReceipt" @next="startNextOrder" />
+          <div v-else class="row">
             <button class="btn-quiet" @click="printReceipt">Print receipt</button>
-            <button class="btn-primary" @click="startNextOrder">Skip / next order</button>
+            <button class="btn-primary" @click="startNextOrder">Next order</button>
           </div>
         </section>
 
@@ -1664,14 +1660,14 @@ function startNextOrder() {
       <p class="footer">Taken offline. Not on the kitchen screen until the till reconnects.</p>
     </div>
 
-    <div v-if="receipt && printMode === 'receipt'" class="print-only receipt">
+    <div v-if="receipt && printMode === 'receipt'" class="print-only receipt" :class="'paper-' + (receipt.paper || '80mm')">
       <h2>{{ receipt.business }}</h2>
-      <p>{{ receipt.address }}<br />{{ receipt.phone }}<template v-if="receipt.tpin"><br />TPIN {{ receipt.tpin }}</template></p>
+      <p>{{ receipt.address }}<br />{{ receipt.phone }}<template v-if="receipt.email"><br />{{ receipt.email }}</template><template v-if="receipt.tpin"><br />TPIN {{ receipt.tpin }}</template></p>
+      <p><b>SALES RECEIPT</b></p>
       <p>
-        {{ receipt.number }}<br />
+        Receipt No: {{ receipt.number }}<br />
         {{ receipt.at }}<br />
-        {{ receipt.order_type }}<template v-if="receipt.customer"> · {{ receipt.customer }}</template><br />
-        Served by {{ receipt.served_by }}
+        {{ receipt.order_type }}<template v-if="receipt.customer"> · {{ receipt.customer }}</template>
       </p>
       <table>
         <tbody>
@@ -1695,7 +1691,7 @@ function startNextOrder() {
           </tr>
           <tr class="grand"><td>TOTAL</td><td class="r">{{ kwacha(receipt.total_ngwee, false) }}</td></tr>
           <tr v-for="(p, i) in receipt.payments" :key="i">
-            <td>{{ p.is_refund ? 'Refund' : p.label }}<small v-if="p.reference"><br />{{ p.reference }}</small></td>
+            <td>{{ p.is_refund ? 'Refund' : p.label }}</td>
             <td class="r">{{ kwacha(p.amount_ngwee, false) }}</td>
           </tr>
           <tr v-if="receipt.change_ngwee">
@@ -1704,7 +1700,8 @@ function startNextOrder() {
           <tr v-if="receipt.vat_ngwee"><td>VAT included</td><td class="r">{{ kwacha(receipt.vat_ngwee, false) }}</td></tr>
         </tbody>
       </table>
-      <p class="footer">{{ receipt.footer }}</p>
+      <p><b>{{ receipt.status === 'paid' ? 'PAID' : receipt.status.toUpperCase() }}</b></p>
+      <p class="footer"><template v-if="receipt.footer">{{ receipt.footer }}<br /></template>{{ receipt.thank_you || 'Thank you for choosing Green Buffet. We look forward to serving you again!' }}</p>
     </div>
   </AppShell>
 </template>
@@ -1820,6 +1817,11 @@ function startNextOrder() {
 @media print {
   .screen-only { display: none !important; }
   .print-only { display: block; font-family: 'Courier New', monospace; width: 72mm; color: #000; background: #fff; }
+  /* Paper sizes chosen in Settings (1.48.0): 58 mm and 80 mm thermal rolls, or A4. */
+  .print-only.paper-58mm { width: 48mm; }
+  .print-only.paper-58mm .receipt, .print-only.paper-58mm table { font-size: 0.7rem; }
+  .print-only.paper-a4 { width: 120mm; margin: 12mm auto; font-family: Arial, Helvetica, sans-serif; }
+  .print-only.paper-a4 table, .print-only.paper-a4 p { font-size: 0.95rem !important; }
   .print-only * { color: #000 !important; }
   .receipt h2 { text-align: center; margin: 0 0 0.3rem; font-size: 1.1rem; }
   .receipt p { margin: 0.3rem 0; font-size: 0.78rem; text-align: center; }

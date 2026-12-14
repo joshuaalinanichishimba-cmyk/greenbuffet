@@ -47,8 +47,16 @@ logging.getLogger("uvicorn.access").addFilter(_HideSecretsInUrls())
 async def _lifespan(_app: FastAPI):
     from app.core.database import limit_statement_time
     limit_statement_time(settings.DB_STATEMENT_TIMEOUT_MS)
+    # Background jobs (receipt emails, 1.48.0): one worker per server
+    # process; it waits until start-up has finished, then works through
+    # whatever is due, including anything left from before a restart.
+    from app.services import jobs
+    jobs.handlers_loaded()
+    if settings.ENVIRONMENT != "test" or settings.GB_JOB_WORKER:
+        jobs.start_worker()
     async for _ in _start_checks(_app):
         yield
+    jobs.stop_worker()
 
 
 async def _start_checks(_app: FastAPI):
@@ -263,7 +271,7 @@ async def still_starting(request, call_next):
     health check answers for itself (it reports "starting")."""
     from app.core import readiness
     path = request.url.path
-    if not readiness.is_ready() and path.startswith("/api/") and not path.endswith("/health"):
+    if not readiness.is_ready() and path.startswith("/api/") and not (path.endswith("/health") or path.endswith("/health/live") or path.endswith("/health/ready")):
         from fastapi.responses import JSONResponse
         state = readiness.state()
         if state["state"] == "failed":
@@ -374,3 +382,10 @@ def root() -> dict:
         "docs": "/docs",
         "health": "/api/v1/health",
     }
+
+
+# When the code finished loading: with readiness.PROCESS_STARTED this shows
+# IT how long loading took on the hosted server's small CPU (1.48.0).
+from app.core import readiness as _readiness  # noqa: E402
+_readiness.APP_LOADED = __import__("time").time()
+

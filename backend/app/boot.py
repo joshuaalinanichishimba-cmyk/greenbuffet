@@ -143,10 +143,13 @@ def _archive_sample_accounts() -> None:
 
 def run_tasks() -> None:
     started = time.monotonic()
+    timings: list[tuple[str, float]] = []
     from app import (bootstrap_owner, demo_public, migrate, recover_owner, retire_authenticator,
                      rotate_shared_password)
     try:
+        t = time.monotonic()
         _quiet(migrate.main)
+        timings.append(("database update", time.monotonic() - t))
     except Exception as exc:
         log.exception("Start-up stopped: the database could not be brought up to date.")
         readiness.failed(f"database update failed: {type(exc).__name__}")
@@ -179,12 +182,18 @@ def run_tasks() -> None:
     from app.api.v1 import backups as backup_api
     steps.append(("backup reminder", backup_api.overdue_notice))
     for name, fn in steps:
+        t = time.monotonic()
         try:
             _quiet(fn)
         except Exception:
             log.exception("Start-up step failed (the server carries on): %s", name)
+        timings.append((name, time.monotonic() - t))
     readiness.ready()
-    log.warning("Ready: start-up work took %.1f s.", time.monotonic() - started)
+    total = time.monotonic() - started
+    # Where the wait went, for IT (Performance & availability) and the log.
+    readiness.record_timings(total, timings)
+    log.warning("Ready: start-up work took %.1f s (%s).", total,
+                ", ".join(f"{n} {d:.1f}s" for n, d in timings if d >= 0.05) or "every step under 0.1 s")
     try:
         sign_in_report()
     except Exception:

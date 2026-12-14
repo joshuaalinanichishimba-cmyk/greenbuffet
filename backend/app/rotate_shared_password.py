@@ -15,6 +15,7 @@ production this:
   out: they change it themselves (Profile, Security) or use Forgot password.
 Does nothing on development, test or the demo itself.
 """
+import hashlib
 import logging
 import secrets
 
@@ -36,13 +37,28 @@ def rotate(only_ids: list[str] | None = None) -> tuple[int, int]:
     """(made-up accounts given a new password, real accounts still on it).
     only_ids limits the check to some accounts (tests)."""
     from app.services.email import is_test_address
+    from app.models.access import Setting
     rotated = real = 0
     with SessionLocal() as db:
+        # Each check is a deliberately slow password hash: about a second per
+        # account on the hosted server, so checking every account at every
+        # wake-up cost ~17 s before anyone could work (measured 14 Dec). A
+        # password that was checked and was not the shared one is
+        # remembered by a fingerprint of its stored hash (never the
+        # password), and checked again only once that hash changes (1.48.0).
+        memo = db.get(Setting, "startup.shared_password_clear")
+        clear = set(filter(None, (memo.value if memo else "").split(",")))
+        seen: set[str] = set()
         query = select(User).where(User.is_active.is_(True))
         if only_ids is not None:
             query = query.where(User.id.in_(only_ids))
         for user in db.scalars(query).all():
+            mark = hashlib.sha256((user.password_hash or "").encode()).hexdigest()[:20]
+            if mark in clear:
+                seen.add(mark)
+                continue
             if not any(verify_password(p, user.password_hash) for p in SHARED):
+                seen.add(mark)
                 continue
             if user.created_by in MADE_BY_SCRIPTS or is_test_address(db, user.email):
                 user.password_hash = hash_password(secrets.token_urlsafe(24))
@@ -52,6 +68,12 @@ def rotate(only_ids: list[str] | None = None) -> tuple[int, int]:
                 rotated += 1
             else:
                 real += 1
+        if memo is None:
+            memo = Setting(key="startup.shared_password_clear", value="")
+            db.add(memo)
+        # A full pass keeps only accounts that still exist with that password;
+        # a partial one (tests) adds to what is remembered.
+        memo.value = ",".join(sorted(seen if only_ids is None else (clear | seen)))
         db.commit()
     return rotated, real
 

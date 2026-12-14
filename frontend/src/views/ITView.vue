@@ -80,7 +80,11 @@ async function load() {
     if (s === 'audit') data.value.audit = await api.get('/it/audit')
     if (s === 'email') data.value.email = await api.get('/it/email')
     if (s === 'resources') data.value.resources = await api.get('/it/resources')
-    if (s === 'performance') data.value.performance = await api.get(`/it/performance?minutes=${perfMinutes.value}`)
+    if (s === 'performance') {
+      data.value.performance = await api.get(`/it/performance?minutes=${perfMinutes.value}`)
+      data.value.jobs = await api.get(`/it/jobs?status=${jobFilter.value}`)
+      data.value.receiptDiag = await api.get('/it/receipts')
+    }
   } catch (e) {
     fail(e, 'Could not load this section.')
   }
@@ -88,6 +92,24 @@ async function load() {
 
 // ---- performance ----
 const perfMinutes = ref(60)
+// ---- background jobs (1.48.0) ----
+const jobFilter = ref('')
+async function jobAction(id: string, action: 'retry' | 'cancel') {
+  busy.value = true
+  try {
+    await api.post(`/it/jobs/${id}/${action}`)
+    data.value.jobs = await api.get(`/it/jobs?status=${jobFilter.value}`)
+  } catch (e) {
+    fail(e, action === 'retry' ? 'The job could not be retried.' : 'The job could not be cancelled.')
+  } finally {
+    busy.value = false
+  }
+}
+async function reloadJobs() {
+  try { data.value.jobs = await api.get(`/it/jobs?status=${jobFilter.value}`) } catch (e) { fail(e, 'Could not load the jobs.') }
+}
+const JOB_NAMES: Record<string, string> = { receipt_email: 'Customer receipt email' }
+const secs = (v: number | null | undefined) => (v === null || v === undefined ? '—' : v >= 120 ? `${Math.round(v / 60)} min` : `${v} s`)
 const ms = (v: number | null | undefined) => (v === null || v === undefined ? '—' : v >= 1000 ? `${(v / 1000).toFixed(1)} s` : `${v} ms`)
 
 // ---- health ----
@@ -699,6 +721,60 @@ onBeforeUnmount(() => window.clearInterval(timer))
         </table>
         <p v-else class="muted">No requests in this period yet.</p>
         <p class="muted small note">{{ data.performance.plan_note }}</p>
+      </section>
+
+      <section v-if="data.performance.startup" class="card">
+        <div class="card-head"><h3>Last start-up</h3></div>
+        <p class="muted small">Measured by the server as it started. Loading the code is limited by the hosting plan's
+          small CPU; the steps are the start-up work after that.</p>
+        <table class="table">
+          <tbody>
+            <tr><td>Loading the code</td><td class="num">{{ data.performance.startup.code_load_s ?? '—' }} s</td></tr>
+            <tr v-for="st in data.performance.startup.steps" :key="st.step"><td>{{ st.step }}</td><td class="num">{{ st.seconds }} s</td></tr>
+            <tr><td><b>Start-up work in total</b></td><td class="num"><b>{{ data.performance.startup.startup_work_s ?? '—' }} s</b></td></tr>
+          </tbody>
+        </table>
+      </section>
+
+      <section v-if="data.jobs" class="card">
+        <div class="card-head">
+          <h3>Background jobs</h3>
+          <select v-model="jobFilter" @change="reloadJobs">
+            <option value="">All recent</option><option value="queued">Queued</option><option value="retrying">Retrying</option>
+            <option value="processing">Processing</option><option value="failed">Failed</option><option value="done">Done</option>
+          </select>
+        </div>
+        <div class="kpis">
+          <div class="kpi"><span class="kpi-label">Waiting</span><span class="kpi-value">{{ (data.jobs.summary.counts.queued ?? 0) + (data.jobs.summary.counts.retrying ?? 0) }}</span><span class="kpi-sub">oldest {{ secs(data.jobs.summary.oldest_waiting_seconds) }}</span></div>
+          <div class="kpi"><span class="kpi-label">Failed (24 h)</span><span class="kpi-value">{{ data.jobs.summary.failed_last_day }}</span></div>
+          <div class="kpi"><span class="kpi-label">Interrupted</span><span class="kpi-value">{{ data.jobs.summary.interrupted }}</span><span class="kpi-sub">taken again automatically</span></div>
+          <div class="kpi"><span class="kpi-label">Worker</span><span class="kpi-value">{{ data.jobs.summary.worker_running ? 'Running' : 'Stopped' }}</span></div>
+        </div>
+        <table v-if="data.jobs.jobs.length" class="table">
+          <thead><tr><th>Job</th><th>Status</th><th class="num">Tries</th><th class="num">Waited</th><th class="num">Took</th><th>Problem</th><th></th></tr></thead>
+          <tbody><tr v-for="j in data.jobs.jobs" :key="j.id">
+            <td>{{ JOB_NAMES[j.kind] ?? j.kind }}<br /><small class="muted">{{ new Date(j.created_at).toLocaleString('en-ZM', { timeZone: 'Africa/Lusaka' }) }} · {{ j.requested_by }}</small></td>
+            <td>{{ j.status_label }}</td><td class="num">{{ j.attempts }}/{{ j.max_attempts }}</td>
+            <td class="num">{{ secs(j.waited_seconds) }}</td><td class="num">{{ j.took_seconds ?? '—' }}</td>
+            <td class="mono small">{{ j.last_error }}</td>
+            <td>
+              <button v-if="['failed', 'retrying', 'queued'].includes(j.status)" class="btn-quiet btn-small" :disabled="busy" @click="jobAction(j.id, 'retry')">Retry now</button>
+              <button v-if="['queued', 'retrying'].includes(j.status)" class="btn-quiet btn-small" :disabled="busy" @click="jobAction(j.id, 'cancel')">Cancel</button>
+            </td>
+          </tr></tbody>
+        </table>
+        <p v-else class="muted">No jobs.</p>
+        <p class="muted small note">Jobs are kept in the database, so a restart or a deploy does not lose them. While the
+          hosted server is asleep nothing runs; waiting jobs run when it wakes.</p>
+      </section>
+
+      <section v-if="data.receiptDiag" class="card">
+        <div class="card-head"><h3>Customer receipts (7 days)</h3></div>
+        <p>QR links made: <b>{{ data.receiptDiag.links.qr ?? 0 }}</b> · emails sent: <b>{{ data.receiptDiag.emails.done ?? 0 }}</b> ·
+          waiting: <b>{{ (data.receiptDiag.emails.queued ?? 0) + (data.receiptDiag.emails.retrying ?? 0) }}</b> ·
+          failed: <b>{{ data.receiptDiag.emails.failed ?? 0 }}</b></p>
+        <p v-if="Object.keys(data.receiptDiag.failure_reasons).length" class="small">Why emails failed:
+          <span v-for="(n, why) in data.receiptDiag.failure_reasons" :key="why" class="mono"> {{ why }} ×{{ n }}</span></p>
       </section>
     </template>
 

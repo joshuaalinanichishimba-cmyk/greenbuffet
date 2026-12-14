@@ -47,7 +47,6 @@ from app.services.analytics import sections_b as SB
 from app.services.analytics import sections_c as SC
 from app.services.analytics import targets as T
 from app.services.analytics.context import Ctx
-from app.services.analytics.export import build
 from app.services.analytics.periods import COMPARISONS, PRESETS, PeriodError, comparison, resolve
 from app.services.analytics.settings import DEFAULTS, all_settings
 from app.services.audit import record
@@ -436,3 +435,9 @@ def reset_layout(db: Session = Depends(get_db), user: User = Depends(can_view)):
         db.commit()
     return get_layout(db, user)
 
+
+
+def build(*args, **kwargs):
+    """Loaded on first export only (1.48.0): see reports.render."""
+    from app.services.analytics.export import build as _build
+    return _build(*args, **kwargs)

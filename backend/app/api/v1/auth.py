@@ -104,7 +104,18 @@ def _failed(db: Session, email: str, request: Request, why: str) -> None:
 # restaurant behind one mobile router stays well under it; someone trying a
 # list of emails and passwords does not.
 NETWORK_FAILURES = 25
-_STAND_IN = hash_password(secrets.token_urlsafe(16))
+_STAND_IN_HASH: str | None = None
+
+
+def _stand_in() -> str:
+    """A hash to check a password against when no such account exists, so
+    a wrong name takes as long as a wrong password. Made on first use, not
+    at start-up: on the hosted server's small CPU one hash costs about a
+    second of every wake-up (1.48.0)."""
+    global _STAND_IN_HASH
+    if _STAND_IN_HASH is None:
+        _STAND_IN_HASH = hash_password(secrets.token_urlsafe(16))
+    return _STAND_IN_HASH
 
 
 def _network_locked_out(db: Session, request: Request) -> None:
@@ -355,7 +366,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     _locked_out(db, email)
     # A password is checked even for an address with no account, against a
     # stand-in, so the time taken does not tell a guesser which emails exist.
-    stored, active = (user.password_hash if user else _STAND_IN), bool(user and user.is_active)
+    stored, active = (user.password_hash if user else _stand_in()), bool(user and user.is_active)
     # Hand the database connection back to the pool while the slow password
     # check runs (and waits its turn, see core/security.py). Held through it,
     # a burst of sign-ins used up every connection and other requests failed.

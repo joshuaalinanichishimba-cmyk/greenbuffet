@@ -6,6 +6,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/login', component: () => import('./views/LoginView.vue'), meta: { public: true } },
+    { path: '/receipt/:token', component: () => import('./views/PublicReceiptView.vue'), meta: { public: true, customer: true } },
     { path: '/demo', component: () => import('./views/DemoView.vue'), meta: { public: true } },
     { path: '/activate', component: () => import('./views/ActivateView.vue'), meta: { public: true } },
     { path: '/forgot-password', component: () => import('./views/ForgotPasswordView.vue'), meta: { public: true } },
@@ -187,6 +188,9 @@ const router = createRouter({
 })
 
 router.beforeEach(async (to) => {
+  // The customer's receipt page needs nothing from the staff side: no
+  // session check, no offline sign-in, no redirects (1.48.0).
+  if (to.meta.customer) return true
   if (!session.ready.value) await session.restore()
   // Opened with the server out of reach: the offline sign-in, not the normal one.
   if (session.needsOfflineUnlock.value && !session.signedIn.value && to.path !== '/offline-unlock'

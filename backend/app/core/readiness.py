@@ -42,3 +42,22 @@ def state() -> dict:
 
 def is_ready() -> bool:
     return _state["state"] == "ready"
+
+
+# Where the last start-up's time went (1.48.0): shown to IT under
+# Performance & availability. The process start time lets IT see how long
+# loading the code took before the start-up work began.
+PROCESS_STARTED = time.time()
+_timings: dict = {"total_s": None, "steps": [], "ready_at": None, "process_started": PROCESS_STARTED}
+
+
+def record_timings(total: float, steps: list[tuple[str, float]]) -> None:
+    with _lock:
+        _timings.update(total_s=round(total, 2), steps=[(n, round(d, 2)) for n, d in steps],
+                        ready_at=time.time())
+
+
+def timings() -> dict:
+    with _lock:
+        return dict(_timings)
+APP_LOADED: float | None = None

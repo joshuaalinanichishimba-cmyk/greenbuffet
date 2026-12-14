@@ -25,6 +25,12 @@ function watchFor(reg: ServiceWorkerRegistration) {
 }
 
 export function registerWorker() {
+  // A customer opening their receipt from a QR code is not installing the
+  // staff app: no service worker, nothing cached on their phone (1.48.0).
+  if (window.location.pathname.startsWith('/receipt/')) {
+    workerState.value = 'unsupported'
+    return
+  }
   if (!('serviceWorker' in navigator)) {
     workerState.value = 'unsupported'
     return

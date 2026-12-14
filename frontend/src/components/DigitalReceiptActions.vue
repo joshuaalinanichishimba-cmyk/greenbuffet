@@ -1,189 +1,214 @@
 <script setup lang="ts">
-import { ref, watch, onMounted } from 'vue'
-import logo from '../assets/logo-full.png'
-import { api, type Receipt } from '../services/api'
+/**
+ * After payment (1.48.0): the receipt QR code appears on its own, and the
+ * customer can scan it, ask for an email, or take a printed copy. Nothing
+ * here waits for an email to go: it is queued and the cashier moves on.
+ * WhatsApp receipts were removed.
+ *
+ * Every format (the page the QR opens, the PDF, the email, the print) comes
+ * from the same saved sale on the server.
+ */
+import { ref, watch, onMounted, onBeforeUnmount, computed } from 'vue'
+import QRCode from 'qrcode'
+import { api, ApiError, type Receipt } from '../services/api'
 import { kwacha } from '../services/money'
-import { thermalReceiptPdf, saveThermalReceipt } from '../services/receiptPdf'
-const props = defineProps<{ receipt: Receipt; orderId: string }>()
-const phone = ref('')
-const email = ref('')
-const channel = ref<'whatsapp' | 'email'>('whatsapp')
-const whatsappEnabled = ref(false)
-const emailEnabled = ref(false)
-const settingsReady = ref(false)
-const settingsError = ref('')
-async function loadDeliverySettings() {
-  settingsReady.value = false; settingsError.value = ''
-  try {
-    const s = await api.settings()
-    whatsappEnabled.value = s.values['receipt.whatsapp_enabled'] === 'true'
-    emailEnabled.value = s.values['receipt.email_enabled'] === 'true'
-    if (!whatsappEnabled.value && emailEnabled.value) channel.value = 'email'
-    if (!emailEnabled.value && whatsappEnabled.value) channel.value = 'whatsapp'
-    settingsReady.value = true
-  } catch { settingsError.value = 'Could not load receipt delivery settings.' }
-}
-onMounted(loadDeliverySettings)
-const emailAccepted = ref(false)
-watch(email, () => { emailAccepted.value = false })
-const consent = ref(false)
-const error = ref('')
-const notice = ref('')
-const busy = ref(false)
-const historyBusy = ref(false)
-const historyError = ref('')
-const history = ref<{ id: string; channel: string; state: string; created_at: string; created_by: string; expires_at: string; revoked: boolean; recipient: string | null }[]>([])
-async function loadHistory() {
-  historyBusy.value = true; historyError.value = ''
+import { saveThermalReceipt } from '../services/receiptPdf'
+
+const props = defineProps<{ receipt: Receipt; orderId: string; showNext?: boolean }>()
+const emit = defineEmits<{ (e: 'print'): void; (e: 'next'): void }>()
+
+const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/api/v1'
+
+// ---- QR ----
+const link = ref('')
+const qrImage = ref('')
+const qrState = ref<'loading' | 'ready' | 'unavailable' | 'offline'>('loading')
+const qrNote = ref('')
+const expanded = ref(false)
+
+async function loadQr() {
+  link.value = ''; qrImage.value = ''; qrNote.value = ''
+  if (!navigator.onLine) { qrState.value = 'offline'; return }
+  qrState.value = 'loading'
   const id = props.orderId
   try {
-    const rows = await api.get<typeof history.value>(`/sales/orders/${encodeURIComponent(id)}/receipt/shares`)
-    if (id === props.orderId) history.value = rows
-  } catch (e) { historyError.value = e instanceof Error ? e.message : 'Could not load receipt history.' }
-  finally { historyBusy.value = false }
-}
-function stateLabel(state: string) {
-  return ({ prepared: 'Link prepared — sending not verified', accepted: 'Accepted by email provider', processing: 'Processing', unknown: 'Acceptance unconfirmed', delivered: 'Delivered', failed: 'Failed', bounced: 'Bounced' } as Record<string, string>)[state] || state
-}
-function displayDate(value: string) {
-  return new Intl.DateTimeFormat('en-ZM', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Africa/Lusaka' }).format(new Date(value))
-}
-watch(() => props.orderId, () => { history.value = []; historyError.value = '' })
-watch(() => props.receipt.number, () => { phone.value = ''; email.value = ''; emailAccepted.value = false; consent.value = false; error.value = ''; notice.value = '' })
-function internationalPhone(raw: string): string | null {
-  let n = raw.trim().replace(/[\s()-]/g, '')
-  if (/^0[0-9]{9}$/.test(n)) n = '+260' + n.slice(1)
-  else if (/^[0-9]{9}$/.test(n)) n = '+260' + n
-  else if (/^260[0-9]{9}$/.test(n)) n = '+' + n
-  else if (n.startsWith('00')) n = '+' + n.slice(2)
-  return /^\+[1-9][0-9]{7,14}$/.test(n) ? n : null
-}
-const whatsappUrl = ref('')
-watch([phone, consent, () => props.orderId], () => { whatsappUrl.value = '' })
-async function prepareWhatsApp() {
-  error.value = ''; notice.value = ''; whatsappUrl.value = ''
-  const n = internationalPhone(phone.value)
-  if (!n) { error.value = 'Enter a valid phone number, including country code for international customers.'; return }
-  if (!settingsReady.value || !whatsappEnabled.value || !consent.value || props.receipt.status !== 'paid' || busy.value) return
-  busy.value = true
-  try {
-    const result = await api.post<{ url: string; expires_at: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true })
-    const link = new URL(result.url)
-    if (link.protocol !== 'https:' || link.hostname !== 'pos.thegreenbuffet.com') throw new Error('Receipt link is not on the official domain.')
-    const text = [props.receipt.business, 'Thank you for choosing The Green Buffet.', 'Order / receipt: ' + props.receipt.number, 'Amount: ' + kwacha(props.receipt.total_ngwee), 'Payment status: Paid', 'View or save your receipt: ' + link.href, 'Link expires: ' + displayDate(result.expires_at) + ' (Zambia time).'].join('\n')
-    whatsappUrl.value = 'https://wa.me/' + n.slice(1) + '?text=' + encodeURIComponent(text)
-    notice.value = 'Receipt link prepared. Open WhatsApp, confirm the recipient and press Send. Delivery is not verified.'
+    const r = await api.post<{ url: string; expires_at: string }>(`/sales/orders/${encodeURIComponent(id)}/receipt/qr`, {})
+    if (id !== props.orderId) return
+    link.value = r.url
+    // Drawn here from the link, with no outside service; high contrast, a
+    // wide quiet zone and medium error correction scan well off a screen.
+    qrImage.value = await QRCode.toDataURL(r.url, { errorCorrectionLevel: 'M', margin: 4, width: 640,
+      color: { dark: '#000000', light: '#ffffff' } })
+    qrState.value = 'ready'
   } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Could not prepare the receipt.'
-  } finally { busy.value = false }
-}
-async function sendEmail() {
-  error.value = ''; notice.value = ''
-  const recipient = email.value.trim()
-  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(recipient) || recipient.length > 160) {
-    error.value = 'Enter a valid customer email address.'; return
+    if (e instanceof ApiError && e.status === 0) { qrState.value = 'offline'; return }
+    qrState.value = 'unavailable'
+    qrNote.value = e instanceof ApiError && e.status !== 500 ? e.message : 'The digital receipt is not available right now.'
   }
-  if (!settingsReady.value || !emailEnabled.value || !consent.value || props.receipt.status !== 'paid' || busy.value || emailAccepted.value) return
-  busy.value = true
-  try {
-    const result = await api.post<{ delivery: string }>(`/sales/orders/${encodeURIComponent(props.orderId)}/receipt/share`, { consent: true, email: recipient })
-    if (result.delivery === 'accepted') {
-      emailAccepted.value = true
-      notice.value = 'Email accepted by the provider. The PDF receipt is attached; final delivery is not yet confirmed.'
-    } else { notice.value = 'Email status: ' + result.delivery }
-  } catch (e) {
-    error.value = e instanceof Error ? e.message : 'Could not send the receipt. Check the delivery history before retrying.'
-  } finally { busy.value = false }
 }
-async function sharePdf() {
-  error.value = ''; notice.value = ''
-  if (!consent.value || props.receipt.status !== 'paid' || busy.value) return
-  busy.value = true
-  try {
-    const file = thermalReceiptPdf(props.receipt)
-    if (navigator.canShare?.({ files: [file] }) && navigator.share) {
-      await navigator.share({ files: [file], title: 'Green Buffet receipt' })
-      notice.value = 'Device sharing completed. Delivery is not verified.'
-    } else {
-      saveThermalReceipt(props.receipt)
-      notice.value = 'PDF downloaded. Attach it manually in WhatsApp or email.'
-    }
-  } catch (e) {
-    if (!(e instanceof DOMException && e.name === 'AbortError')) error.value = 'Sharing could not be completed. Download the PDF instead.'
-  } finally { busy.value = false }
+
+function pdfUrl(download = true) {
+  const token = link.value.split('/receipt/')[1] ?? ''
+  return `${BASE}/public/receipt/${encodeURIComponent(token)}/pdf${download ? '?download=1' : ''}`
 }
+
+function downloadPdf() {
+  // The same receipt the customer sees; offline, the till makes one itself.
+  if (link.value) window.open(pdfUrl(true), '_blank', 'noopener')
+  else saveThermalReceipt(props.receipt)
+}
+
+function preview() {
+  if (link.value) window.open(link.value, '_blank', 'noopener')
+}
+
+// ---- email ----
+const emailOpen = ref(false)
+const email = ref('')
+const consent = ref(false)
+const sending = ref(false)
+const message = ref('')
+const error = ref('')
+const validEmail = computed(() => /^[^\s@<>"',;]+@[^\s@<>"',;]+\.[A-Za-z]{2,}$/.test(email.value.trim()) && email.value.trim().length <= 160)
+
+async function sendEmail(resend = false) {
+  error.value = ''; message.value = ''
+  if (!validEmail.value) { error.value = 'Please enter a valid email address.'; return }
+  if (!consent.value) { error.value = 'Please confirm the customer asked for the receipt.'; return }
+  if (sending.value) return
+  sending.value = true
+  try {
+    const r = await api.post<{ message: string; created: boolean }>(
+      `/sales/orders/${encodeURIComponent(props.orderId)}/receipt/email`, { email: email.value.trim(), consent: true, resend })
+    message.value = r.message
+    loadHistory()
+  } catch (e) {
+    error.value = e instanceof ApiError && e.status && e.status < 500 ? e.message : 'Receipt could not be sent. You can try again.'
+  } finally {
+    sending.value = false
+  }
+}
+
+// ---- delivery history ----
+interface Delivery { id: string; status: string; recipient: string; requested_at: string; requested_by: string; attempts: number }
+const history = ref<Delivery[]>([])
+let poll: number | undefined
+async function loadHistory() {
+  const id = props.orderId
+  try {
+    const rows = await api.get<Delivery[]>(`/sales/orders/${encodeURIComponent(id)}/receipt/deliveries`)
+    if (id !== props.orderId) return
+    history.value = rows
+    window.clearTimeout(poll)
+    // While one is still on its way, look again shortly (stops on its own).
+    if (rows.some((r) => ['Queued', 'Processing', 'Retrying'].includes(r.status))) poll = window.setTimeout(loadHistory, 4000)
+  } catch { /* history is a convenience; the receipt itself is unaffected */ }
+}
+function when(value: string) {
+  return new Intl.DateTimeFormat('en-ZM', { timeStyle: 'short', timeZone: 'Africa/Lusaka' }).format(new Date(value))
+}
+
+function reset() {
+  emailOpen.value = false; email.value = ''; consent.value = false; message.value = ''; error.value = ''
+  history.value = []; expanded.value = false
+  loadQr(); loadHistory()
+}
+onMounted(reset)
+watch(() => props.orderId, reset)
+onBeforeUnmount(() => window.clearTimeout(poll))
+
+const methods = computed(() => props.receipt.payments.filter((p) => !p.is_refund).map((p) => p.label).join(' + '))
 </script>
+
 <template>
-  <div v-if="receipt.status === 'paid'" class="digital-actions">
-    <details>
-      <summary>Preview digital receipt</summary>
-      <div class="paper">
-        <img :src="logo" alt="The Green Buffet" class="receipt-logo" />
-        <strong>{{ receipt.business }}</strong>
-        <div>SALES RECEIPT · {{ receipt.number }}</div>
-        <small>{{ receipt.address }} {{ receipt.phone }}</small>
-        <small>{{ receipt.at }} · {{ receipt.order_type }}</small>
-        <small>Served by {{ receipt.served_by }}</small>
-        <div v-for="(item, i) in receipt.lines" :key="i" class="item">
-          <div>{{ item.quantity }} × {{ item.name }}<small v-for="(option, j) in item.options" :key="j">{{ option }}</small></div>
-          <span>{{ kwacha(item.total_ngwee) }}</span>
-        </div>
-        <div class="item"><span>Subtotal</span><span>{{ kwacha(receipt.subtotal_ngwee) }}</span></div>
-        <div v-if="receipt.discount_ngwee" class="item"><span>Discount</span><span>{{ kwacha(receipt.discount_ngwee) }}</span></div>
-        <div v-if="receipt.vat_ngwee" class="item"><span>VAT included</span><span>{{ kwacha(receipt.vat_ngwee) }}</span></div>
-        <div class="item total"><b>Total · Paid</b><b>{{ kwacha(receipt.total_ngwee) }}</b></div>
-        <small>{{ receipt.footer }}</small>
-      </div>
-    </details>
-    <p v-if="settingsError" role="alert">{{ settingsError }} <button type="button" class="btn-quiet" @click="loadDeliverySettings">Retry</button></p>
-    <p v-else-if="!settingsReady">Loading delivery options…</p>
-    <p v-else-if="!whatsappEnabled && !emailEnabled">Digital delivery is disabled by the owners.</p>
-    <template v-if="settingsReady && (whatsappEnabled || emailEnabled)">
-    <label>Delivery method
-      <select v-model="channel" :disabled="busy">
-        <option v-if="whatsappEnabled" value="whatsapp">WhatsApp</option>
-        <option v-if="emailEnabled" value="email">Email</option>
-      </select>
-    </label>
-    <label v-if="channel === 'whatsapp'">Customer WhatsApp number <input v-model="phone" :disabled="busy" type="tel" autocomplete="off" placeholder="+260 97 000 0000" /></label>
-    <label v-else>Customer email address <input v-model="email" :disabled="busy" type="email" autocomplete="off" maxlength="160" placeholder="customer@example.com" /></label>
-    <label class="consent"><input v-model="consent" type="checkbox" /> Customer requested this receipt</label>
-    <div class="actions">
-      <button v-if="channel === 'whatsapp'" type="button" class="btn-primary" :disabled="!consent || busy" @click="prepareWhatsApp">{{ busy ? 'Preparing…' : 'Prepare WhatsApp receipt' }}</button>
-      <button v-if="channel === 'email'" type="button" class="btn-primary" :disabled="!consent || busy || emailAccepted" @click="sendEmail">{{ busy ? 'Sending…' : emailAccepted ? 'Email accepted' : 'Send receipt by email' }}</button>
-      <a v-if="channel === 'whatsapp' && whatsappUrl" :href="whatsappUrl" target="_blank" rel="noopener noreferrer" class="btn-primary">Open WhatsApp &amp; send</a>
-      <button type="button" class="btn-quiet" :disabled="!consent || busy" @click="sharePdf">Share PDF</button>
-      <button type="button" class="btn-quiet" @click="saveThermalReceipt(receipt)">Download PDF</button>
+  <div class="receipt-done">
+    <div class="summary">
+      <p class="ok">Payment successful</p>
+      <dl>
+        <div><dt>Receipt</dt><dd>{{ receipt.number }}</dd></div>
+        <div><dt>Total paid</dt><dd class="big">{{ kwacha(receipt.total_ngwee) }}</dd></div>
+        <div><dt>Payment</dt><dd>{{ methods }}</dd></div>
+        <div v-if="receipt.change_ngwee"><dt>Change</dt><dd>{{ kwacha(receipt.change_ngwee) }}</dd></div>
+        <div><dt>Status</dt><dd>{{ receipt.status === 'paid' ? 'Paid' : receipt.status }}</dd></div>
+      </dl>
     </div>
-    <small v-if="channel === 'whatsapp'">Use the restaurant's authorised WhatsApp account. Sharing requires internet; the POS cannot verify delivery.</small>
-    <small v-else>Confirm the address before sending. The email includes the PDF and a secure receipt link.</small>
-    </template>
-    <p v-if="error" role="alert">{{ error }}</p>
-    <p v-if="notice" role="status">{{ notice }}</p>
-    <details>
-      <summary>Receipt delivery history</summary>
-      <button type="button" class="btn-quiet" :disabled="historyBusy" @click="loadHistory">{{ historyBusy ? 'Loading…' : 'Load / refresh history' }}</button>
-      <p v-if="historyError" role="alert">{{ historyError }}</p>
-      <p v-if="!history.length && !historyBusy">No delivery attempts loaded.</p>
-      <div v-for="row in history" :key="row.id" class="history-row">
-        <b>{{ row.channel === 'email' ? 'Email' : 'WhatsApp' }} · {{ stateLabel(row.state) }}</b>
-        <small>{{ displayDate(row.created_at) }} · {{ row.created_by }}</small>
-        <small v-if="row.recipient">{{ row.recipient }}</small>
-        <small>{{ row.revoked ? 'Link revoked' : 'Link expires ' + displayDate(row.expires_at) }}</small>
+
+    <div class="qr-box" :class="{ expanded }">
+      <template v-if="qrState === 'ready'">
+        <img :src="qrImage" alt="Receipt QR code" class="qr" @click="expanded = !expanded" />
+        <p class="hint">Scan with your phone camera to view and download your receipt.</p>
+      </template>
+      <p v-else-if="qrState === 'loading'" class="hint">Preparing the receipt QR code…</p>
+      <p v-else-if="qrState === 'offline'" class="hint">Digital receipt will be available when the connection returns.</p>
+      <p v-else class="hint">{{ qrNote }} <button type="button" class="btn-quiet btn-small" @click="loadQr">Try again</button></p>
+    </div>
+
+    <div class="actions">
+      <button type="button" class="btn-quiet" :disabled="qrState !== 'ready'" @click="expanded = !expanded">
+        {{ expanded ? 'Smaller QR code' : 'Scan QR code' }}
+      </button>
+      <button type="button" class="btn-quiet" :disabled="qrState === 'offline'" @click="emailOpen = !emailOpen">Send by email</button>
+      <button type="button" class="btn-quiet" @click="emit('print')">Print receipt</button>
+      <button type="button" class="btn-quiet" @click="downloadPdf">Download PDF</button>
+      <button type="button" class="btn-quiet" :disabled="qrState !== 'ready'" @click="preview">Preview receipt</button>
+      <button v-if="showNext" type="button" class="btn-primary" @click="emit('next')">Next order</button>
+    </div>
+
+    <form v-if="emailOpen" class="email" @submit.prevent="sendEmail(false)">
+      <label>Customer email address
+        <input v-model="email" type="email" inputmode="email" autocomplete="off" maxlength="160" placeholder="customer@example.com" />
+      </label>
+      <label class="consent"><input v-model="consent" type="checkbox" /> The customer asked for this receipt</label>
+      <div class="actions">
+        <button type="submit" class="btn-primary" :disabled="sending || !consent || !email">{{ sending ? 'Queuing…' : 'Send receipt' }}</button>
+        <button v-if="message" type="button" class="btn-quiet" :disabled="sending" @click="sendEmail(true)">Send again</button>
       </div>
-    </details>
+      <p class="muted small">It is sent in the background; you can start the next order straight away.</p>
+    </form>
+    <p v-if="error" class="error" role="alert">{{ error }}</p>
+    <p v-if="message" class="notice" role="status">{{ message }}</p>
+
+    <ul v-if="history.length" class="history">
+      <li v-for="h in history" :key="h.id">
+        <span>{{ h.recipient }}</span>
+        <span class="state" :class="h.status.toLowerCase()">{{ h.status }}</span>
+        <span class="muted">{{ when(h.requested_at) }}</span>
+      </li>
+    </ul>
+
+    <div v-if="expanded && qrState === 'ready'" class="overlay" role="dialog" aria-label="Receipt QR code" @click="expanded = false">
+      <div class="sheet" @click.stop>
+        <img :src="qrImage" alt="Receipt QR code" />
+        <p>Scan with your phone camera to view and download your receipt.</p>
+        <p class="muted">{{ receipt.number }} · {{ kwacha(receipt.total_ngwee) }}</p>
+        <button type="button" class="btn-primary" @click="expanded = false">Done</button>
+      </div>
+    </div>
   </div>
 </template>
+
 <style scoped>
-.digital-actions { display:grid; gap:.75rem; margin:1rem 0; }
-.digital-actions label { display:grid; gap:.35rem; }
-.digital-actions .consent { display:flex; align-items:center; }
-.actions { display:flex; flex-wrap:wrap; gap:.5rem; }
-.paper { background:white; color:#171717; padding:1rem; margin:.75rem 0; border:1px solid #ccc; max-width:26rem; overflow-wrap:anywhere; }
-.paper small { display:block; }
-.receipt-logo { display:block; max-width:160px; max-height:70px; object-fit:contain; margin:0 auto .75rem; }
-.item { display:flex; justify-content:space-between; gap:.75rem; margin:.5rem 0; }
-.item span:last-child { white-space:nowrap; }
-.history-row { display:grid; gap:.25rem; padding:.65rem 0; border-bottom:1px solid var(--line, #aaa); }
-.total { border-top:1px solid #777; padding-top:.6rem; }
+.receipt-done { display: grid; gap: 0.9rem; margin: 0.5rem 0 0; }
+.summary .ok { font-weight: 700; font-size: 1.15rem; margin: 0 0 0.4rem; color: var(--accent, #2f7d32); }
+.summary dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr)); gap: 0.4rem 1rem; margin: 0; }
+.summary dt { font-size: 0.78rem; opacity: 0.75; }
+.summary dd { margin: 0; font-weight: 600; }
+.summary .big { font-size: 1.25rem; }
+.qr-box { display: grid; justify-items: center; gap: 0.4rem; }
+.qr { width: 11rem; height: 11rem; background: #fff; padding: 0.35rem; border-radius: 0.5rem; cursor: zoom-in; image-rendering: pixelated; }
+.hint { margin: 0; text-align: center; font-size: 0.9rem; }
+.actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.email { display: grid; gap: 0.6rem; }
+.email label { display: grid; gap: 0.3rem; }
+.email .consent { display: flex; align-items: center; gap: 0.5rem; }
+.small { font-size: 0.82rem; }
+.history { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.3rem; font-size: 0.88rem; }
+.history li { display: flex; gap: 0.8rem; flex-wrap: wrap; }
+.state { font-weight: 600; }
+.state.failed, .state.bounced { color: var(--danger, #c0392b); }
+.state.sent, .state.delivered { color: var(--accent, #2f7d32); }
+.overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.72); display: grid; place-items: center; z-index: 60; padding: 1rem; }
+.sheet { background: #fff; color: #111; border-radius: 1rem; padding: 1.2rem; display: grid; justify-items: center; gap: 0.6rem; max-width: 30rem; width: 100%; text-align: center; }
+.sheet img { width: min(80vw, 24rem); height: auto; image-rendering: pixelated; }
+.sheet .muted { color: #555; }
 </style>

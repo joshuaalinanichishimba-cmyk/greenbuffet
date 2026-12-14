@@ -160,7 +160,6 @@ export function receiptBytes(r: Receipt): Uint8Array {
   if (r.tpin) d.line(`TPIN ${r.tpin}`)
   d.raw(LEFT).rule()
   d.line(`Receipt ${r.number}`).line(r.at)
-  if (r.served_by) d.line(`Served by ${r.served_by}`)
   d.line(r.order_type + (r.customer ? ` - ${r.customer}` : '')).rule()
   for (const l of r.lines) {
     d.pair(`${l.quantity} x ${l.name}`, money(l.total_ngwee))
@@ -174,8 +173,10 @@ export function receiptBytes(r: Receipt): Uint8Array {
   if (r.change_ngwee) d.pair('Change', money(r.change_ngwee))
   if (r.vat_ngwee) d.pair('Includes VAT', money(r.vat_ngwee))
   d.rule()
-  if (r.footer) d.raw(CENTRE).wrap(r.footer).raw(LEFT)
-  d.raw(CENTRE).raw(BOLD_ON).wrap('ORDER # ' + r.number).raw(BOLD_OFF).raw(LEFT)
+  d.raw(CENTRE).raw(BOLD_ON).line(r.status === 'paid' ? 'PAID' : r.status.toUpperCase()).raw(BOLD_OFF)
+  if (r.footer) d.wrap(r.footer)
+  d.wrap(r.thank_you || 'Thank you for choosing Green Buffet. We look forward to serving you again!')
+  d.raw(BOLD_ON).wrap('ORDER # ' + r.number).raw(BOLD_OFF).raw(LEFT)
   d.line().raw(CUT)
   return new Uint8Array(d.bytes)
 }

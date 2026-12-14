@@ -101,14 +101,22 @@ def clear_pin(user: User) -> None:
     user.pin_lock_count = 0
 
 
-_STAND_IN = hash_password(secrets.token_hex(16))
+_STAND_IN_HASH: str | None = None
+
+
+def _stand_in() -> str:
+    """Made on first use, not at start-up (1.48.0); see auth._stand_in."""
+    global _STAND_IN_HASH
+    if _STAND_IN_HASH is None:
+        _STAND_IN_HASH = hash_password(secrets.token_hex(16))
+    return _STAND_IN_HASH
 
 
 def check_pin(user: User | None, pin: str) -> bool:
     """Runs the slow check even for an unknown account or no PIN, so the time
     taken does not tell a guesser which names exist."""
     if user is None or not user.pin_hash:
-        verify_password(secrets.token_hex(8), _STAND_IN)
+        verify_password(secrets.token_hex(8), _stand_in())
         return False
     return verify_password(_mac(f"{user.id}:{pin}"), user.pin_hash)
 

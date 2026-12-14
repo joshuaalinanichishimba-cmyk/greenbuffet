@@ -509,6 +509,9 @@ export interface Receipt {
   payments: { label: string; amount_ngwee: number; reference: string; is_refund: boolean }[]
   change_ngwee: number
   footer: string
+  paper?: '58mm' | '80mm' | 'a4'
+  thank_you?: string
+  email?: string
 }
 
 export interface DayTotals {

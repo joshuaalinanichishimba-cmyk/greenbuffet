@@ -20,7 +20,6 @@ from app.models.menu import Ingredient
 from app.models.people import Attendance, Employee, PayrollRun
 from app.models.sales import METHOD_LABELS, Order, OrderLine, Payment
 from app.models.stock import StockLevel, StockMove
-from app.services.exports import render
 
 router = APIRouter(prefix="/reports", tags=["reports"])
 
@@ -534,3 +533,11 @@ def download(
         content=content, media_type=media,
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )
+
+
+def render(*args, **kwargs):
+    """The spreadsheet and PDF libraries take a noticeable share of start-up
+    on a small server, and only exports need them: load them on first use
+    (1.48.0)."""
+    from app.services.exports import render as _render
+    return _render(*args, **kwargs)

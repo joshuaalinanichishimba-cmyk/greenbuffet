@@ -312,3 +312,4 @@ def points(phone: str, db: Session = Depends(get_db)):
     """
     customer = db.scalar(select(Customer).where(Customer.phone == normalise_phone(phone)))
     return {"points": customer.points if customer else 0}
+

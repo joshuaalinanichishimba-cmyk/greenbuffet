@@ -17,6 +17,35 @@ from app.services.ops import APP_VERSION  # noqa: E402
 router = APIRouter(tags=["health"])
 
 
+@router.get("/health/live")
+def live():
+    """Is the process running? No database, no work: answers in well under a
+    millisecond even while the server is still starting (1.48.0)."""
+    return JSONResponse({"status": "live"}, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/health/ready")
+def ready():
+    """Can the server take business requests now? 200 when start-up has
+    finished and the database answers; 503 with a plain reason otherwise.
+    Only the state and timings, nothing about the configuration (1.48.0)."""
+    import time as _t
+    from app.core import readiness
+    state = readiness.state()
+    if state["state"] != "ready":
+        return JSONResponse({"status": state["state"], "seconds": round(_t.time() - state["since"])},
+                            status_code=503, headers={"Cache-Control": "no-store"})
+    started = _t.perf_counter()
+    try:
+        with SessionLocal() as db:
+            db.execute(text("SELECT 1"))
+    except Exception:
+        return JSONResponse({"status": "database_unavailable"}, status_code=503,
+                            headers={"Cache-Control": "no-store"})
+    return JSONResponse({"status": "ready", "database_ms": round((_t.perf_counter() - started) * 1000, 1)},
+                        headers={"Cache-Control": "no-store"})
+
+
 @router.get("/health")
 def health():
     body = {

@@ -1096,7 +1096,93 @@ def performance(minutes: int = Query(60, ge=5, le=1440), db: Session = Depends(g
     out["plan_note"] = ("On Render's free plan the server sleeps after 15 minutes without requests and needs up to a "
                         "minute to wake, and it has a tenth of a CPU, so password checks take about 1.5 s. A paid "
                         "plan (Starter) removes both.")
+    # Where the last start-up's time went (1.48.0): loading the code, then
+    # each start-up step. Measured by this process; nothing estimated.
+    from app.core import readiness
+    t = readiness.timings()
+    loaded = getattr(readiness, "APP_LOADED", None)
+    out["startup"] = {
+        "process_started": datetime.fromtimestamp(readiness.PROCESS_STARTED, timezone.utc),
+        "code_load_s": round(loaded - readiness.PROCESS_STARTED, 1) if loaded else None,
+        "startup_work_s": t.get("total_s"),
+        "steps": [{"step": n, "seconds": d} for n, d in (t.get("steps") or [])],
+        "ready_at": datetime.fromtimestamp(t["ready_at"], timezone.utc) if t.get("ready_at") else None,
+    }
+    from app.services import jobs
+    out["jobs"] = jobs.summary(db)
     return out
+
+
+# ---- background jobs (1.48.0) ------------------------------------------------------
+
+@router.get("/it/jobs")
+def job_list(status_: str = Query("", alias="status"), kind: str = "", limit: int = Query(50, ge=1, le=200),
+             db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict:
+    """Queued, running, failed and finished background jobs, newest first.
+    The payload (which can hold a customer's address) is never shown here."""
+    from app.models.jobs import BackgroundJob
+    from app.services import jobs
+    stmt = select(BackgroundJob)
+    if status_:
+        stmt = stmt.where(BackgroundJob.status == status_)
+    if kind:
+        stmt = stmt.where(BackgroundJob.kind == kind)
+    rows = db.scalars(stmt.order_by(BackgroundJob.created_at.desc()).limit(limit)).all()
+    return {"summary": jobs.summary(db), "jobs": [jobs.describe(j) for j in rows]}
+
+
+@router.post("/it/jobs/{job_id}/retry")
+def job_retry(job_id: str, db: Session = Depends(get_db), user: User = Depends(can_repair)) -> dict:
+    """Runs a failed or waiting job again now. It does the same thing it was
+    asked to do (send that receipt); it never changes a sale or a payment."""
+    from app.models.jobs import BackgroundJob
+    from app.services import jobs
+    job = db.get(BackgroundJob, job_id)
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found.")
+    try:
+        jobs.retry_now(db, job, user.name)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_409_CONFLICT, str(exc))
+    record(db, user.name, "it", "Background job retried", f"{job.kind} {job.ref}", job.id)
+    db.commit()
+    return jobs.describe(job)
+
+
+@router.post("/it/jobs/{job_id}/cancel")
+def job_cancel(job_id: str, db: Session = Depends(get_db), user: User = Depends(can_repair)) -> dict:
+    """Stops a job that has not run yet. A job already running finishes."""
+    from app.models.jobs import BackgroundJob
+    from app.services import jobs
+    job = db.scalar(select(BackgroundJob).where(BackgroundJob.id == job_id).with_for_update())
+    if job is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Job not found.")
+    if job.status not in ("queued", "retrying"):
+        raise HTTPException(status.HTTP_409_CONFLICT, "Only a job that is still waiting can be cancelled.")
+    job.status, job.finished_at = "cancelled", datetime.now(timezone.utc)
+    job.last_error = f"cancelled by {user.name}"[:300]
+    record(db, user.name, "it", "Background job cancelled", f"{job.kind} {job.ref}", job.id)
+    db.commit()
+    return jobs.describe(job)
+
+
+@router.get("/it/receipts")
+def receipt_diagnostics(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict:
+    """Customer receipts for IT: links made, emails queued, sent, failed,
+    and why (failure categories, never addresses)."""
+    from app.models.jobs import BackgroundJob
+    from app.models.sales import ReceiptShare
+    from app.services import email as mail
+    since = datetime.now(timezone.utc) - timedelta(days=7)
+    by_status = dict(db.execute(select(BackgroundJob.status, func.count()).where(
+        BackgroundJob.kind == "receipt_email", BackgroundJob.created_at >= since).group_by(BackgroundJob.status)).all())
+    reasons = dict(db.execute(select(BackgroundJob.last_error, func.count()).where(
+        BackgroundJob.kind == "receipt_email", BackgroundJob.status == "failed",
+        BackgroundJob.created_at >= since).group_by(BackgroundJob.last_error)).all())
+    links = dict(db.execute(select(ReceiptShare.channel, func.count()).where(
+        ReceiptShare.created_at >= since).group_by(ReceiptShare.channel)).all())
+    return {"days": 7, "emails": by_status, "failure_reasons": reasons, "links": links,
+            "email": mail.status(), "worker_running": __import__("app.services.jobs", fromlist=["x"]).worker_running()}
 
 
 # ---- email ----------------------------------------------------------------------------
