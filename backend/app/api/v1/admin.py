@@ -201,8 +201,13 @@ def _change_role(db: Session, payload: dict, approver: User, requester: User) ->
 
 
 @router.get("/users", response_model=list[UserOut])
-def users(db: Session = Depends(get_db), _: User = Depends(requires("staff.manage"))):
-    return [_user_out(u) for u in db.scalars(select(User).order_by(User.name)).all()]
+def users(archived: bool = False, db: Session = Depends(get_db), _: User = Depends(requires("staff.manage"))):
+    """Everyone who can sign in, or has been switched off. People who have
+    left (removed / archived) only appear when asked for (1.47.1)."""
+    stmt = select(User).order_by(User.name)
+    if not archived:
+        stmt = stmt.where(User.archived_at.is_(None))
+    return [_user_out(u) for u in db.scalars(stmt).all()]
 
 
 def _names(db: Session, username: str | None, employee_no: str | None, except_id: str = "") -> tuple[str | None, str | None]:

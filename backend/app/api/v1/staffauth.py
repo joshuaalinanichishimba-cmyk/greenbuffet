@@ -347,7 +347,24 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
             user = c
             key = f"code:{c.id}"
             break
+    temp_password = False
+    if used is None:
+        # Staff & roles -> Reset password hands out a temporary PASSWORD, which
+        # looks just like an access code, and people type it on this screen.
+        # It is already a full credential for the account (it signs in on the
+        # normal page too), so accepting it here weakens nothing; it only
+        # works while the account still has to choose a new password, and
+        # wrong guesses count against the same lock-out (1.47.1).
+        typed = body.code.strip()
+        for c in candidates[:3]:
+            if c.must_change_password and c.password_hash and verify_password(typed, c.password_hash):
+                user, key, temp_password = c, f"code:{c.id}", True
+                used = True
+                break
     if used is not None:
+        if temp_password and body.new_password == body.code.strip():
+            raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
+                                "Choose your own new password, not the temporary one you were given.")
         weak = password_problem(body.new_password, user.email or user.username or "", user.name)
         if body.pin and not weak:
             if not authpolicy.pin_allowed(db, user.role):
@@ -368,14 +385,15 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
                        path=request.url.path, every_seconds=60)
         db.commit()
         raise HTTPException(status.HTTP_401_UNAUTHORIZED,
-                            "That name and code do not match a current access code. Codes work once, for 24 hours.")
+                            ("That name and code do not match a current access code or temporary password. "
+                             "Codes work once, for 24 hours; temporary passwords must be typed exactly, capitals included."))
     user.password_hash = hash_password(body.new_password)
     user.must_change_password = False
     user.token_version = (user.token_version or 0) + 1
     end_sessions(db, user, "password", "access code")
     if body.pin:
         staffcreds.set_pin(user, body.pin)
-    emailed = (used.created_by or "").startswith("email:") and bool(user.email)
+    emailed = (not temp_password) and (used.created_by or "").startswith("email:") and bool(user.email)
     if emailed:
         # The code came only to this address, so using it proves the person
         # reads it: email sign-in codes start working at once (1.41.0).
@@ -389,6 +407,7 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
         req.status, req.handled_by, req.handled_at = "done", "access code used", _now()
     record(db, user.name, "security",
            "Owner account activated from the email invitation" if user.role_id == "owner" and emailed
+           else "Account activated with a temporary password" if temp_password
            else "Account activated with an access code",
            "password chosen" + (" and PIN set" if body.pin else "") + (", email confirmed" if emailed else ""),
            user.id)
@@ -409,7 +428,7 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
             user.totp_enabled = False
         user.two_step_method = "email"
         return _auth._email_sign_in_code(db, user)
-    return _auth._signed_in(db, user, request, how="access code")
+    return _auth._signed_in(db, user, request, how="temporary password" if temp_password else "access code")
 
 
 # ---- "I cannot sign in" -------------------------------------------------------------------

@@ -145,7 +145,8 @@ def follow_account(db: Session, user: User) -> None:
 def repair(db: Session) -> dict:
     """Once at start-up: every active account gets its staff record. Idempotent:
     a second run finds everything linked and changes nothing. Archived and
-    suspended accounts are left alone, so removed sample accounts never return."""
+    suspended accounts never get a new record, so removed sample accounts never
+    return; a removed account's open staff record is closed."""
     counts = {"checked": 0, "created": 0, "linked existing": 0, "linked already": 0, "reactivated": 0, "left": 0}
     flagged: list[str] = []
     users = db.scalars(select(User).where(User.is_active.is_(True), User.archived_at.is_(None))).all()
@@ -157,6 +158,18 @@ def repair(db: Session) -> dict:
             flagged.append(what)
         else:
             counts[what] = counts.get(what, 0) + 1
+    # Accounts removed (archived) before 1.47.1 kept an active staff record,
+    # so the person stayed on the staff list, rota and payroll. Close those
+    # records; nothing is deleted and Restore reopens them. Suspended (not
+    # removed) people are still employed and are left alone (1.47.1).
+    from app.services.audit import record
+    counts["closed for removed accounts"] = 0
+    for e, u in db.execute(select(Employee, User).join(User, Employee.user_id == User.id).where(
+            User.archived_at.is_not(None), Employee.is_active.is_(True))).all():
+        e.is_active = False
+        counts["closed for removed accounts"] += 1
+        record(db, "system (staff record check)", "people", "Staff record closed",
+               f"{u.name}: their account was removed", e.number)
     db.commit()
     return {"counts": counts, "flagged": flagged}
 
@@ -167,8 +180,9 @@ def main() -> None:
         result = repair(db)
     c = result["counts"]
     log.warning("Staff records: %d active account(s) checked; %d created, %d linked to an existing record, "
-                "%d already linked, %d left for an owner.", c["checked"], c["created"], c["linked existing"],
-                c["linked already"], c["left"])
+                "%d already linked, %d left for an owner; %d closed because the account was removed.",
+                c["checked"], c["created"], c["linked existing"], c["linked already"], c["left"],
+                c.get("closed for removed accounts", 0))
     for line in result["flagged"]:
         log.warning("  staff record needs an owner: %s", line)
 

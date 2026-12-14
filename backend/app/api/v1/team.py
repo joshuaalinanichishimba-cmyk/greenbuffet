@@ -865,6 +865,12 @@ def restore(user_id: str, user: User = Depends(current_user), db: Session = Depe
     t.is_active = True
     t.archived_at = None
     t.suspended_reason = ""
+    # Bringing back someone who had left reopens their staff record too, with
+    # the same staff number and all their history (1.47.1).
+    if was["archived"]:
+        rec = db.scalar(select(Employee).where(Employee.user_id == t.id))
+        if rec is not None:
+            rec.is_active = True
     db.query(LoginAttempt).filter(LoginAttempt.email == t.email, LoginAttempt.succeeded.is_(False)).delete()
     record(db, user.name, "security", "Account restored", t.name, t.id, before=was, after={"active": True})
     notify_owners(db, "account_suspended", f"{t.name}'s account restored", f"By {user.name}.", f"/team/{t.id}",
@@ -883,6 +889,13 @@ def archive(user_id: str, body: ReasonIn, user: User = Depends(current_user), db
     t.suspended_reason = body.reason.strip()
     t.token_version = (t.token_version or 0) + 1
     end_sessions(db, t, "archived", user.name)
+    # Someone who has left is gone from the staff list, rota, clocking and the
+    # next payroll too, not just from sign-in. Their staff record is closed,
+    # never deleted: attendance, payslips, sales and the audit trail stay, and
+    # Restore reopens it with the same staff number (1.47.1).
+    rec = db.scalar(select(Employee).where(Employee.user_id == t.id))
+    if rec is not None:
+        rec.is_active = False
     record(db, user.name, "security", "Account archived", f"{t.name}: {t.suspended_reason}", t.id)
     notify_owners(db, "account_suspended", f"{t.name}'s account archived", f"By {user.name}: {t.suspended_reason}.",
                   f"/team/{t.id}", exclude=user.id)

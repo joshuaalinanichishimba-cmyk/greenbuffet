@@ -58,7 +58,7 @@ async function submit() {
   if (busy.value) return
   error.value = ''
   if (!account.value.trim() || code.value.trim().length < 6) {
-    error.value = 'Type your username or staff number and the code your manager gave you.'
+    error.value = 'Type your username or staff number and the code or temporary password your manager gave you.'
     return
   }
   if (!ok.value) {
@@ -72,7 +72,7 @@ async function submit() {
   busy.value = true
   try {
     const result = await api.post<LoginResult>('/auth/activate', {
-      account: account.value.trim(), code: code.value.trim().toUpperCase(), new_password: next.value,
+      account: account.value.trim(), code: code.value.trim(), new_password: next.value,
       ...(pin.value ? { pin: pin.value } : {}),
     })
     next.value = again.value = pin.value = pin2.value = ''
@@ -100,10 +100,10 @@ async function submit() {
                spellcheck="false" :readonly="staffLink || invited" required />
       </div>
       <div class="field">
-        <label for="code">Access code</label>
-        <input id="code" v-model="code" class="in code" type="text" autocomplete="one-time-code" autocapitalize="characters"
+        <label for="code">Access code or temporary password</label>
+        <input id="code" v-model="code" class="in code" type="text" autocomplete="one-time-code" autocapitalize="off" autocorrect="off"
                spellcheck="false" :readonly="staffLink || invited" placeholder="ABCDE-FGH23" required />
-        <p class="muted-note">Use the latest code issued for your account. It works once, for 24 hours. A new code cancels the old one. If you already set your password, go back to sign in.</p>
+        <p class="muted-note">Type it exactly as given: access codes are not case-sensitive, temporary passwords are. Use the latest one issued for your account; a new one cancels the old one. If you already set your password, go back to sign in.</p>
       </div>
       <PasswordInput id="new" v-model="next" label="Choose a password" autocomplete="new-password" describedby="rules" />
       <PasswordInput id="con" v-model="again" label="Type it again" autocomplete="new-password"
@@ -137,5 +137,5 @@ async function submit() {
 .pin-set { border: 1px solid var(--line); border-radius: 12px; padding: 0.75rem 0.9rem; margin: 0.75rem 0; }
 .pin-set legend { font-weight: 600; padding: 0 0.3rem; }
 .pins { display: grid; grid-template-columns: 1fr 1fr; gap: 0.6rem; }
-.code { letter-spacing: 0.08em; text-transform: uppercase; }
+.code { letter-spacing: 0.08em; }
 </style>

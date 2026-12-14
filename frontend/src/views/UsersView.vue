@@ -200,8 +200,9 @@ function changeEmail(user: User) {
         Nobody, you included, ever sees the password they choose.
       </p>
       <p v-else class="muted">
-        Hand this to them now, with the email {{ issued.email }}. It cannot be shown again, but you
-        can reset it as often as you need.
+        Hand this to them now. They sign in with {{ issued.email || 'their username or staff number' }} and this
+        temporary password (capitals matter), or type both under <b>First time? Use your access code</b>, then choose
+        their own password. It cannot be shown again, but you can reset it as often as you need.
       </p>
       <div class="issued-actions">
         <button v-if="!issued.invited" class="btn-quiet btn-small" @click="copyPassword">Copy password</button>
