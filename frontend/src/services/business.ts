@@ -26,7 +26,7 @@ export function loadBusiness(force = false): Promise<void> {
   return pending
 }
 
-/** "The Green Buffet · Liberty Mall, Kitwe", or just the name when no location is set. */
+/** "The Green Buffet · <location from Settings>", or just the name when no location is set. */
 export function businessLine(): string {
   return business.location ? `${business.name} · ${business.location}` : business.name
 }

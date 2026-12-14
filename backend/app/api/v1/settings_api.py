@@ -63,7 +63,9 @@ ALLOWED = {
 
 BUSINESS_KEYS = {
     "business_name": "The Green Buffet",
-    "business_address": "Liberty Mall, Kitwe",
+    # No built-in town: the location is whatever the owners save in Settings
+    # (an empty one prints nothing rather than a place the restaurant is not).
+    "business_address": "",
     "business_phone": "0960554543 / 0972699005",
     "business_email": "",
     "business_tpin": "",

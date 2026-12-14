@@ -38,7 +38,7 @@ const businessFields = [
   { key: 'business_name', label: 'Business name', hint: 'Shown on receipts and reports' },
   { key: 'business.social', label: 'Social handle', hint: '' },
   { key: 'business_phone', label: 'Phone numbers', hint: '' },
-  { key: 'business_address', label: 'Location', hint: 'Town and place, e.g. Liberty Mall, Kitwe. Changes receipts, payslips, reports, the online shop and messages at once.' },
+  { key: 'business_address', label: 'Location', hint: 'Place and town, e.g. Liberty Mall, Lusaka. Changes receipts, payslips, reports, the online shop and messages at once.' },
   { key: 'business_email', label: 'Email', hint: '' },
   { key: 'business_tpin', label: 'TPIN', hint: 'Printed on receipts' },
   { key: 'business_vat_number', label: 'VAT number', hint: '' },

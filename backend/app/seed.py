@@ -64,8 +64,6 @@ STARTER_CHECKLISTS = [
     ]),
 ]
 
-# Somewhere to start for delivery. Kitwe areas and real-ish fees, meant to be
-# corrected on the Delivery screen rather than guessed at by the owner.
 
 
 def mark_stamp_categories(db) -> list[str]:
