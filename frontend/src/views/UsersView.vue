@@ -179,8 +179,9 @@ function changeEmail(user: User) {
     <h1>Staff & roles</h1>
     <p class="lead">
       Everyone who signs in needs their own account, so the till, the kitchen and the books all
-      record who did what. New accounts get a temporary password and must choose their own on first
-      sign-in.
+      record who did what. Owners, managers, accountants, business analysts and IT are invited by
+      email and choose their own password from the link; cashier and kitchen accounts get a temporary
+      password or access code. The email of someone who was removed can be used again.
     </p>
     <SubNav :links="[{ to: '/users', label: 'Staff', show: session.can('staff.manage') }, { to: '/roles', label: 'Roles & permissions', show: session.can('roles.manage') }]" />
 

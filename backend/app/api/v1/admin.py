@@ -261,8 +261,9 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose a role.")
     _may_manage(db, user, role)
     email = (str(body.email).strip().lower() if body.email else None) or None
-    if email and db.scalar(select(User).where(func.lower(User.email) == email)):
-        raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
+    if email:
+        # A removed account gives its email up; a current one never does (1.47.3).
+        staffcreds.free_email(db, email, user)
     if not email and role.id in two_step_roles(db):
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
                             f"{role.label} accounts need an email address, for sign-in codes and recovery.")
@@ -433,8 +434,7 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
     if body.email:
         new_email = body.email.strip().lower()
         if new_email != target.email:
-            if db.scalar(select(User).where(User.email == new_email, User.id != target.id)):
-                raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
+            staffcreds.free_email(db, new_email, user, keep_for=target.id)
             if target.id == user.id:
                 raise HTTPException(status.HTTP_409_CONFLICT,
                                     "Change your own email from your profile, where both addresses are confirmed.")

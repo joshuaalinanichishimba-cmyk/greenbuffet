@@ -290,3 +290,41 @@ def open_access_code(db: Session, user: User) -> datetime | None:
     return db.scalar(select(func.max(AuthChallenge.expires_at)).where(
         AuthChallenge.purpose == "access", AuthChallenge.user_id == user.id, AuthChallenge.used_at.is_(None),
         AuthChallenge.expires_at > now()))
+
+
+def free_email(db, email: str, actor, *, keep_for=None):
+    """Make an email address usable again when the only account holding it
+    has been removed (archived), 1.47.3.
+
+    Removing someone keeps their account so their sales, clocking, payslips
+    and audit trail stay attached to them; until now it also kept their email,
+    so the address could never be used again. Here the address is taken off
+    the removed account (its history is untouched; Restore will ask for an
+    email if its role needs one) and the change is written to the audit log.
+    An address still held by an active, suspended or switched-off account is
+    never released. Raises 409 in that case; returns the removed account it
+    was taken from, or None if nobody held it."""
+    from fastapi import HTTPException, status
+    from sqlalchemy import func, select
+    from app.models.access import User
+    from app.services.audit import record
+    holder = db.scalar(select(User).where(func.lower(User.email) == email.strip().lower()))
+    if holder is None or (keep_for is not None and holder.id == keep_for):
+        return None
+    if holder.archived_at is None:
+        state = "an active" if holder.is_active else "a switched-off"
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"That email belongs to {state} account ({holder.name}). Use that account, or change "
+                            "its email first.")
+    if holder.role_id == "owner" and actor is not None and actor.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN,
+                            "That email belonged to a removed owner account. Only an owner can reuse it.")
+    holder.email = None
+    holder.email_verified_at = None
+    if holder.two_step_method == "email":
+        holder.two_step_method = ""
+    db.flush()
+    record(db, getattr(actor, "name", "system"), "security", "Email released from a removed account",
+           f"{email.strip().lower()} taken off {holder.name}'s removed account so it can be used again; "
+           "their history is kept", holder.id)
+    return holder

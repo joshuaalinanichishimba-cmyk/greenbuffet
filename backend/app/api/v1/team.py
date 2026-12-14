@@ -975,7 +975,9 @@ def email_recovery(user_id: str, body: EmailRecoveryIn, user: User = Depends(cur
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "That is not an email address.")
     if new_email == t.email:
         raise HTTPException(status.HTTP_409_CONFLICT, "That is already the account's email address.")
-    if db.scalar(select(User.id).where(User.email == new_email, User.id != t.id)):
+    from app.models.access import User as _U
+    holder = db.scalar(select(_U).where(func.lower(_U.email) == new_email, _U.id != t.id))
+    if holder is not None and holder.archived_at is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "That email already has an account.")
     payload = {"user_id": t.id, "new_email": new_email, "identity_check": body.identity_check.strip(),
                "reason": body.reason.strip()}
@@ -1002,6 +1004,8 @@ def _recover_email(db: Session, t: User, payload: dict, who: str, who_id: str | 
     mail.send_alert(db, t, "Your Green Buffet email address was replaced",
                     f"{who} replaced it after checking who you are. If you did not ask for this, tell the other "
                     "owner straight away.")
+    from app.services import staffcreds
+    staffcreds.free_email(db, payload["new_email"], db.get(User, who_id) if who_id else None, keep_for=t.id)
     t.email = payload["new_email"]
     t.email_verified_at = None            # must be confirmed by the person before any code or link goes there
     if t.two_step_method == "email":
@@ -1035,7 +1039,8 @@ def _register_dual() -> None:
         t = db.get(User, payload["user_id"])
         if not t:
             raise HTTPException(404, "That account no longer exists.")
-        if db.scalar(select(User.id).where(User.email == payload["new_email"], User.id != t.id)):
+        if db.scalar(select(User.id).where(User.email == payload["new_email"], User.id != t.id,
+                                           User.archived_at.is_(None))):
             raise HTTPException(409, "That email has since been taken by another account.")
         _recover_email(db, t, payload, f"{requester.name}, approved by {approver.name}", None)
         return f"{t.name} confirms the new address under Security before codes or links go there."
