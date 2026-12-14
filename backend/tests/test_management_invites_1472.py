@@ -73,3 +73,59 @@ def test_cashiers_are_not_invited(owner):
     r = api("POST", "/admin/users", owner, json={"name": "Fictional Cashier Mail", "email": address,
                                                  "role_id": "cashier"})
     assert r.status_code == 201 and r.json()["temporary_password"], r.text
+
+
+# ---- 1.47.4: Reset password never shows a management password on screen -------------
+
+def _set_up(token_owner, role):
+    r, address, since = invite(token_owner, role)
+    _, code = _latest_invite(address, since)
+    a = api("POST", "/auth/activate", json={"account": address, "code": code, "new_password": strong()})
+    assert a.status_code == 200, a.text
+    return r.json()["id"], address
+
+
+@pytest.mark.parametrize("role", MANAGEMENT)
+def test_reset_for_management_emails_a_link_and_shows_nothing(owner, role):
+    uid, address = _set_up(owner, role)
+    r = api("POST", f"/admin/users/{uid}/reset-password", owner)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["temporary_password"] is None and body["sent"] == "reset link" and body["sent_to"]
+    # The old password is switched off straight away.
+    from app.core.database import SessionLocal
+    from app.models.access import User
+    with SessionLocal() as db:
+        assert db.get(User, uid).must_change_password
+
+
+def test_reset_for_management_never_set_up_sends_a_fresh_invitation(owner):
+    r, address, since = invite(owner, "it")
+    _, first = _latest_invite(address, since)
+    since2 = time.time() - 0.5
+    time.sleep(1)
+    out = api("POST", f"/admin/users/{r.json()['id']}/reset-password", owner).json()
+    assert out["temporary_password"] is None and out["sent"] == "invitation"
+    _, second = _latest_invite(address, since2)
+    assert second != first
+    assert api("POST", "/auth/activate", json={"account": address, "code": second,
+                                               "new_password": strong()}).status_code == 200
+
+
+def test_reset_for_management_without_email_is_refused(owner):
+    from app.core.database import SessionLocal
+    from app.models.access import User
+    uid, _ = _set_up(owner, "it")
+    with SessionLocal() as db:   # an IT account made before email was required
+        db.get(User, uid).email = None
+        db.commit()
+    r = api("POST", f"/admin/users/{uid}/reset-password", owner)
+    assert r.status_code == 409 and "email" in r.json()["detail"]
+
+
+def test_reset_for_a_cashier_still_shows_a_temporary_password(owner):
+    address = f"cash-{uuid.uuid4().hex[:6]}@test.zm"
+    made = api("POST", "/admin/users", owner, json={"name": "Fictional Cashier Reset", "email": address,
+                                                    "role_id": "cashier"}).json()
+    r = api("POST", f"/admin/users/{made['id']}/reset-password", owner).json()
+    assert r["temporary_password"] and r["sent"] is None

@@ -278,7 +278,8 @@ async function resetPassword() {
   busy.value = true
   try {
     const r = await api.resetUserPassword(profile.value.id)
-    tempPassword.value = r.temporary_password
+    if (r.temporary_password) tempPassword.value = r.temporary_password
+    else notice.value = `A password ${r.sent ?? 'reset link'} went to ${r.sent_to}. Nothing is shown here: ${profile.value.name} opens the email and chooses their own password. Their old password and devices are switched off.`
     await load()
   } catch (e) {
     fail(e, 'Could not reset the password.')

@@ -561,6 +561,47 @@ def audit(
     ]
 
 
+def _reset_by_email(db: Session, user: User, target: User) -> PasswordResetOut:
+    """Owner and management accounts (IT, Manager, Accountant, Business
+    Analyst) sign in with their own email, so a reset never shows a password
+    to the person pressing the button (1.47.4). Someone who has never set up
+    gets a fresh invitation; anyone else gets a one-time reset link at their
+    own address. Their old password stops working and their devices are
+    signed out straight away, so a lost or shared password is shut off even
+    before they open the email."""
+    label = target.role.label
+    if not target.email:
+        raise HTTPException(status.HTTP_409_CONFLICT,
+                            f"{label} accounts sign in with their own email, and {target.name} has none yet. Add "
+                            "their email address first, then reset.")
+    if not mail.configured():
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                            f"{label} passwords are reset by email, and email is not set up on this server yet.")
+    never_set_up = target.last_login_at is None and target.must_change_password
+    target.password_hash = hash_password(secrets.token_urlsafe(32))   # nobody knows it; the link sets the next one
+    target.must_change_password = True
+    target.token_version = (target.token_version or 0) + 1
+    end_sessions(db, target, "password", user.name)
+    db.query(LoginAttempt).filter(LoginAttempt.email == staffcreds.sign_in_key(target)).delete()
+    try:
+        if never_set_up:
+            code, _until = staffcreds.new_access_code(db, target, user.name, emailed=True)
+            mail.send_invite(db, target, code, user.name, staffcreds.ACCESS_CODE_HOURS)
+            sent = "invitation"
+        else:
+            _, token = mail.issue(db, target, "reset", target.email, link=True)
+            mail.send_reset(db, target, token)
+            sent = "reset link"
+    except mail.EmailNotSent:
+        db.rollback()
+        raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The email could not be sent. Nothing was changed. Try again.")
+    record(db, user.name, "security", f"Password reset: {sent} emailed", target.name,
+           staffcreds.shown_identity(target))
+    db.commit()
+    db.refresh(target)
+    return PasswordResetOut(user=_user_out(target), sent_to=mail.mask(target.email), sent=sent)
+
+
 @router.post("/users/{user_id}/reset-password", response_model=PasswordResetOut)
 def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Depends(requires("staff.manage"))):
     """Issues a temporary password and lifts any sign-in lockout on the account."""
@@ -575,6 +616,8 @@ def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Dep
         raise HTTPException(status.HTTP_409_CONFLICT,
                             "One owner cannot set a password for the other. They can use Forgot your password on "
                             "the sign-in screen, or scripts\\reset-owner.ps1 on the server computer.")
+    if target.role_id in INVITED_ROLES and target.id != user.id:
+        return _reset_by_email(db, user, target)
     temporary = generate_temp_password()
     target.password_hash = hash_password(temporary)
     target.must_change_password = True

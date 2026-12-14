@@ -14,7 +14,7 @@ const busyId = ref('')
 /** Shown once after a password or access code is issued; never retrievable afterwards. */
 /** Roles invited by email with a one-time link: owners and the management roles (1.47.2). */
 const INVITED = ['owner', 'manager', 'accountant', 'analyst', 'it']
-const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean } | null>(null)
+const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean; reset?: boolean } | null>(null)
 
 const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
 const requiresEmail = (roleId: string) => ['owner', 'it', 'manager', 'accountant', 'analyst'].includes(roleId)
@@ -145,7 +145,9 @@ async function resetPassword(user: User) {
   busyId.value = user.id
   try {
     const result = await api.resetUserPassword(user.id)
-    issued.value = { name: result.user.name, email: result.user.email ?? '', password: result.temporary_password }
+    issued.value = result.temporary_password
+      ? { name: result.user.name, email: result.user.email ?? '', password: result.temporary_password }
+      : { name: result.user.name, email: result.sent_to ?? '', password: '', invited: true, reset: result.sent === 'reset link' }
     users.value = users.value.map((u) => (u.id === result.user.id ? result.user : u))
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not reset that password.'
@@ -189,9 +191,13 @@ function changeEmail(user: User) {
     <p v-if="notice" class="alert" role="status">{{ notice }}</p>
 
     <div v-if="issued" class="issued">
-      <b>{{ issued.invited ? 'Invitation sent' : issued.code ? 'Access code' : 'Temporary password' }} for {{ issued.name }}</b>
+      <b>{{ issued.reset ? 'Reset link emailed' : issued.invited ? 'Invitation sent' : issued.code ? 'Access code' : 'Temporary password' }} for {{ issued.name }}</b>
       <code v-if="!issued.invited">{{ issued.password }}</code>
-      <p v-if="issued.invited" class="muted">
+      <p v-if="issued.reset" class="muted">
+        A one-time link went to {{ issued.email }}. {{ issued.name.split(' ')[0] }} opens it and chooses a new password;
+        their old password and devices are already switched off. Nobody ever sees their password.
+      </p>
+      <p v-else-if="issued.invited" class="muted">
         An invitation went to {{ issued.email }}. {{ issued.name.split(' ')[0] }} opens the link (it works once, for
         24 hours) and chooses their own password; signing in then also asks for a code sent to that address. The
         owners are told when they activate it. Nobody ever sees their password.

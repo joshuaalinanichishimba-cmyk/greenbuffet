@@ -935,7 +935,7 @@ export const api = {
   resendInvite: (id: string) =>
     request<{ sent_to: string; hours: number }>(`/admin/users/${id}/invite`, { method: 'POST', body: '{}' }),
   resetUserPassword: (id: string) =>
-    request<{ user: User; temporary_password: string }>(`/admin/users/${id}/reset-password`, {
+    request<{ user: User; temporary_password: string | null; sent_to: string | null; sent: string | null }>(`/admin/users/${id}/reset-password`, {
       method: 'POST',
     }),
   permissions: () => request<PermissionInfo[]>('/admin/permissions'),

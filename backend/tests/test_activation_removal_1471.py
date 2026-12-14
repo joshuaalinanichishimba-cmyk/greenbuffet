@@ -68,7 +68,10 @@ def test_temporary_password_never_skips_the_email_step_for_management(owner):
         u = db.get(User, made["id"])
         u.email_verified_at, u.two_step_method = datetime.now(timezone.utc), "email"
         db.commit()
-    temporary = reset(owner, made["id"])
+    # Reset password no longer shows management passwords (1.47.4); a manager
+    # given a temporary password before then must still get the email step.
+    from testenv import temporary_password
+    temporary = temporary_password({"id": made["id"]}, owner)
     r, _ = activate(address, temporary)
     assert r.status_code == 200 and r.json()["needs_code"] and not r.json()["token"], r.text
 

@@ -157,7 +157,12 @@ class UserPatchIn(BaseModel):
 
 class PasswordResetOut(BaseModel):
     user: UserOut
-    temporary_password: str
+    # Cashier and kitchen: a temporary password shown once. Owner and
+    # management accounts get nothing on screen; a link goes to their own
+    # email instead (1.47.4), and ``sent_to`` is the masked address.
+    temporary_password: str | None = None
+    sent_to: str | None = None
+    sent: str | None = None          # "reset link" or "invitation"
 
 
 class PasswordChangeIn(BaseModel):

@@ -13,18 +13,24 @@ OWNER2 = {"email": os.environ.get("GB_EMAIL2", "owner2@greenbuffet.zm"), "passwo
 
 
 def temporary_password(created: dict, owner_token: str) -> str:
-    """The temporary password for an account a test just made.
+    """A temporary password for an account a test just made.
 
-    Cashier and kitchen accounts with an email get one when they are made.
+    Cashier and kitchen accounts get one on screen when they are made.
     Owner and management accounts (Manager, Accountant, Business Analyst, IT)
-    are invited by email instead and get none (1.47.2); for those the test
-    asks for one exactly as an owner would, with Staff & roles -> Reset
-    password. The account still has to choose a new password and, for
-    management, still signs in with the emailed code."""
+    never do: they are invited by email (1.47.2) and Reset password emails
+    them a link (1.47.4). For those, this fixture puts a known temporary
+    password straight into the isolated test database, as if the person had
+    used their link; the account still has to choose a new password and,
+    for management, still signs in with the emailed code."""
     if created.get("temporary_password"):
         return created["temporary_password"]
-    import requests
-    r = requests.post(f"{BASE}/admin/users/{created['id']}/reset-password",
-                      headers={"Authorization": f"Bearer {owner_token}"}, timeout=60)
-    assert r.status_code == 200, r.text
-    return r.json()["temporary_password"]
+    import secrets as _s
+    from app.core.database import SessionLocal
+    from app.core.security import hash_password
+    from app.models.access import User
+    temp = "Tmp-" + _s.token_hex(6)
+    with SessionLocal() as db:
+        u = db.get(User, created["id"])
+        u.password_hash, u.must_change_password = hash_password(temp), True
+        db.commit()
+    return temp
