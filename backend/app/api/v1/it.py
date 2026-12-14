@@ -30,7 +30,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import engine, get_db
-from app.core.permissions import current_user, requires
+from app.core.permissions import current_user, requires, check_fresh
 from app.core.security import verify_password
 from app.models.access import AuditLog, User, UserSession
 from app.models.base import Base, new_id
@@ -531,12 +531,15 @@ def _account_for_revoke(db: Session, email: str) -> User:
 
 
 @router.post("/it/repairs/{key}/run")
-def run_repair(key: str, body: RepairIn, db: Session = Depends(get_db), user: User = Depends(can_repair)) -> dict:
+def run_repair(key: str, body: RepairIn, request: Request, db: Session = Depends(get_db),
+               user: User = Depends(can_repair)) -> dict:
     r = REPAIRS.get(key)
     if not r:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "No such repair.")
     if r["risk"] in ("high", "critical") and not (body.password and verify_password(body.password, user.password_hash)):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Type your password to confirm a high-risk repair.")
+    if r["risk"] in ("high", "critical"):
+        check_fresh(db, request, "it_repair")      # confirm it's you (1.49.0)
     if r["risk"] in ("high", "critical"):
         # A recovery point first (1.46.0): no high-risk work without a backup
         # taken in the last 24 hours.
@@ -1183,6 +1186,59 @@ def receipt_diagnostics(db: Session = Depends(get_db), _: User = Depends(can_vie
         ReceiptShare.created_at >= since).group_by(ReceiptShare.channel)).all())
     return {"days": 7, "emails": by_status, "failure_reasons": reasons, "links": links,
             "email": mail.status(), "worker_running": __import__("app.services.jobs", fromlist=["x"]).worker_running()}
+
+
+# ---- management sign-in (1.49.0) -----------------------------------------------------
+
+@router.get("/it/auth")
+def auth_diagnostics(db: Session = Depends(get_db), _: User = Depends(can_view)) -> dict:
+    """How management accounts sign in, as counts over the last 7 days: no
+    names, addresses, secrets or device identifiers. Cashier and kitchen
+    sign-ins are not part of this."""
+    from app.models.access import TrustedDevice
+    from app.models.staffauth import PasskeyCredential
+    from app.services.accounts import PRIVILEGED, management_trust_days
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=7)
+    mgmt = select(User.id).where(User.role_id.in_(PRIVILEGED))
+    methods = dict(db.execute(select(UserSession.method, func.count()).where(
+        UserSession.user_id.in_(mgmt), UserSession.started_at >= since).group_by(UserSession.method)).all())
+    remembered = db.scalar(select(func.count()).select_from(UserSession).where(
+        UserSession.user_id.in_(mgmt), UserSession.started_at >= since, UserSession.strong_at.is_(None))) or 0
+    kinds = ("failed_sign_in", "sign_in_locked", "network_locked", "passkey_failed", "passkey_added",
+             "passkey_removed", "passkey_used")
+    events = dict(db.execute(select(SecurityEvent.kind, func.count()).where(
+        SecurityEvent.at >= since, SecurityEvent.kind.in_(kinds)).group_by(SecurityEvent.kind)).all())
+    days = management_trust_days(db)
+    trusted = db.scalars(select(TrustedDevice).where(TrustedDevice.user_id.in_(mgmt))).all()
+    active = expired = revoked = 0
+    for t in trusted:
+        if t.revoked_at:
+            revoked += 1
+            continue
+        created = t.created_at if t.created_at.tzinfo else t.created_at.replace(tzinfo=timezone.utc)
+        ends = t.expires_at if t.expires_at.tzinfo else t.expires_at.replace(tzinfo=timezone.utc)
+        if ends > now and created + timedelta(days=days) > now and days > 0:
+            active += 1
+        else:
+            expired += 1
+    passkeys = db.scalar(select(func.count()).select_from(PasskeyCredential).where(
+        PasskeyCredential.user_id.in_(mgmt), PasskeyCredential.revoked_at.is_(None))) or 0
+    people_with = db.scalar(select(func.count(func.distinct(PasskeyCredential.user_id))).where(
+        PasskeyCredential.user_id.in_(mgmt), PasskeyCredential.revoked_at.is_(None))) or 0
+    people = db.scalar(select(func.count()).select_from(User).where(
+        User.role_id.in_(PRIVILEGED), User.is_active.is_(True), User.archived_at.is_(None))) or 0
+    audit = dict(db.execute(select(AuditLog.action, func.count()).where(
+        AuditLog.at >= since, AuditLog.area == "security",
+        AuditLog.action.in_(("Screen locked", "Screen unlocked", "Identity confirmed"))).group_by(AuditLog.action)).all())
+    locked_now = db.scalar(select(func.count()).select_from(UserSession).where(
+        UserSession.user_id.in_(mgmt), UserSession.ended_at.is_(None), UserSession.locked_at.is_not(None))) or 0
+    return {"days": 7, "sign_ins_by_method": methods, "sign_ins_on_remembered_device": remembered,
+            "events": events, "trusted_devices": {"active": active, "expired": expired, "revoked": revoked,
+                                                   "limit_days": days},
+            "passkeys": {"active": passkeys, "accounts_with": people_with, "management_accounts": people},
+            "screen_locks": audit.get("Screen locked", 0), "unlocks": audit.get("Screen unlocked", 0),
+            "identity_confirmations": audit.get("Identity confirmed", 0), "locked_now": locked_now}
 
 
 # ---- email ----------------------------------------------------------------------------

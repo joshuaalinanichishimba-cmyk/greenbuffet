@@ -162,7 +162,8 @@ RETIRED_ROLES = {"admin": "manager", "inventory": "kitchen"}
 
 # Calls a locked screen may still make: to unlock, sign out, switch person,
 # and to keep its heartbeat going (a locked screen is "away", not offline).
-LOCKED_MAY = ("/auth/unlock", "/auth/pin/unlock", "/auth/logout", "/auth/me", "/presence/heartbeat")
+LOCKED_MAY = ("/auth/unlock", "/auth/unlock/options", "/auth/unlock/passkey", "/auth/pin/unlock", "/auth/logout",
+              "/auth/me", "/presence/heartbeat")
 # Calls an owner who has not yet set up two-step sign-in may make: enough to
 # set it up, change a password and sign out, and nothing else.
 SETUP_MAY = ("/auth/me", "/auth/logout", "/auth/change-password", "/auth/two-step", "/auth/email",
@@ -244,12 +245,29 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
         last_active = session.last_active_at or session.started_at
         if last_active.tzinfo is None:
             last_active = last_active.replace(tzinfo=timezone.utc)
-        if moment - last_active >= timedelta(minutes=5):
-            session.ended_at = moment
-            session.end_reason = "Inactivity timeout"
-            session.ended_by = "System"
-            db.commit()
-            raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired after inactivity. Sign in again.")
+        from app.services.accounts import MANAGEMENT_IDLE_END_HOURS, lock_minutes_for
+        lock_after = lock_minutes_for(db, user)
+        if lock_after is None:
+            # Cashier and kitchen: unchanged, signed out after 5 idle minutes.
+            if moment - last_active >= timedelta(minutes=5):
+                session.ended_at = moment
+                session.end_reason = "Inactivity timeout"
+                session.ended_by = "System"
+                db.commit()
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Session expired after inactivity. Sign in again.")
+        else:
+            # Management (1.49.0): the screen locks instead, so nothing open
+            # is lost; the session still ends after a long time unused, and
+            # always when its sign-in expires.
+            if moment - last_active >= timedelta(hours=MANAGEMENT_IDLE_END_HOURS):
+                session.ended_at = moment
+                session.end_reason = "Inactivity timeout"
+                session.ended_by = "System"
+                db.commit()
+                raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Please sign in again.")
+            if moment - last_active >= timedelta(minutes=lock_after) and not session.locked_at:
+                session.locked_at = moment
+                db.commit()
         # Locked at the counter: refused here, not only hidden on screen, so
         # nobody can carry on under someone else's name.
         if session.locked_at and not path.endswith(LOCKED_MAY):
@@ -291,3 +309,54 @@ def requires(*codes: str):
         return user
 
     return guard
+
+
+# ---- confirm it's you (1.49.0) ------------------------------------------------------
+#
+# Sensitive actions need a strong check on this very session within the last
+# few minutes (security.fresh_minutes, 5 by default): the emailed code or a
+# quick sign-in (passkey with fingerprint, face or PIN), or a sign-in that
+# met every check the account needs. A remembered device alone never counts.
+# The time is kept on the server (user_sessions.strong_at), never taken from
+# the screen. It proves who is acting; it never replaces a second owner's
+# approval where one is needed.
+
+FRESH_SCOPES = {
+    "security_policy": "change a sign-in or security setting",
+    "roles": "change someone's role or permissions",
+    "credentials": "remove a sign-in method",
+    "backups": "make or download a database backup",
+    "it_repair": "run an IT repair",
+    "approvals": "approve an owner request",
+    "payments": "change payment settings",
+}
+
+
+def require_fresh(scope: str):
+    if scope not in FRESH_SCOPES:
+        raise ValueError(f"unknown fresh-auth scope {scope}")
+
+    def dependency(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> User:
+        check_fresh(db, request, scope)
+        return user
+
+    return dependency
+
+
+def check_fresh(db: Session, request: Request, scope: str) -> None:
+    """Raises 428 unless this session passed a strong check recently. For
+    endpoints where only some changes are sensitive (a role change inside an
+    ordinary edit)."""
+    from datetime import datetime, timedelta, timezone
+    from app.models.access import UserSession
+    from app.services.accounts import fresh_minutes
+    sid = getattr(request.state, "session_id", None)
+    session = db.get(UserSession, sid) if sid else None
+    strong = session.strong_at if session else None
+    if strong is not None and strong.tzinfo is None:
+        strong = strong.replace(tzinfo=timezone.utc)
+    if strong is None or datetime.now(timezone.utc) - strong > timedelta(minutes=fresh_minutes(db)):
+        raise HTTPException(status.HTTP_428_PRECONDITION_REQUIRED, {
+            "code": "confirm_identity", "scope": scope,
+            "message": f"Confirm that it is you. You are about to {FRESH_SCOPES[scope]}."})
+

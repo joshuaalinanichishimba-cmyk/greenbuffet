@@ -1,12 +1,12 @@
 """User accounts, roles and permissions, and the audit log."""
 from fastapi.responses import JSONResponse
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import Request, APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
-from app.core.permissions import ALL_PERMISSIONS, PERMISSION_CATALOGUE, current_user, requires
+from app.core.permissions import ALL_PERMISSIONS, PERMISSION_CATALOGUE, current_user, requires, check_fresh
 from app.core.security import generate_temp_password, hash_password
 from app.models.access import AuditLog, LoginAttempt, Permission, Role, RolePermission, User
 from app.schemas.access import (
@@ -95,10 +95,12 @@ def _role_change_is_critical(role_id: str, before: list[str], after: list[str]) 
 
 
 @router.put("/roles/{role_id}", response_model=RoleOut)
-def update_role(role_id: str, body: RoleUpdateIn, db: Session = Depends(get_db), user: User = Depends(requires("roles.manage"))):
+def update_role(role_id: str, body: RoleUpdateIn, request: Request, db: Session = Depends(get_db),
+                user: User = Depends(requires("roles.manage"))):
     role = db.get(Role, role_id)
     if not role:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Role not found.")
+    check_fresh(db, request, "roles")      # confirm it's you (1.49.0)
     codes = list(dict.fromkeys(body.permissions))
     bad = [p for p in codes if p not in ALL_PERMISSIONS]
     if bad:
@@ -371,12 +373,16 @@ def resend_invite(user_id: str, db: Session = Depends(get_db),
 
 
 @router.patch("/users/{user_id}", response_model=UserOut)
-def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
+def patch_user(user_id: str, body: UserPatchIn, request: Request, db: Session = Depends(get_db),
                user: User = Depends(requires("staff.manage", "hr.manage"))):
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
     _may_manage(db, user, target.role)
+    extras_now = {i for i in (target.extra_role_ids or "").split(",") if i}
+    extras_changed = "extra_role_ids" in body.model_fields_set and set(body.extra_role_ids) != extras_now
+    if (body.role_id and body.role_id != target.role_id) or extras_changed:
+        check_fresh(db, request, "roles")      # a role change: confirm it's you (1.49.0)
     if body.role_id:
         _may_manage(db, user, db.get(Role, body.role_id))
     if target.id == user.id:
@@ -447,6 +453,8 @@ def patch_user(user_id: str, body: UserPatchIn, db: Session = Depends(get_db),
             mail.send_alert(db, target, "Your Green Buffet email address was changed",
                             f"{user.name} changed it to {mail.mask(new_email)}.")
             target.email = new_email
+            from app.api.v1.auth import revoke_trusted
+            revoke_trusted(db, target.id, "email address changed")      # 1.49.0
             # The new address has not been proved, so it gets no codes or
             # links until its owner confirms it.
             target.email_verified_at = None

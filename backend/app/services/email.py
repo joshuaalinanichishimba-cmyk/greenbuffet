@@ -181,7 +181,7 @@ def send(db: Session, to: str, subject: str, text: str, purpose: str,
     # the provider's logs); the log keeps a description of every subject.
     logged = subject if purpose in ("alert", "test", "reset", "notice", "invite") else {
         "sign_in": "Sign-in code", "verify": "Address confirmation code", "change_old": "Email change code (old address)",
-        "change_new": "Email change code (new address)"}.get(purpose, purpose)
+        "change_new": "Email change code (new address)", "confirm": "Identity confirmation code"}.get(purpose, purpose)
     entry = EmailMessage(at=now(), to=to[:160], purpose=purpose[:20], subject=logged[:160], status="failed",
                          provider=mode, delivery="queued", correlation_id=secrets.token_hex(6), attempts=0)
     db.add(entry)
@@ -487,6 +487,8 @@ def send_code(db: Session, user: User, purpose: str, email: str, code: str) -> N
         "change_old": ("Confirm changing your email address",
                        "Someone asked to move your Green Buffet account to a different email address."),
         "change_new": ("Confirm your new email address", "This confirms the new address for your Green Buffet account."),
+        "confirm": ("Your Green Buffet security code",
+                    "Someone (we hope you) is confirming their identity before an important change in Green Buffet."),
     }[purpose]
     # The code is in the body only: subjects are kept in the provider's logs.
     send(db, email, what[0], (
@@ -663,3 +665,13 @@ def send_owner_alert(db: Session, owner: User, title: str, body: str) -> None:
     _notify(db, owner.email, f"Security notice: {title}",
             f"Hello {owner.name},\n\n{title}.\n{body}\n\n"
             "You can see every account's sign-ins under Team, and end a person's sessions from there.")
+
+
+def send_security_change(db: Session, user: User, subject: str, lines: list[str]) -> None:
+    """A plain notice about an important change on the person's own account
+    (a remembered device, a quick sign-in added or removed, 1.49.0). Sent in
+    the background; never holds up or fails the request; no secrets in it."""
+    if not user.email or not user.email_verified_at or not configured():
+        return
+    first = (user.name or "").split(" ")[0] or "there"
+    _notify(db, user.email, subject, f"Hello {first},\n\n" + "\n\n".join(lines) + "\n\nKind regards,\nGreen Buffet")

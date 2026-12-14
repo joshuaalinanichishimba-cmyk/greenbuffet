@@ -161,6 +161,10 @@ class TrustedDevice(Base):
     browser: Mapped[str] = mapped_column(String(60), default="", nullable=False)
     ip: Mapped[str] = mapped_column(String(60), default="", nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    # A name the person chose ("My laptop"), 1.49.0; empty shows device and browser.
+    name: Mapped[str] = mapped_column(String(60), default="", nullable=False, server_default="")
+    # The role it was remembered under: a different role means checking again.
+    role_id: Mapped[str] = mapped_column(String(40), default="", nullable=False, server_default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     last_used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
@@ -199,6 +203,11 @@ class UserSession(Base):
     # How this session was opened (1.40.0): password, code (password and an
     # emailed code), pin, passkey or demo; and the approved till, if any.
     method: Mapped[str] = mapped_column(String(10), default="password", nullable=False)
+    # When this session last passed a strong check: the emailed code, a
+    # quick sign-in (passkey), or a sign-in that met every check the account
+    # needs. A remembered device alone never sets it. Sensitive actions need
+    # it to be recent (1.49.0).
+    strong_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     till_id: Mapped[str] = mapped_column(String(32), default="", nullable=False)
 
 

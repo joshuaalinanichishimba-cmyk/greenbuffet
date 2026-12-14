@@ -16,6 +16,9 @@ class LoginIn(BaseModel):
     # A device trusted earlier: its secret lets the emailed code be skipped,
     # never the password.
     device_trust: str | None = Field(default=None, max_length=200)
+    # This browser is a registered shared till (1.49.0): a personal device is
+    # never remembered here, and management still gets the emailed code.
+    shared_device: bool = False
 
 
 class UserOut(BaseModel):
@@ -72,12 +75,20 @@ class LoginOut(BaseModel):
     code_seconds: int = 0
     # Whether this person may tick "Trust this device".
     may_trust: bool = False
+    # How long a remembered device lasts, for the checkbox wording (1.49.0).
+    trust_days: int = 0
+    shared_device: bool = False
+
 
 
 class CodeIn(BaseModel):
     ticket: str = Field(min_length=10, max_length=1000)
     code: str = Field(min_length=6, max_length=12)
     trust: bool = False
+    # A registered shared till: never remembered for a person (1.49.0).
+    shared_device: bool = False
+    # A name for the remembered device ("My laptop"), optional.
+    device_name: str = Field(default="", max_length=60)
 
 
 class PasswordIn(BaseModel):

@@ -24,7 +24,7 @@ import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import Request, APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
@@ -147,8 +147,10 @@ def overview(db: Session = Depends(get_db), user: User = Depends(_viewer)) -> di
 def take_backup(background: BackgroundTasks, password: str = Form(..., max_length=200),
                 passphrase: str = Form(..., max_length=200), passphrase_again: str = Form(..., max_length=200),
                 note: str = Form("", max_length=300), kind: str = Form("manual", pattern=r"^(manual|before_maintenance)$"),
-                db: Session = Depends(get_db), user: User = Depends(_owner)):
+                request: Request = None, db: Session = Depends(get_db), user: User = Depends(_owner)):
     """Makes the backup and sends it straight to the owner's device."""
+    from app.core.permissions import check_fresh
+    check_fresh(db, request, "backups")      # confirm it's you (1.49.0)
     if not verify_password(password, user.password_hash):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "Type your own password to confirm.")
     if passphrase != passphrase_again:

@@ -33,6 +33,7 @@ from app.models.kitchen import KitchenItem
 from app.models.people import Attendance, Employee, LeaveRequest, Payslip
 from app.models.sales import CashMovement, Order, Payment, Shift
 from app.models.stock import StockMove
+from app.services.accounts import lock_minutes_for  # noqa: E402
 from app.services.accounts import (
     OPTIONAL_KINDS, end_sessions, has_two_step, notify, notify_owners, now, presence, session_out, setting_int,
     two_step_required,
@@ -176,7 +177,10 @@ def heartbeat(body: HeartbeatIn, request: Request, user: User = Depends(current_
         "locked": bool(session and session.locked_at),
         "unread": unread,
         "away_minutes": setting_int(db, "presence.away_minutes", 5),
-        "lock_minutes": setting_int(db, "lock.after_minutes", 10),
+        # Management roles have their own idle time before the screen locks
+        # (1.49.0); cashier and kitchen keep the shared setting.
+        "lock_minutes": lock_minutes_for(db, user) or setting_int(db, "lock.after_minutes", 10),
+        "lock_warning_seconds": 60 if lock_minutes_for(db, user) else 0,
         "server_time": moment.isoformat(),
     }
 
@@ -1007,6 +1011,8 @@ def _recover_email(db: Session, t: User, payload: dict, who: str, who_id: str | 
     from app.services import staffcreds
     staffcreds.free_email(db, payload["new_email"], db.get(User, who_id) if who_id else None, keep_for=t.id)
     t.email = payload["new_email"]
+    from app.api.v1.auth import revoke_trusted
+    revoke_trusted(db, t.id, "email address changed")      # 1.49.0
     t.email_verified_at = None            # must be confirmed by the person before any code or link goes there
     if t.two_step_method == "email":
         t.two_step_method = ""            # set up again after the new address is confirmed

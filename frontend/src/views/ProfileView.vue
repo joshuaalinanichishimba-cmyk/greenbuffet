@@ -312,6 +312,41 @@ async function untrust(id?: string) {
     busy.value = false
   }
 }
+async function renameTrusted(t: { id: string; name: string; device: string }) {
+  const name = window.prompt('Name this device, e.g. "My office laptop"', t.name || t.device)?.trim()
+  if (!name) return
+  busy.value = true
+  try {
+    await api.post(`/auth/trusted/${t.id}/rename`, { name })
+    data.value.trusted = await api.get('/auth/trusted')
+  } catch (e) {
+    fail(e, 'Could not rename the device.')
+  } finally {
+    busy.value = false
+  }
+}
+
+// ---- management sign-in settings (1.49.0): owners change, IT can see ----
+const MGMT_ROLES = ['owner', 'manager', 'accountant', 'analyst', 'it'] as const
+const mgmtForm = ref({ trust_days: 30, lock_minutes: {} as Record<string, number>, fresh_minutes: 5 })
+const mgmtMsg = ref('')
+async function saveManagement() {
+  busy.value = true
+  mgmtMsg.value = ''
+  try {
+    // The server asks "Confirm that it is you" first if needed.
+    data.value.mgmt = await api.put('/auth/policy/management', {
+      trust_days: Number(mgmtForm.value.trust_days), lock_minutes: mgmtForm.value.lock_minutes,
+      fresh_minutes: Number(mgmtForm.value.fresh_minutes),
+    })
+    mgmtMsg.value = 'Saved. A shorter trusted-device time applies at once to devices already trusted.'
+  } catch (e) {
+    fail(e, 'Could not save the management sign-in settings.')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function savePolicy() {
   busy.value = true
   policyMsg.value = ''
@@ -358,6 +393,9 @@ async function loadTab() {
         data.value.policy = await api.get('/auth/policy')
         policyForm.value = { roles: [...data.value.policy.two_step_roles], trust_days: data.value.policy.trust_days,
                              owner_alerts: data.value.policy.owner_alerts, password: '' }
+        data.value.mgmt = await api.get('/auth/policy/management')
+        mgmtForm.value = { trust_days: data.value.mgmt.trust_days, lock_minutes: { ...data.value.mgmt.lock_minutes },
+                           fresh_minutes: data.value.mgmt.fresh_minutes }
       }
     }
     if (t === 'employment') data.value.employment = await api.get(`/team/${id}/employment`)
@@ -1112,23 +1150,34 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <button v-else-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">{{ profile.role_id === 'owner' ? 'Send password reset email' : 'Reset password' }}</button>
         </div>
 
-        <SignInMethods v-if="isMe" />
+        <div v-if="isMe" id="quick-sign-in"><SignInMethods /></div>
 
         <div v-if="isMe && data.trusted" class="card">
-          <div class="card-head"><h3>Trusted devices</h3>
+          <div class="card-head"><h3>My trusted devices</h3>
             <span class="pill neutral">{{ data.trusted.devices.length }}</span></div>
           <p class="muted">{{ data.trusted.trust_days
-            ? `A trusted device asks only for your password, not the emailed code, for up to ${data.trusted.trust_days} days. Tick "Trust this device" when you sign in on your own phone or computer. Never on a shared till.`
-            : 'Your account always asks for the code. Owner and IT accounts cannot trust a device, and the owners can switch trusting off for everyone.' }}</p>
+            ? `On a trusted device you type your password but are not asked for an email code, for up to ${data.trusted.trust_days} days. Tick "Trust this device" when you sign in on your own phone or computer, never on a shared or public device.`
+            : 'Trusting a device is switched off for your account, so the emailed code is always asked for.' }}</p>
           <ul v-if="data.trusted.devices.length" class="plain">
             <li v-for="t in data.trusted.devices" :key="t.id" class="row between wrap">
-              <span><b>{{ t.device }}</b>, {{ t.browser }}<br />
-                <span class="muted small">Trusted {{ clock(t.created_at) }} · until {{ clock(t.expires_at) }}<template v-if="t.last_used_at"> · last used {{ clock(t.last_used_at) }}</template></span></span>
-              <button class="btn btn-ghost btn-sm" :disabled="busy" @click="untrust(t.id)">Remove</button>
+              <span><b>{{ t.name || t.device }}</b><template v-if="t.name"> · {{ t.device }}</template>, {{ t.browser }}<br />
+                <span class="muted small">Trusted {{ clock(t.created_at) }} · {{ t.days_left }} {{ t.days_left === 1 ? 'day' : 'days' }} left<template v-if="t.last_used_at"> · last used {{ clock(t.last_used_at) }}</template></span></span>
+              <span class="row">
+                <button class="btn btn-ghost btn-sm" :disabled="busy" @click="renameTrusted(t)">Rename</button>
+                <button class="btn btn-ghost btn-sm" :disabled="busy" @click="untrust(t.id)">Remove trust</button>
+              </span>
             </li>
           </ul>
-          <button v-if="data.trusted.devices.length > 1" class="btn btn-outline btn-sm" :disabled="busy" @click="untrust()">Remove all</button>
-          <p class="muted small note">Changing your password, or the "not me" link in a sign-in email, removes every trusted device.</p>
+          <button v-if="data.trusted.devices.length > 1" class="btn btn-outline btn-sm" :disabled="busy" @click="untrust()">Remove trust from all devices</button>
+          <p class="muted small note">Trust ends by itself if your password, email address or role changes, or your account is suspended.
+            To sign a device out now, use Devices below. <RouterLink to="/help/sign-in">How this works</RouterLink></p>
+        </div>
+
+        <div v-if="isMe && ['owner', 'manager', 'accountant', 'analyst', 'it'].includes(profile.role_id)" class="card">
+          <div class="card-head"><h3>Screen lock</h3></div>
+          <p class="muted">If you leave your screen alone, it locks instead of signing you out, and your work stays open.
+            You are warned a minute before. Unlock with quick sign-in or your password. After 12 hours without use you
+            sign in again. Lock it yourself any time from your name in the top bar → Lock screen.</p>
         </div>
 
         <div v-if="isMe && data.policy" class="card">
@@ -1141,7 +1190,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
                 <input v-model="policyForm.roles" type="checkbox" :value="r" :disabled="session.user.value?.role_id !== 'owner'" />
                 {{ ROLE_NAMES[r] ?? r }}</label>
             </fieldset>
-            <label class="field">Days a device may be trusted (0 switches trusting off; owners and IT never)
+            <label class="field">Days a cashier or kitchen device may be trusted (0 switches it off; management uses the setting below)
               <input v-model.number="policyForm.trust_days" class="input inline" type="number" min="0" max="7"
                      :disabled="session.user.value?.role_id !== 'owner'" /></label>
             <label class="field">Owners are emailed about
@@ -1157,6 +1206,29 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
             </template>
             <p v-else class="muted small">Only an owner changes this.</p>
             <p v-if="policyMsg" class="ok">{{ policyMsg }}</p>
+          </form>
+        </div>
+
+        <div v-if="isMe && data.mgmt" class="card">
+          <div class="card-head"><h3>Management sign-in settings</h3></div>
+          <p class="muted">For owners, managers, accountants, business analysts and IT. Cashier and kitchen sign-in is not affected.</p>
+          <form class="ask" @submit.prevent="saveManagement">
+            <label class="field">How long a device may be trusted
+              <select v-model.number="mgmtForm.trust_days" class="input" :disabled="session.user.value?.role_id !== 'owner'">
+                <option v-for="d in data.mgmt.trust_choices" :key="d" :value="d">{{ d === 0 ? 'Off: always ask for the code' : `${d} ${d === 1 ? 'day' : 'days'}` }}</option>
+              </select></label>
+            <fieldset class="plainset">
+              <legend>Lock the screen after this many idle minutes</legend>
+              <label v-for="r in MGMT_ROLES" :key="r" class="choice-row">{{ ROLE_NAMES[r] ?? r }}
+                <input v-model.number="mgmtForm.lock_minutes[r]" class="input inline" type="number" :min="data.mgmt.lock_range[0]"
+                       :max="data.mgmt.lock_range[1]" :disabled="session.user.value?.role_id !== 'owner'" /></label>
+            </fieldset>
+            <label class="field">"Confirm that it is you" lasts (minutes)
+              <input v-model.number="mgmtForm.fresh_minutes" class="input inline" type="number" :min="data.mgmt.fresh_range[0]"
+                     :max="data.mgmt.fresh_range[1]" :disabled="session.user.value?.role_id !== 'owner'" /></label>
+            <button v-if="session.user.value?.role_id === 'owner'" class="btn btn-primary btn-sm" :disabled="busy">Save</button>
+            <p v-else class="muted small">Only an owner changes this.</p>
+            <p v-if="mgmtMsg" class="ok">{{ mgmtMsg }}</p>
           </form>
         </div>
 

@@ -88,6 +88,10 @@ Nothing below has been bought, created or deployed.
 - **Monitoring:** the IT status page plus an outside uptime check and an alert to the owners.
 - **Staging first:** a staging service with synthetic data, `ENVIRONMENT=staging`, where the start-up checks apply in full, before production.
 
+## 1.49.0 checkpoint
+
+Management accounts (owner, manager, accountant, analyst, IT) gained quick sign-in without email codes, trusted devices up to 30 days (owner-set), a screen lock instead of sign-out, and a server-enforced "Confirm it's you" before sensitive changes. Cashier and kitchen behaviour is unchanged. Verified by automated tests and headless browser checks only; physical-device testing is still outstanding. Details: AUTH-CONVENIENCE-1.49.md.
+
 ## Next work, in dependency order
 
 1. Owner review of this branch; push to GitHub when approved.

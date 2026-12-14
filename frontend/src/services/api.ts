@@ -12,7 +12,7 @@ export const BASE = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000/
 export const lastError = { reference: '', message: '', at: 0 }
 
 /** Shown on reports and in the IT workspace; raised with each release. */
-export const APP_VERSION = '1.41.0'
+export const APP_VERSION = '1.49.0'
 
 export class ApiError extends Error {
   /** "starting" or "failed" when the server said so (1.41.0), else ''. */
@@ -125,7 +125,7 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return promise
 }
 
-async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function send<T>(path: string, options: RequestInit = {}, retried = false): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) ?? {}),
@@ -188,13 +188,25 @@ async function send<T>(path: string, options: RequestInit = {}): Promise<T> {
     window.dispatchEvent(new CustomEvent('gb-locked'))
     throw new ApiError(423, 'The screen is locked. Unlock it to carry on.')
   }
-  // An owner without two-step sign-in is sent to set it up.
+  // 428 means one of two things. A sensitive action (1.49.0) that needs a
+  // fresh "Confirm it's you": ask, then send the same request again. Or an
+  // owner without two-step sign-in, who is sent to set it up.
   if (response.status === 428) {
+    let detail: unknown = null
+    try {
+      detail = (await response.clone().json()).detail
+    } catch { /* not JSON */ }
+    if (detail && typeof detail === 'object' && (detail as { code?: string }).code === 'confirm_identity') {
+      const d = detail as { scope?: string; message?: string }
+      const { confirmIdentity } = await import('./confirm')
+      if (!retried && await confirmIdentity(d.message ?? '')) return send<T>(path, options, true)
+      throw new ApiError(428, 'Not confirmed. Nothing was changed.')
+    }
     window.dispatchEvent(new CustomEvent('gb-two-step'))
   }
   // Sign-in steps that answer 401 for wrong details, not for an ended
   // session (1.40.0 adds PIN, passkey and access-code sign-in).
-  const signingIn = ['/auth/login', '/auth/unlock', '/auth/pin/', '/auth/passkey/verify', '/auth/activate']
+  const signingIn = ['/auth/login', '/auth/unlock', '/auth/pin/', '/auth/passkey/verify', '/auth/activate', '/auth/confirm/']
     .some((p) => path.startsWith(p))
   if (response.status === 401 && !signingIn) {
     setToken(null)
@@ -282,6 +294,10 @@ export interface LoginResult {
   trust_until?: string
   trusted_device?: boolean
   cookie_session?: boolean
+  /** 1.49.0: how many days "Trust this device" lasts for this account (0 = not offered). */
+  trust_days?: number
+  /** 1.49.0: the server treated this as a shared workplace device. */
+  shared_device?: boolean
 }
 
 export interface Role {
@@ -896,10 +912,10 @@ export interface BackupFile {
 
 export const api = {
   health: () => request<{ status: string; database: string; environment: string }>('/health'),
-  login: (email: string, password: string, role_id?: string, device_trust?: string) =>
+  login: (email: string, password: string, role_id?: string, device_trust?: string, shared_device = false) =>
     request<LoginResult>('/auth/login', {
       method: 'POST',
-      body: JSON.stringify({ email, password, role_id: role_id || null, device_trust: device_trust || null }),
+      body: JSON.stringify({ email, password, role_id: role_id || null, device_trust: device_trust || null, shared_device }),
     }),
   signInRoles: () => request<{ id: string; label: string; sees: string; accounts: { name: string; email: string }[] }[]>('/auth/roles'),
   me: () => request<LoginResult>('/auth/me'),
@@ -909,8 +925,10 @@ export const api = {
     }),
   demoSignIn: (key: string, user_id: string) =>
     request<LoginResult>('/auth/demo/sign-in', { method: 'POST', body: JSON.stringify({ key, user_id }) }),
-  loginCode: (ticket: string, code: string, trust = false) =>
-    request<LoginResult>('/auth/login/code', { method: 'POST', body: JSON.stringify({ ticket, code, trust }) }),
+  loginCode: (ticket: string, code: string, trust = false, shared_device = false, device_name = '') =>
+    request<LoginResult>('/auth/login/code', {
+      method: 'POST', body: JSON.stringify({ ticket, code, trust, shared_device, device_name: device_name.slice(0, 60) }),
+    }),
   logout: (sw = false) => request<{ ok: boolean }>('/auth/logout', { method: 'POST', body: JSON.stringify({ switch: sw }) }),
   changePassword: (current_password: string, new_password: string) =>
     request<{ ok: boolean; token: string; expires_at: string; cookie_session?: boolean }>('/auth/change-password', {

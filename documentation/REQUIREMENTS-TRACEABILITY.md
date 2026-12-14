@@ -147,3 +147,19 @@ Classification per directive section 5. Evidence names a file, a test or a measu
 | 70 | Documents | PASS | 29 documents listed in PRODUCTION-READINESS-REPORT.md | — |
 | 71 | Issue records | PASS | PRODUCTION-READINESS-REPORT.md issues register | — |
 | 75 | GO/NO-GO | PASS | PRODUCTION-READINESS-REPORT.md | — |
+
+## 1.49.0 — management sign-in convenience (see AUTH-CONVENIENCE-1.49.md)
+
+| Requirement | Status | Source | Tests |
+|---|---|---|---|
+| Passkey sign-in without email code (management) | PASS (emulated authenticator) | `api/v1/passkeys.py` | `test_auth_convenience_149.py` passkey tests |
+| Trusted device up to 30 days, owner-set 0/1/7/14/30, reduced limit applies to existing trust | PASS | `api/v1/auth.py` `_trusted`, `services/accounts.py` | trust tests in `test_auth_convenience_149.py`, `test_signin_protection.py::test_owners_and_it_trust_follows_the_owners_management_setting` |
+| Trust ends on password reset, email change, role change, suspension | PASS | `_trusted`, `revoke_trusted` calls | `test_email_change_role_change_and_password_reset_end_device_trust` |
+| HttpOnly remembered-device cookie | PASS | `set_trust_cookie` | `test_remembered_device_cookie_is_httponly_when_signed_in_by_cookie` |
+| Screen lock instead of sign-out (15 / IT 10 min), warning, manual lock, tab sync | PASS (server) / headless only (UI) | `core/permissions.py`, `services/presence.ts` | idle-lock tests; cashier 5-minute sign-out unchanged test |
+| Unlock with passkey or password | PASS (emulated) | `/auth/unlock/passkey` | `test_passkey_unlocks_only_its_own_screen` and lock test |
+| Step-up "Confirm it's you", server-enforced, 5 min | PASS | `require_fresh`, `check_fresh` | 428 tests, trusted session refused, passkey confirm, headless dialog check |
+| Security notification emails | PASS (sent to file sink in tests) | `email.send_security_change` | covered indirectly by flows |
+| IT auth diagnostics (counts only) | PASS | `GET /it/auth` | `test_it_sees_management_sign_in_counts_without_personal_details` |
+| Help page and device instructions | PASS (headless screenshot) | `views/SignInHelpView.vue` | browser check |
+| Real-device and real-user testing | NOT DONE | — | needs staff phones and computers |

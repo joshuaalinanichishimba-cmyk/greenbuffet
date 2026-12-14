@@ -3,6 +3,9 @@ import { onMounted, onUnmounted, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import LockScreen from './components/LockScreen.vue'
 import SignOutDialog from './components/SignOutDialog.vue'
+import ConfirmIdentity from './components/auth/ConfirmIdentity.vue'
+import LockWarning from './components/auth/LockWarning.vue'
+import QuickSignInPrompt from './components/auth/QuickSignInPrompt.vue'
 import { startPresence, stopPresence } from './services/presence'
 import { reachable, startOffline, stopOffline } from './services/offline'
 import { logEvent, reportAfterSync, reportIn } from './services/offlineDevice'
@@ -128,4 +131,7 @@ onUnmounted(() => {
   <RouterView />
   <SignOutDialog />
   <LockScreen />
+  <LockWarning />
+  <ConfirmIdentity />
+  <QuickSignInPrompt v-if="session.signedIn.value && !session.offline.value" />
 </template>

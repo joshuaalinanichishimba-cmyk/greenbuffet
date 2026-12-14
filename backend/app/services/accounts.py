@@ -345,16 +345,69 @@ def two_step_roles(db: Session) -> set[str]:
     return chosen | set(PRIVILEGED)
 
 
+# How long a management account (owner, manager, accountant, business
+# analyst, IT) may remember a personal device (1.49.0). The owners choose one
+# of these; 0 switches it off. Cashier and kitchen keep their own setting
+# (security.trust_days, at most 7), unchanged.
+MANAGEMENT_TRUST_CHOICES = (0, 1, 7, 14, 30)
+MANAGEMENT_TRUST_DEFAULT = 30
+
+
+def management_trust_days(db: Session) -> int:
+    try:
+        days = int(policy(db, "security.trust_days_management", str(MANAGEMENT_TRUST_DEFAULT)))
+    except ValueError:
+        days = MANAGEMENT_TRUST_DEFAULT
+    return days if days in MANAGEMENT_TRUST_CHOICES else MANAGEMENT_TRUST_DEFAULT
+
+
 def trust_days(db: Session, user: User) -> int:
-    """How many days a device may be trusted for this person: none for owners
-    and IT, and at most seven for anyone, as the owners set it."""
+    """How many days a device may be remembered for this person, as the
+    owners set it: up to 30 for management roles (1.49.0), at most seven for
+    everyone else."""
     if user.role_id in PRIVILEGED:
-        return 0
+        return management_trust_days(db)
     try:
         days = int(policy(db, "security.trust_days", "7"))
     except ValueError:
         days = 7
     return max(0, min(days, 7))
+
+
+# Management screens lock after this many idle minutes instead of signing
+# out (1.49.0); the owners may change each within LOCK_RANGE. Cashier and
+# kitchen keep the existing behaviour.
+MANAGEMENT_LOCK_DEFAULTS = {"owner": 15, "manager": 15, "accountant": 15, "analyst": 15, "it": 10}
+MANAGEMENT_LOCK_RANGE = (2, 30)
+# A locked management session still ends this long after the last real use,
+# and always when its sign-in expires.
+MANAGEMENT_IDLE_END_HOURS = 12
+# "Confirm it's you" before a sensitive action: a strong check (emailed code
+# or quick sign-in) within this many minutes (1.49.0).
+FRESH_DEFAULT_MINUTES = 5
+FRESH_RANGE = (1, 15)
+
+
+def lock_minutes_for(db: Session, user: User) -> int | None:
+    """Idle minutes before a management screen locks; None for other roles."""
+    if user.role_id not in PRIVILEGED:
+        return None
+    default = MANAGEMENT_LOCK_DEFAULTS.get(user.role_id, 15)
+    try:
+        value = int(policy(db, f"lock.management.{user.role_id}", str(default)))
+    except ValueError:
+        value = default
+    low, high = MANAGEMENT_LOCK_RANGE
+    return min(max(value, low), high)
+
+
+def fresh_minutes(db: Session) -> int:
+    try:
+        value = int(policy(db, "security.fresh_minutes", str(FRESH_DEFAULT_MINUTES)))
+    except ValueError:
+        value = FRESH_DEFAULT_MINUTES
+    low, high = FRESH_RANGE
+    return min(max(value, low), high)
 
 
 def owner_alert_level(db: Session) -> str:

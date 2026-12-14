@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.net import approximate_location, client_ip, is_loopback
-from app.core.permissions import clear_session_cookie, current_user, set_session_cookie, wants_cookie
+from app.core.permissions import clear_session_cookie, current_user, require_fresh, set_session_cookie, wants_cookie
 from app.core.security import (
     create_access_token, create_ticket, decode_token, hash_password, password_problem, verify_password,
 )
@@ -25,6 +25,7 @@ from app.services import demo as _demo
 from app.services.staffcreds import find_account, shown_identity, sign_in_key
 from app.services import authpolicy
 from app.models.staffauth import PasskeyCredential
+from app.services.accounts import PRIVILEGED as PRIVILEGED_ROLES
 from app.services.accounts import (
     describe_device, end_sessions, has_two_step, local_time, notify, notify_owners, owners, start_session,
     trust_days, two_step_required,
@@ -168,7 +169,8 @@ def _recent_failures(db: Session, email: str) -> int:
 
 def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
                trusted_device: bool = False, method: str = "password", till_id: str = "",
-               how: str = "") -> LoginOut:
+               how: str = "", strong: bool = True, shared_device: bool = False,
+               device_name: str = "") -> LoginOut:
     """The last step of every sign-in: a session, a token, a record."""
     moment = datetime.now(timezone.utc)
     device, browser = describe_device(request.headers.get("user-agent", ""))
@@ -177,6 +179,12 @@ def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
     failures = _recent_failures(db, key)
     db.add(LoginAttempt(email=key, at=moment, succeeded=True, ip=ip, device=f"{device}, {browser}"))
     token, expires, session = start_session(db, user, request, method=method, till_id=till_id)
+    # A sign-in that met every check the account needs (the emailed code, a
+    # quick sign-in, or a password where nothing more is required) counts as
+    # a strong check for sensitive actions; a remembered device alone does
+    # not (1.49.0).
+    if strong and not trusted_device:
+        session.strong_at = moment
     user.last_login_at = moment
     record(db, user.name, "security", "Signed in",
            f"{user.role.label} · {device}, {browser}" + (" · trusted device" if trusted_device else "")
@@ -185,13 +193,30 @@ def _signed_in(db: Session, user: User, request: Request, trust: bool = False,
         _suspicious(db, user, device, browser, ip, failures, session.id, approximate_location(request))
     out = LoginOut(token=token, expires_at=expires.isoformat(), user=_user_out(user, db),
                    permissions=user.permission_codes, session_id=session.id, trusted_device=trusted_device)
-    if trust and failures == 0 and trust_days(db, user) > 0:
-        out.trust_token, until = _trust_device(db, user, device, browser, ip)
-        out.trust_until = until.isoformat()
+    trust_secret = None
+    if trust and failures == 0 and trust_days(db, user) > 0 and not shared_device and not till_id:
+        trust_secret, until = _trust_device(db, user, device, browser, ip, device_name)
+        out.trust_token, out.trust_until = trust_secret, until.isoformat()
         record(db, user.name, "security", "Device trusted", f"{device}, {browser} until {local_time(until)}")
+        if user.role_id in PRIVILEGED_ROLES and user.email:
+            # Worth an email: a new device can now skip the code (1.49.0).
+            mail.send_security_change(db, user, "A device was remembered for your Green Buffet account", [
+                f"{device_name or 'A ' + device} ({browser}) was remembered for your account on {local_time(moment)}.",
+                f"For the next {trust_days(db, user)} days it can sign in with your password without an email code.",
+                "If this was you, there is nothing to do.",
+                "If you do not recognise it, open My profile, Security, and remove it.",
+            ])
     db.commit()
     db.refresh(user)
-    return _deliver(out, request, token, expires)
+    out = _deliver(out, request, token, expires)
+    if trust_secret and out.cookie_session:
+        # Kept in an HttpOnly cookie that page scripts cannot read; the body
+        # no longer carries it (1.49.0).
+        response = getattr(request.state, "response", None)
+        if response is not None:
+            set_trust_cookie(response, request, user, trust_secret, until)
+            out.trust_token = None
+    return out
 
 
 def _deliver(out: LoginOut, request: Request, token: str, expires: datetime) -> LoginOut:
@@ -240,13 +265,35 @@ def _hash(secret: str) -> str:
     return hashlib.sha256(secret.encode()).hexdigest()
 
 
-def _trust_device(db: Session, user: User, device: str, browser: str, ip: str) -> tuple[str, datetime]:
+def _trust_device(db: Session, user: User, device: str, browser: str, ip: str,
+                  name: str = "") -> tuple[str, datetime]:
     moment = datetime.now(timezone.utc)
     secret = secrets.token_urlsafe(32)
     until = moment + timedelta(days=trust_days(db, user))
     db.add(TrustedDevice(user_id=user.id, secret_hash=_hash(secret), device=device[:60], browser=browser[:60],
-                         ip=ip[:60], token_version=user.token_version or 0, created_at=moment, expires_at=until))
+                         ip=ip[:60], token_version=user.token_version or 0, created_at=moment, expires_at=until,
+                         name=(name or "").strip()[:60], role_id=user.role_id))
     return secret, until
+
+
+TRUST_COOKIE_PREFIX = "gb_dt_"
+
+
+def _trust_cookie_name(user: User) -> str:
+    # One per account, so two people on one personal computer do not share it.
+    return TRUST_COOKIE_PREFIX + hashlib.sha256(user.id.encode()).hexdigest()[:16]
+
+
+def set_trust_cookie(response: Response, request: Request, user: User, secret: str, until: datetime) -> None:
+    response.set_cookie(_trust_cookie_name(user), secret, expires=until, path="/api/v1/auth", httponly=True,
+                        secure=request.url.scheme == "https" or settings.ENVIRONMENT == "production",
+                        samesite="strict")
+
+
+def trust_secret_from(request: Request, user: User, given: str | None) -> str | None:
+    """The remembered-device secret: from its HttpOnly cookie (1.49.0), or, for
+    devices remembered before that, from the request body."""
+    return request.cookies.get(_trust_cookie_name(user)) or given
 
 
 def _trusted(db: Session, user: User, secret: str | None, request: Request) -> TrustedDevice | None:
@@ -254,13 +301,22 @@ def _trusted(db: Session, user: User, secret: str | None, request: Request) -> T
     counts: not expired or revoked, from the same kind of device and browser,
     the account's sign-ins not reset since, trust still allowed for the
     account, and no wrong tries on it just now."""
-    if not secret or trust_days(db, user) <= 0:
+    secret = trust_secret_from(request, user, secret)
+    days = trust_days(db, user)
+    if not secret or days <= 0:
         return None
     row = db.scalar(select(TrustedDevice).where(TrustedDevice.secret_hash == _hash(secret)))
     moment = datetime.now(timezone.utc)
     device, browser = describe_device(request.headers.get("user-agent", ""))
     if (not row or row.user_id != user.id or row.revoked_at or row.expires_at <= moment
             or row.token_version != (user.token_version or 0) or (row.device, row.browser) != (device, browser)):
+        return None
+    # A shorter limit set by the owners applies to devices remembered before
+    # it, too (1.49.0); and a device remembered under another role is checked
+    # again.
+    if row.created_at + timedelta(days=days) <= moment:
+        return None
+    if row.role_id and row.role_id != user.role_id:
         return None
     if _recent_failures(db, sign_in_key(user)) > 0:
         return None
@@ -408,7 +464,11 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
             if user.totp_enabled:
                 _retire_app(db, user)
             user.two_step_method = "email"
-            return _email_sign_in_code(db, user)
+            # A personal device the person chose to remember after a full
+            # sign-in skips the code, never the password (1.49.0).
+            if not body.shared_device and _trusted(db, user, body.device_trust, request):
+                return _signed_in(db, user, request, trusted_device=True, strong=False)
+            return _email_sign_in_code(db, user, shared=body.shared_device)
         # The existing restricted setup session permits email verification only,
         # not business operations, until mandatory two-step is configured.
 
@@ -420,7 +480,7 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     # A device the person trusted after a full sign-in skips the code, never
     # the password. Owners and IT never get this.
     if has_two_step(user) and _trusted(db, user, body.device_trust, request):
-        return _signed_in(db, user, request, trusted_device=True)
+        return _signed_in(db, user, request, trusted_device=True, strong=False)
     if user.totp_enabled:
         # The authenticator app is retired (1.36.0): emailed codes replace it.
         # An account still on the app moves to email codes here, at its next
@@ -451,7 +511,7 @@ def _retire_app(db: Session, user: User) -> None:
            "your recovery codes still work.", "/profile/security", optional=False)
 
 
-def _email_sign_in_code(db: Session, user: User) -> LoginOut:
+def _email_sign_in_code(db: Session, user: User, shared: bool = False) -> LoginOut:
     """Right password; now a code by email. No session exists until it is entered."""
     try:
         challenge, code = mail.issue(db, user, "sign_in", user.email)
@@ -469,7 +529,8 @@ def _email_sign_in_code(db: Session, user: User) -> LoginOut:
     return LoginOut(token="", expires_at="", user=_user_out(user, db), permissions=[], needs_code=True,
                     code_by="email", sent_to=mail.mask(user.email),
                     ticket=create_ticket(user.id, user.token_version or 0, challenge=challenge.id),
-                    code_seconds=mail.CODE_MINUTES * 60, may_trust=trust_days(db, user) > 0)
+                    code_seconds=mail.CODE_MINUTES * 60, may_trust=trust_days(db, user) > 0 and not shared,
+                    trust_days=trust_days(db, user), shared_device=shared)
 
 
 @router.post("/login/code", response_model=LoginOut)
@@ -490,7 +551,8 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
             challenge = None
         try:
             mail.check(db, challenge, body.code)
-            return _signed_in(db, user, request, trust=body.trust)
+            return _signed_in(db, user, request, trust=body.trust, shared_device=body.shared_device,
+                              device_name=body.device_name)
         except mail.CodeProblem as exc:
             if len(body.code.strip()) != 9:   # a recovery code is tried below
                 _failed(db, sign_in_key(user), request, "email codes")
@@ -498,7 +560,7 @@ def login_code(body: CodeIn, request: Request, response: Response, db: Session =
                 raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
     elif user.totp_enabled and twostep.check_code(user.totp_secret, body.code):
         # Only an account not yet moved to email codes (see _retire_app).
-        return _signed_in(db, user, request, trust=body.trust)
+        return _signed_in(db, user, request, trust=body.trust, shared_device=body.shared_device)
     remaining = twostep.use_recovery_code(user.recovery_codes, body.code)
     if remaining is not None:
         user.recovery_codes = remaining
@@ -883,6 +945,7 @@ def change_email_confirm(body: EmailChangeConfirmIn, request: Request, user: Use
     user.email = new.email
     user.email_verified_at = datetime.now(timezone.utc)
     mail.cancel_all(db, user)
+    revoke_trusted(db, user.id, "email address changed")      # 1.49.0
     db.query(LoginAttempt).filter(LoginAttempt.email == new.email).delete()
     ended = end_sessions(db, user, "password", user.name, keep=getattr(request.state, "session_id", None))
     mail.send_alert(db, user, "This is now your Green Buffet email address", f"It replaced {mail.mask(old_email)}.")
@@ -1056,9 +1119,15 @@ def not_me(body: NotMeIn, request: Request, db: Session = Depends(get_db)) -> di
 
 # ---- trusted devices, for the person themselves ------------------------------
 
-def _trusted_out(t: TrustedDevice) -> dict:
-    return {"id": t.id, "device": t.device, "browser": t.browser, "created_at": t.created_at.isoformat(),
-            "expires_at": t.expires_at.isoformat(),
+def _trusted_out(t: TrustedDevice, days: int | None = None) -> dict:
+    # The end is the earlier of what it was given and the owners' current
+    # limit, so the screen never promises more days than the server allows.
+    ends = t.expires_at
+    if days is not None:
+        ends = min(ends, t.created_at + timedelta(days=days))
+    left = max(0, (ends - datetime.now(timezone.utc)).days)
+    return {"id": t.id, "name": t.name or "", "device": t.device, "browser": t.browser,
+            "created_at": t.created_at.isoformat(), "expires_at": ends.isoformat(), "days_left": left,
             "last_used_at": t.last_used_at.isoformat() if t.last_used_at else None}
 
 
@@ -1068,7 +1137,24 @@ def my_trusted_devices(user: User = Depends(current_user), db: Session = Depends
     rows = db.scalars(select(TrustedDevice).where(
         TrustedDevice.user_id == user.id, TrustedDevice.revoked_at.is_(None), TrustedDevice.expires_at > moment,
         TrustedDevice.token_version == (user.token_version or 0)).order_by(TrustedDevice.created_at.desc())).all()
-    return {"devices": [_trusted_out(t) for t in rows], "trust_days": trust_days(db, user)}
+    days = trust_days(db, user)
+    rows = [t for t in rows if t.created_at + timedelta(days=days) > moment]
+    return {"devices": [_trusted_out(t, days) for t in rows], "trust_days": days}
+
+
+class DeviceNameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@router.post("/trusted/{device_id}/rename")
+def rename_trusted(device_id: str, body: DeviceNameIn, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> dict:
+    row = db.get(TrustedDevice, device_id)
+    if not row or row.user_id != user.id or row.revoked_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That device is not remembered any more.")
+    row.name = body.name.strip()[:60]
+    db.commit()
+    return my_trusted_devices(user, db)
 
 
 def revoke_trusted(db: Session, user_id: str, why: str, only: str | None = None) -> int:
@@ -1226,3 +1312,181 @@ def demo_public(db: Session = Depends(get_db)) -> dict:
     return {"password": settings.DEMO_PUBLIC_PASSWORD.strip(),
             "accounts": [{"name": u.name, "email": u.email, "role_id": u.role_id, "role_label": u.role.label}
                          for u in _demo.accounts(db)]}
+
+
+# ---- confirm it's you, and quick-sign-in unlock (1.49.0) -------------------------------
+
+def _mark_strong(db: Session, request: Request, user: User, how: str) -> None:
+    session = _session_of(request, db)
+    if not session:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Please sign in again.")
+    session.strong_at = datetime.now(timezone.utc)
+    record(db, user.name, "security", "Identity confirmed", how)
+
+
+@router.post("/confirm/options")
+def confirm_options(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """What this person can confirm with: quick sign-in on this device (if set
+    up), or their password (plus an emailed code for management accounts)."""
+    from app.api.v1 import passkeys
+    options = passkeys.own_options(db, user, "confirm")
+    db.commit()
+    needs_code = user.role_id in PRIVILEGED_ROLES or two_step_required(db, user)
+    return {"passkey": options, "password": True, "email_code": bool(needs_code and user.email and user.email_verified_at),
+            "sent_to": mail.mask(user.email) if needs_code and user.email else ""}
+
+
+class ConfirmPasskeyIn(BaseModel):
+    credential: dict
+
+
+@router.post("/confirm/passkey")
+def confirm_passkey(body: ConfirmPasskeyIn, request: Request, user: User = Depends(current_user),
+                    db: Session = Depends(get_db)) -> dict:
+    from app.api.v1 import passkeys
+    used = passkeys.verify_own(db, user, body.credential, "confirm", request)
+    _mark_strong(db, request, user, f"quick sign-in: {used.name}")
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/confirm/password")
+def confirm_password(body: PasswordIn, request: Request, user: User = Depends(current_user),
+                     db: Session = Depends(get_db)) -> dict:
+    """The password. For an account that signs in with password alone, that
+    is enough; for management an emailed code follows (see /confirm/code)."""
+    key = sign_in_key(user)
+    _locked_out(db, key)
+    db.commit()
+    if not verify_password(body.password, user.password_hash):
+        _failed(db, key, request, "passwords when confirming identity")
+        db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That password is not right.")
+    if user.role_id in PRIVILEGED_ROLES or two_step_required(db, user):
+        if not (user.email and user.email_verified_at):
+            raise HTTPException(status.HTTP_409_CONFLICT, "Confirm your email address under My profile, Security first.")
+        try:
+            challenge, code = mail.issue(db, user, "confirm", user.email)
+            mail.send_code(db, user, "confirm", user.email, code)
+        except mail.TooSoon as exc:
+            db.commit()
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, str(exc))
+        except mail.EmailNotSent:
+            db.commit()
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
+                                "The email could not be sent. Use quick sign-in, or try again shortly.")
+        db.commit()
+        return {"needs_code": True, "sent_to": mail.mask(user.email),
+                "ticket": create_ticket(user.id, user.token_version or 0, challenge=challenge.id)}
+    _mark_strong(db, request, user, "password")
+    db.commit()
+    return {"ok": True}
+
+
+class ConfirmCodeIn(BaseModel):
+    ticket: str = Field(min_length=10, max_length=1000)
+    code: str = Field(min_length=6, max_length=12)
+
+
+@router.post("/confirm/code")
+def confirm_code(body: ConfirmCodeIn, request: Request, user: User = Depends(current_user),
+                 db: Session = Depends(get_db)) -> dict:
+    payload = decode_token(body.ticket)
+    if not payload or payload.get("purpose") != "two_step" or payload.get("sub") != user.id:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That took too long. Start again.")
+    challenge = db.get(EmailChallenge, payload.get("cid") or "")
+    if not challenge or challenge.user_id != user.id or challenge.purpose != "confirm":
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "That took too long. Start again.")
+    try:
+        mail.check(db, challenge, body.code)
+    except mail.CodeProblem as exc:
+        _failed(db, sign_in_key(user), request, "email codes when confirming identity")
+        db.commit()
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(exc))
+    _mark_strong(db, request, user, "password and emailed code")
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/unlock/options")
+def unlock_options(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    """Quick sign-in options for unlocking this screen, if the person has it."""
+    from app.api.v1 import passkeys
+    options = passkeys.own_options(db, user, "unlock")
+    db.commit()
+    return {"passkey": options}
+
+
+@router.post("/unlock/passkey")
+def unlock_passkey(body: ConfirmPasskeyIn, request: Request, user: User = Depends(current_user),
+                   db: Session = Depends(get_db)) -> dict:
+    """Unlocks with the signed-in person's own quick sign-in. Only that person
+    can unlock; the session must still be good (checked before this runs)."""
+    from app.api.v1 import passkeys
+    session = _session_of(request, db)
+    if not session:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Sign in again.")
+    used = passkeys.verify_own(db, user, body.credential, "unlock", request)
+    now = datetime.now(timezone.utc)
+    session.locked_at = None
+    session.last_active_at = session.last_seen_at = now
+    session.strong_at = now
+    record(db, user.name, "security", "Screen unlocked", f"{session.device}, {session.browser} · quick sign-in: {used.name}")
+    db.commit()
+    return {"ok": True}
+
+
+# ---- management sign-in settings (1.49.0) ----------------------------------------
+
+def _management_policy(db: Session) -> dict:
+    from app.services import accounts as acc
+    return {"trust_days": acc.management_trust_days(db), "trust_choices": list(acc.MANAGEMENT_TRUST_CHOICES),
+            "lock_minutes": {r: int(acc.policy(db, f"lock.management.{r}", str(d)))
+                             for r, d in acc.MANAGEMENT_LOCK_DEFAULTS.items()},
+            "lock_range": list(acc.MANAGEMENT_LOCK_RANGE), "fresh_minutes": acc.fresh_minutes(db),
+            "fresh_range": list(acc.FRESH_RANGE)}
+
+
+@router.get("/policy/management")
+def get_management_policy(user: User = Depends(current_user), db: Session = Depends(get_db)) -> dict:
+    if user.role_id not in ("owner", "it"):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only owners and IT see the sign-in settings.")
+    return _management_policy(db)
+
+
+class ManagementPolicyIn(BaseModel):
+    trust_days: int
+    lock_minutes: dict[str, int]
+    fresh_minutes: int
+
+
+@router.put("/policy/management")
+def set_management_policy(body: ManagementPolicyIn, user: User = Depends(require_fresh("security_policy")),
+                          db: Session = Depends(get_db)) -> dict:
+    """Owners only, after confirming it is them. A shorter remembered-device
+    time applies at once to devices already remembered."""
+    from app.services import accounts as acc
+    if user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner changes the sign-in settings.")
+    if body.trust_days not in acc.MANAGEMENT_TRUST_CHOICES:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, "Choose 0 (off), 1, 7, 14 or 30 days.")
+    low, high = acc.MANAGEMENT_LOCK_RANGE
+    if set(body.lock_minutes) - set(acc.MANAGEMENT_LOCK_DEFAULTS) or any(not low <= v <= high for v in body.lock_minutes.values()):
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Lock times are {low} to {high} minutes, per management role.")
+    flow, fhigh = acc.FRESH_RANGE
+    if not flow <= body.fresh_minutes <= fhigh:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, f"Choose {flow} to {fhigh} minutes.")
+    before = _management_policy(db)
+    values = {"security.trust_days_management": str(body.trust_days), "security.fresh_minutes": str(body.fresh_minutes)}
+    values.update({f"lock.management.{r}": str(v) for r, v in body.lock_minutes.items()})
+    for key, value in values.items():
+        row = db.get(Setting, key)
+        if row:
+            row.value = value
+        else:
+            db.add(Setting(key=key, value=value))
+    db.flush()
+    after = _management_policy(db)
+    record(db, user.name, "security", "Management sign-in settings changed", f"{before} -> {after}")
+    db.commit()
+    return after

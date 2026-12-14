@@ -12,8 +12,48 @@
  * minutes set in Settings with nobody touching the screen, it locks. The
  * kitchen display never locks itself: it is a board people read, not touch.
  */
+import { ref } from 'vue'
 import { api, getToken, authHeaders } from './api'
 import { session } from '../stores/session'
+
+/**
+ * 1.49.0, management accounts only (owner, manager, accountant, analyst, IT):
+ * after the owners' idle time the screen locks instead of signing out, with a
+ * warning a minute before. The server enforces the same lock; this only shows
+ * it on time. Cashier and kitchen screens keep their own rules (0 = no warning).
+ */
+export const lockWarning = ref(0)
+let warningSeconds = 0
+let checkTimer: number | undefined
+
+// Open tabs of the app on this browser agree: one locks, all lock; one is
+// unlocked or signed out, all are; activity in one keeps the others open.
+type AuthMessage = { type: 'lock' | 'unlock' | 'signout' | 'touch' }
+let channel: BroadcastChannel | null = null
+try {
+  channel = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('gb-auth') : null
+} catch {
+  channel = null
+}
+export function announce(type: AuthMessage['type']) {
+  try { channel?.postMessage({ type }) } catch { /* closed */ }
+}
+let lastShared = 0
+channel?.addEventListener('message', (e: MessageEvent<AuthMessage>) => {
+  const type = e.data?.type
+  if (type === 'touch') {
+    lastTouch = Date.now()
+    lockWarning.value = 0
+  } else if (type === 'lock') {
+    lockWarning.value = 0
+    session.locked.value = true
+  } else if (type === 'unlock') {
+    lastTouch = Date.now()
+    session.locked.value = false
+  } else if (type === 'signout') {
+    window.dispatchEvent(new CustomEvent('gb-session-ended'))
+  }
+})
 
 const BEAT_MS = 30_000
 let timer: number | undefined
@@ -25,6 +65,18 @@ let currentPath = () => window.location.pathname
 function onTouch() {
   touched = true
   lastTouch = Date.now()
+  if (lockWarning.value) lockWarning.value = 0
+  if (lastTouch - lastShared > 15_000) {
+    lastShared = lastTouch
+    announce('touch')
+  }
+}
+
+/** "Continue working" on the warning. */
+export function keepWorking() {
+  onTouch()
+  touched = true
+  void beat()
 }
 
 const EVENTS = ['pointerdown', 'keydown', 'touchstart', 'wheel'] as const
@@ -41,12 +93,14 @@ async function beat() {
   const active = touched
   touched = false
   try {
-    const result = await api.post<{ tracked: boolean; locked: boolean; unread: number; lock_minutes: number }>(
+    const result = await api.post<{ tracked: boolean; locked: boolean; unread: number; lock_minutes: number;
+      lock_warning_seconds?: number }>(
       '/presence/heartbeat', { active },
     )
     session.connected.value = true
     session.unread.value = result.unread
     lockMinutes = result.lock_minutes
+    warningSeconds = result.lock_warning_seconds ?? 0
     if (result.locked) session.locked.value = true
   } catch (e) {
     const status = (e as { status?: number }).status
@@ -60,14 +114,29 @@ async function beat() {
 }
 
 function maybeLock() {
-  if (session.locked.value || !lockMinutes || !session.signedIn.value) return
+  if (session.locked.value || !lockMinutes || !session.signedIn.value) {
+    lockWarning.value = 0
+    return
+  }
   const path = currentPath()
   if (path.startsWith('/kitchen') || path.startsWith('/login') || path.startsWith('/change-password')) return
-  if (Date.now() - lastTouch >= lockMinutes * 60_000) lockNow()
+  const idle = Date.now() - lastTouch
+  const limit = lockMinutes * 60_000
+  if (idle >= limit) {
+    void lockNow()
+    return
+  }
+  if (warningSeconds && idle >= limit - warningSeconds * 1000) {
+    lockWarning.value = Math.max(1, Math.ceil((limit - idle) / 1000))
+  } else if (lockWarning.value) {
+    lockWarning.value = 0
+  }
 }
 
 export async function lockNow() {
+  lockWarning.value = 0
   session.locked.value = true
+  announce('lock')
   try {
     await api.post('/auth/lock')
   } catch {
@@ -107,11 +176,15 @@ export function startPresence(path: () => string) {
   // first instead of queueing behind it on a small server (1.48.0).
   firstBeat = window.setTimeout(beat, 4_000)
   timer = window.setInterval(beat, BEAT_MS)
+  // The warning counts down by the second; the check itself is cheap and local.
+  checkTimer = window.setInterval(maybeLock, 1_000)
 }
 
 export function stopPresence() {
   window.clearInterval(timer)
   window.clearTimeout(firstBeat)
+  window.clearInterval(checkTimer)
+  lockWarning.value = 0
   for (const e of EVENTS) window.removeEventListener(e, onTouch)
   window.removeEventListener('pagehide', onHide)
   document.removeEventListener('visibilitychange', onShow)

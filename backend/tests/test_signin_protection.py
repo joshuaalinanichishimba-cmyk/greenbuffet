@@ -303,14 +303,40 @@ def test_removing_a_trusted_device(owner_token):
     assert again.json()["needs_code"]
 
 
-def test_owners_and_it_never_get_a_trusted_device(owner_token):
-    first = api("POST", "/auth/login", json={"email": OWNER["email"], "password": OWNER["password"]})
-    if first.json().get("needs_code"):
-        assert not first.json()["may_trust"]
+def _set_management_trust(value: str) -> None:
+    from app.models.access import Setting
     with SessionLocal() as db:
-        from app.services.accounts import trust_days
+        row = db.get(Setting, "security.trust_days_management")
+        if row is None:
+            db.add(Setting(key="security.trust_days_management", value=value))
+        else:
+            row.value = value
+        db.commit()
+
+
+def test_owners_and_it_trust_follows_the_owners_management_setting(owner_token):
+    """1.49.0 replaced "owners and IT never get a trusted device": management
+    accounts may now trust a device for the days the owners set (Off, 1, 7,
+    14 or 30; never more than 30), and nothing when it is Off. Cashier and
+    kitchen accounts keep their own setting, capped at 7 days."""
+    from app.services.accounts import MANAGEMENT_TRUST_CHOICES, policy, trust_days
+    with SessionLocal() as db:
         owner = db.scalar(select(User).where(User.email == OWNER["email"]))
-        assert trust_days(db, owner) == 0
+        assert trust_days(db, owner) in MANAGEMENT_TRUST_CHOICES and trust_days(db, owner) <= 30
+        cashier = db.scalar(select(User).where(User.role_id == "cashier", User.is_active.is_(True)))
+        if cashier:
+            assert trust_days(db, cashier) <= 7
+        kept = policy(db, "security.trust_days_management", "30")
+    try:
+        _set_management_trust("0")
+        with SessionLocal() as db:
+            owner = db.scalar(select(User).where(User.email == OWNER["email"]))
+            assert trust_days(db, owner) == 0
+        first = api("POST", "/auth/login", json={"email": OWNER["email"], "password": OWNER["password"]})
+        if first.json().get("needs_code"):
+            assert not first.json()["may_trust"]
+    finally:
+        _set_management_trust(kept)
 
 
 def test_the_sign_in_policy_is_the_owners_and_needs_the_password(owner_token):

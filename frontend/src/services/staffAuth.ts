@@ -101,9 +101,10 @@ function requestOptions(o: Json): PublicKeyCredentialRequestOptions {
 
 function friendly(e: unknown): Error {
   const name = (e as { name?: string })?.name
-  if (name === 'NotAllowedError') return new Error('Cancelled, or the device did not confirm it was you.')
-  if (name === 'InvalidStateError') return new Error('This device already has a passkey for your account.')
-  if (name === 'SecurityError') return new Error('Passkeys only work on the restaurant’s own web address.')
+  if (name === 'NotAllowedError') return new Error('Quick sign-in was cancelled or timed out. Try again, or use your password.')
+  if (name === 'InvalidStateError') return new Error('This device is already set up for quick sign-in on your account.')
+  if (name === 'SecurityError') return new Error('Quick sign-in only works on the restaurant’s own web address.')
+  if (name === 'NotSupportedError') return new Error('This browser or device does not support quick sign-in. Use your password.')
   return e instanceof Error ? e : new Error('The device could not do that.')
 }
 
@@ -147,4 +148,38 @@ export async function passkeySignIn(): Promise<LoginResult> {
       clientExtensionResults: cred.getClientExtensionResults?.() ?? {},
     },
   })
+}
+
+/**
+ * 1.49.0: the signed-in person's own quick sign-in, to unlock their locked
+ * screen or to confirm it is them before a sensitive change. The server only
+ * offers this account's own passkeys and checks the device confirmed the
+ * person (fingerprint, face or device PIN). Returns false when this account
+ * has no quick sign-in set up.
+ */
+export async function useOwnPasskey(purpose: 'unlock' | 'confirm'): Promise<boolean> {
+  const { passkey } = await api.post<{ passkey: Json | null }>(`/auth/${purpose}/options`, {})
+  if (!passkey) return false
+  let cred: PublicKeyCredential | null
+  try {
+    cred = await navigator.credentials.get({ publicKey: requestOptions(passkey) }) as PublicKeyCredential | null
+  } catch (e) {
+    throw friendly(e)
+  }
+  if (!cred) throw new Error('No quick sign-in was used.')
+  const r = cred.response as AuthenticatorAssertionResponse
+  await api.post(`/auth/${purpose}/passkey`, {
+    credential: {
+      id: cred.id, rawId: toText(cred.rawId), type: cred.type,
+      response: { clientDataJSON: toText(r.clientDataJSON), authenticatorData: toText(r.authenticatorData),
+        signature: toText(r.signature), userHandle: toText(r.userHandle) },
+      clientExtensionResults: cred.getClientExtensionResults?.() ?? {},
+    },
+  })
+  return true
+}
+
+/** Owner, manager, accountant, business analyst or IT: the accounts 1.49.0 applies to. */
+export function isManagement(roleId: string | undefined | null): boolean {
+  return ['owner', 'manager', 'accountant', 'analyst', 'it'].includes(roleId ?? '')
 }

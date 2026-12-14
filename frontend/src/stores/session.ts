@@ -68,8 +68,9 @@ let justTyped = ''
 
 /** The password just used to sign in, once, then forgotten. */
 
-// "Trust this device": a random secret the server gave after a full sign-in,
-// kept per account on this browser. It lets the emailed code be skipped on
+// "Trust this device": a random secret the server gave after a full sign-in.
+// On the live system (one address) it is an HttpOnly cookie the page cannot
+// read (1.49.0); only across two addresses (staging) is it kept here, per account. It lets the emailed code be skipped on
 // this device until it expires; it never stands in for the password, and the
 // server stops honouring it after a password change or "not me".
 function trustKey(email: string) {
@@ -129,8 +130,9 @@ export const session = {
   can: (code: string) => permissions.value.includes(code),
   canAny: (...codes: string[]) => codes.some((c) => permissions.value.includes(c)),
 
-  async signIn(email: string, password: string, roleId?: string) {
-    const result = await api.login(email, password, roleId, trustedSecret(email))
+  async signIn(email: string, password: string, roleId?: string, shared = false) {
+    // On a shared till nothing is remembered, so nothing kept is offered either.
+    const result = await api.login(email, password, roleId, shared ? undefined : trustedSecret(email), shared)
     // Held in memory only, for one use: when a temporary password must be
     // changed straight away, the "current password" box is already filled.
     justTyped = result.user.must_change_password ? password : ''
@@ -140,8 +142,11 @@ export const session = {
     return result
   },
 
-  async signInCode(ticket: string, code: string, trust = false, email = '') {
-    const result = await api.loginCode(ticket, code, trust)
+  async signInCode(ticket: string, code: string, trust = false, email = '', shared = false, deviceName = '') {
+    const result = await api.loginCode(ticket, code, trust && !shared, shared, deviceName)
+    // Where the app and the server share one address (the live system) the
+    // server keeps the remembered-device secret in an HttpOnly cookie and the
+    // page never sees it; trust_token is then empty and nothing is stored here.
     if (result.trust_token && email) keepTrust(email, result.trust_token, result.trust_until ?? '')
     session.accept(result)
     return result
@@ -288,6 +293,12 @@ export const session = {
     } catch {
       /* already ended, or offline: the token is dropped here either way */
     }
+    // Other open tabs of the app on this browser sign out too (1.49.0).
+    try {
+      const tabs = new BroadcastChannel('gb-auth')
+      tabs.postMessage({ type: 'signout' })
+      tabs.close()
+    } catch { /* older browser: the other tabs find out on their next request */ }
     session.signOut()
   },
 

@@ -79,7 +79,7 @@ async function makeKey() {
   try {
     await addPasskey(keyForm.value.password, keyForm.value.name.trim())
     keyForm.value = { open: false, password: '', name: '' }
-    msg.value = 'Passkey added. Next time, choose “Use your device to sign in securely”.'
+    msg.value = 'Quick sign-in is set up on this device. Next time, choose “Sign in with fingerprint, Face ID or device PIN”.'
     await refresh()
   } catch (e) {
     fail(e, 'The passkey was not added.')
@@ -88,12 +88,26 @@ async function makeKey() {
   }
 }
 
+async function renameKey(k: Passkey) {
+  const name = window.prompt('Name this quick sign-in, e.g. "My phone"', k.name)?.trim()
+  if (!name || name === k.name) return
+  busy.value = true
+  try {
+    await api.post(`/auth/passkeys/${k.id}/rename`, { name })
+    await refresh()
+  } catch (e) {
+    fail(e, 'Could not rename it.')
+  } finally {
+    busy.value = false
+  }
+}
+
 async function removeKey(k: Passkey) {
-  if (!window.confirm(`Remove the passkey “${k.name}”? You can still sign in with your password.`)) return
+  if (!window.confirm(`Remove quick sign-in “${k.name}”? You can still sign in with your password.`)) return
   busy.value = true
   try {
     await api.post(`/auth/passkeys/${k.id}/remove`, {})
-    msg.value = 'Passkey removed.'
+    msg.value = 'Quick sign-in removed from that device.'
     await refresh()
   } catch (e) {
     fail(e, 'Could not remove the passkey.')
@@ -128,19 +142,21 @@ async function removeKey(k: Passkey) {
     </template>
 
     <template v-if="user.passkey_allowed">
-      <h4>Passkeys <span class="pill neutral">{{ keys.length }}</span></h4>
+      <h4>Fingerprint, Face ID or device PIN <span class="pill neutral">{{ keys.length }}</span></h4>
       <p class="muted small">Sign in with this phone’s or computer’s own lock: fingerprint, face or its PIN (the device
         decides which). The restaurant never receives your fingerprint, face or device PIN.
         <b>Only set one up on a device that only you use</b>: anyone who can unlock the device could use it.</p>
       <ul v-if="keys.length" class="keys">
         <li v-for="k in keys" :key="k.id"><span><b>{{ k.name }}</b> · added {{ new Date(k.created_at).toLocaleDateString() }}
           <span v-if="k.last_used_at" class="muted"> · last used {{ new Date(k.last_used_at).toLocaleString() }}</span></span>
-          <button class="btn btn-ghost btn-sm" :disabled="busy" @click="removeKey(k)">Remove</button></li>
+          <span class="row"><button class="btn btn-ghost btn-sm" :disabled="busy" @click="renameKey(k)">Rename</button>
+          <button class="btn btn-ghost btn-sm" :disabled="busy" @click="removeKey(k)">Remove</button></span></li>
       </ul>
-      <p v-if="!canMake" class="muted small">This device cannot make a passkey (no fingerprint, face or screen lock set
+      <p class="muted small"><RouterLink to="/help/sign-in">How quick sign-in works, with steps for your device</RouterLink></p>
+      <p v-if="!canMake" class="muted small">This device cannot set up quick sign-in (no fingerprint, face or screen lock set
         up, or the browser does not support it). Use your password, or set one up on your own phone.</p>
       <template v-else>
-        <button v-if="!keyForm.open" class="btn btn-outline btn-sm" :disabled="busy" @click="keyForm.open = true">Set up device sign-in</button>
+        <button v-if="!keyForm.open" class="btn btn-outline btn-sm" :disabled="busy" @click="keyForm.open = true">Set up quick sign-in</button>
         <form v-else class="stack-form" @submit.prevent="makeKey">
           <label class="field">Your password <input v-model="keyForm.password" class="input" type="password" autocomplete="current-password" required /></label>
           <label class="field">Name for this device <span class="muted">(optional)</span>

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.permissions import current_user, requires
+from app.core.permissions import current_user, requires, require_fresh
 from app.models.access import LoginAttempt, Setting, User, UserSession
 from app.models.ops import Incident, SecurityEvent
 from app.services.accounts import has_two_step
@@ -136,7 +136,7 @@ def owner_requests(db: Session = Depends(get_db), user: User = Depends(current_u
 
 
 @router.post("/requests/{request_id}/approve", response_model=RequestOut)
-def approve_request(request_id: str, db: Session = Depends(get_db), user: User = Depends(current_user)):
+def approve_request(request_id: str, db: Session = Depends(get_db), user: User = Depends(require_fresh("approvals"))):
     r = dual.approve(db, request_id, user)
     db.commit()
     return _request_out(db, r, user)

@@ -84,6 +84,7 @@ async function load() {
       data.value.performance = await api.get(`/it/performance?minutes=${perfMinutes.value}`)
       data.value.jobs = await api.get(`/it/jobs?status=${jobFilter.value}`)
       data.value.receiptDiag = await api.get('/it/receipts')
+      data.value.authDiag = await api.get('/it/auth')
     }
   } catch (e) {
     fail(e, 'Could not load this section.')
@@ -775,6 +776,21 @@ onBeforeUnmount(() => window.clearInterval(timer))
           failed: <b>{{ data.receiptDiag.emails.failed ?? 0 }}</b></p>
         <p v-if="Object.keys(data.receiptDiag.failure_reasons).length" class="small">Why emails failed:
           <span v-for="(n, why) in data.receiptDiag.failure_reasons" :key="why" class="mono"> {{ why }} ×{{ n }}</span></p>
+      </section>
+
+      <section v-if="data.authDiag" class="card">
+        <div class="card-head"><h3>Management sign-in (7 days)</h3></div>
+        <p>Sign-ins: <span v-for="(n, how) in data.authDiag.sign_ins_by_method" :key="how" class="mono"> {{ how }} ×{{ n }}</span>
+          · on a trusted device (no code): <b>{{ data.authDiag.sign_ins_on_remembered_device }}</b></p>
+        <p>Quick sign-in: <b>{{ data.authDiag.passkeys.accounts_with }}</b> of {{ data.authDiag.passkeys.management_accounts }}
+          management accounts set up ({{ data.authDiag.passkeys.active }} devices) · used {{ data.authDiag.events.passkey_used ?? 0 }} ·
+          failed {{ data.authDiag.events.passkey_failed ?? 0 }} · added {{ data.authDiag.events.passkey_added ?? 0 }} · removed {{ data.authDiag.events.passkey_removed ?? 0 }}</p>
+        <p>Trusted devices (limit {{ data.authDiag.trusted_devices.limit_days }} days): active <b>{{ data.authDiag.trusted_devices.active }}</b> ·
+          expired {{ data.authDiag.trusted_devices.expired }} · removed {{ data.authDiag.trusted_devices.revoked }}</p>
+        <p>Screen locks {{ data.authDiag.screen_locks }} · unlocks {{ data.authDiag.unlocks }} · locked now {{ data.authDiag.locked_now }} ·
+          identity confirmations {{ data.authDiag.identity_confirmations }} · wrong passwords or codes {{ data.authDiag.events.failed_sign_in ?? 0 }} ·
+          accounts locked out {{ data.authDiag.events.sign_in_locked ?? 0 }}</p>
+        <p class="muted small note">Counts only: no names, addresses, secrets or fingerprints. Failed and locked counts include all accounts; the rest are management accounts.</p>
       </section>
     </template>
 

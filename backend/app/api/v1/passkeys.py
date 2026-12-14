@@ -40,7 +40,7 @@ from app.api.v1.staffauth import _password_again, _target
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.net import client_ip
-from app.core.permissions import current_user, requires
+from app.core.permissions import current_user, require_fresh, requires
 from app.services.accounts import describe_device
 from app.models.access import LoginAttempt, User
 from app.models.staffauth import PasskeyCredential
@@ -160,6 +160,11 @@ def register(body: RegisterIn, request: Request, user: User = Depends(current_us
     notify(db, [user], "security", "A passkey was added to your account",
            f"{passkey.name}. If this was not you, remove it under Security and tell an owner.",
            "/profile/security", "warn", optional=False)
+    from app.services import email as mail
+    mail.send_security_change(db, user, "Quick sign-in was set up on your Green Buffet account", [
+        f"Quick sign-in (fingerprint, face or device PIN) was set up as \"{passkey.name}\" on {passkey.device}.",
+        "If this was you, there is nothing to do.",
+        "If not, open My profile, Security, remove it, and change your password."])
     db.commit()
     return _out(passkey)
 
@@ -173,7 +178,7 @@ def my_passkeys(user: User = Depends(current_user), db: Session = Depends(get_db
 
 
 @router.post("/auth/passkeys/{passkey_id}/remove")
-def remove_mine(passkey_id: str, request: Request, user: User = Depends(current_user),
+def remove_mine(passkey_id: str, request: Request, user: User = Depends(require_fresh("credentials")),
                 db: Session = Depends(get_db)) -> dict:
     row = db.get(PasskeyCredential, passkey_id)
     if not row or row.user_id != user.id or row.revoked_at:
@@ -182,6 +187,10 @@ def remove_mine(passkey_id: str, request: Request, user: User = Depends(current_
     record(db, user.name, "security", "Passkey removed", row.name, user.id)
     security_event(db, "passkey_removed", "low", f"{user.name} removed a passkey", ip=client_ip(request),
                    account=staffcreds.sign_in_key(user), every_seconds=0)
+    from app.services import email as mail
+    mail.send_security_change(db, user, "A quick sign-in was removed from your Green Buffet account", [
+        f"The quick sign-in \"{row.name}\" was removed from your account.",
+        "If this was you, there is nothing to do. If not, change your password and tell an owner."])
     db.commit()
     return {"ok": True}
 
@@ -266,11 +275,90 @@ def sign_in(body: SignInIn, request: Request, response: Response, db: Session = 
     security_event(db, "passkey_used", "low", f"{user.name} signed in with a passkey", account=key,
                    ip=client_ip(request), path=request.url.path, every_seconds=300)
     from app.services.accounts import PRIVILEGED
-    if user.role_id in PRIVILEGED:
-        # Owner, manager, accountant, business analyst and IT always finish
-        # with the emailed code, even after a passkey (1.47.0): the passkey
-        # stands in for the password, never for the email step.
-        if not (user.email and user.email_verified_at):
-            raise fail(f"Passkey sign-in refused for {user.role.label}: email sign-in not set up")
-        return _auth._email_sign_in_code(db, user)
-    return _auth._signed_in(db, user, request, method="passkey", how=f"passkey: {passkey.name}")
+    if user.role_id in PRIVILEGED and not (user.email and user.email_verified_at):
+        # Management accounts set up quick sign-in only after confirming
+        # their own email; one without it signs in the usual way.
+        raise fail(f"Passkey sign-in refused for {user.role.label}: email not confirmed")
+    # A passkey is two checks in one: something the person has (the device
+    # holding the key) and their fingerprint, face or device PIN, which the
+    # device checks (user verification is required above). So it signs in
+    # on its own, management included, with no emailed code (1.49.0). The
+    # restaurant never sees the fingerprint or face, only a signature.
+    return _auth._signed_in(db, user, request, method="passkey", how=f"passkey: {passkey.name}", strong=True)
+
+
+# ---- quick sign-in for someone already signed in (1.49.0) --------------------------
+#
+# Used to unlock a locked screen and to "confirm it's you" before a sensitive
+# action. The challenge is tied to the signed-in account and to its purpose,
+# lasts five minutes and works once; only that account's own passkeys are
+# offered and accepted; the fingerprint, face or PIN check is required.
+
+PURPOSES = {"unlock": "pk_unlock", "confirm": "pk_confirm"}
+
+
+def _own_passkeys(db: Session, user: User) -> list[PasskeyCredential]:
+    return db.scalars(select(PasskeyCredential).where(PasskeyCredential.user_id == user.id,
+                                                      PasskeyCredential.revoked_at.is_(None))).all()
+
+
+def own_options(db: Session, user: User, purpose: str) -> dict | None:
+    """Options for the device, or None when this account has no quick sign-in."""
+    mine = _own_passkeys(db, user)
+    if not mine or not authpolicy.passkey_allowed(db, user.role):
+        return None
+    challenge = staffcreds.issue_challenge(db, PURPOSES[purpose], user_id=user.id, seconds=SECONDS)
+    options = webauthn.generate_authentication_options(
+        rp_id=rp_id(), challenge=base64url_to_bytes(challenge), timeout=SECONDS * 1000,
+        user_verification=UserVerificationRequirement.REQUIRED,
+        allow_credentials=[PublicKeyCredentialDescriptor(id=base64url_to_bytes(c.credential_id)) for c in mine])
+    return json.loads(webauthn.options_to_json(options))
+
+
+def verify_own(db: Session, user: User, credential: dict, purpose: str, request: Request) -> PasskeyCredential:
+    """Checks a quick sign-in answer from the signed-in person's own device.
+    Raises 401 with a plain message; details go to IT's security events."""
+    refused = HTTPException(status.HTTP_401_UNAUTHORIZED,
+                            "Quick sign-in could not be completed. Try again, or use your password.")
+    credential_id = str(credential.get("id") or credential.get("rawId") or "")[:512]
+    row = staffcreds.take_challenge(db, PURPOSES[purpose], _client_challenge(credential), user_id=user.id)
+    passkey = db.scalar(select(PasskeyCredential).where(PasskeyCredential.credential_id == credential_id))
+
+    def fail(why: str, severity: str = "low") -> HTTPException:
+        security_event(db, "passkey_failed", severity, f"{purpose}: {why}", account=staffcreds.sign_in_key(user),
+                       ip=client_ip(request), path=request.url.path, every_seconds=30)
+        db.commit()
+        return refused
+
+    if not row:
+        raise fail("unknown, used or expired challenge")
+    if not passkey or passkey.user_id != user.id or passkey.revoked_at:
+        raise fail("a passkey that is not this account's, or was removed", "medium")
+    try:
+        verified = webauthn.verify_authentication_response(
+            credential=credential, expected_challenge=base64url_to_bytes(row.value), expected_rp_id=rp_id(),
+            expected_origin=origins(), credential_public_key=base64url_to_bytes(passkey.public_key),
+            credential_current_sign_count=passkey.sign_count, require_user_verification=True)
+    except Exception as exc:
+        raise fail(f"check failed: {str(exc)[:120]}", "medium")
+    if passkey.sign_count and verified.new_sign_count and verified.new_sign_count <= passkey.sign_count:
+        raise fail("counter went backwards: possibly copied", "high")
+    passkey.sign_count = verified.new_sign_count
+    passkey.last_used_at = _now()
+    return passkey
+
+
+class RenameIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+@router.post("/auth/passkeys/{passkey_id}/rename")
+def rename_mine(passkey_id: str, body: RenameIn, user: User = Depends(current_user),
+                db: Session = Depends(get_db)) -> dict:
+    row = db.get(PasskeyCredential, passkey_id)
+    if not row or row.user_id != user.id or row.revoked_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "That quick sign-in is not on your account.")
+    row.name = body.name.strip()[:60]
+    record(db, user.name, "security", "Passkey renamed", row.name, user.id)
+    db.commit()
+    return _out(row)

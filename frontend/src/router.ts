@@ -14,6 +14,8 @@ const router = createRouter({
     { path: '/not-me', component: () => import('./views/NotMeView.vue'), meta: { public: true } },
     // How to install the app; staff open it before they have signed in.
     { path: '/install', component: () => import('./views/InstallView.vue'), meta: { public: true } },
+    // Plain-language help for quick sign-in, trusted devices and the screen lock (1.49.0).
+    { path: '/help/sign-in', component: () => import('./views/SignInHelpView.vue'), meta: { public: true } },
     // The offline sign-in (pass and PIN), used when the server cannot be reached.
     { path: '/offline-unlock', component: () => import('./views/OfflineUnlockView.vue'), meta: { public: true } },
     // This device: offline registration, the person's pass, and diagnostics.

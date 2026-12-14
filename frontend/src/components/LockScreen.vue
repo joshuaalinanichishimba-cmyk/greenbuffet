@@ -27,7 +27,28 @@ import { ApiError, api } from '../services/api'
 import { myPass, unlockOffline } from '../services/offlineDevice'
 import { session } from '../stores/session'
 import PinPad from './auth/PinPad.vue'
-import { checkTill, pinUnlock, till } from '../services/staffAuth'
+import { checkTill, isManagement, passkeysPossible, pinUnlock, till, useOwnPasskey } from '../services/staffAuth'
+import { announce } from '../services/presence'
+
+// 1.49.0: management accounts with quick sign-in unlock with it.
+const quick = ref(false)
+async function unlockWithPasskey() {
+  busy.value = true
+  error.value = ''
+  try {
+    if (await useOwnPasskey('unlock')) {
+      session.locked.value = false
+      announce('unlock')
+    } else {
+      quick.value = false
+      error.value = 'Quick sign-in is not set up for your account. Use your password.'
+    }
+  } catch (e) {
+    error.value = e instanceof Error ? e.message : 'Quick sign-in did not work. Use your password.'
+  } finally {
+    busy.value = false
+  }
+}
 
 const router = useRouter()
 const password = ref('')
@@ -47,6 +68,7 @@ watch(() => session.locked.value, async (on) => {
     staffPin.value = false
     const t = await checkTill()
     staffPin.value = !!(t?.quick_login && session.user.value?.pin_set && session.user.value?.pin_allowed)
+    quick.value = passkeysPossible() && isManagement(session.user.value?.role_id) && !!session.user.value?.passkeys
     await nextTick()
     box.value?.focus()
   }
@@ -58,6 +80,7 @@ async function unlockWithStaffPin(value: string) {
   try {
     await pinUnlock(value)
     session.locked.value = false
+    announce('unlock')
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : (e as Error).message
     pad.value?.clear()
@@ -74,6 +97,7 @@ async function unlock() {
   try {
     await api.post('/auth/unlock', { password: password.value })
     session.locked.value = false
+    announce('unlock')
     password.value = ''
   } catch (e) {
     error.value = e instanceof ApiError ? e.message : 'Could not unlock.'
@@ -120,8 +144,12 @@ async function switchPerson() {
   <div v-if="session.locked.value && session.user.value" class="lock" role="dialog" aria-modal="true" aria-label="Screen locked">
     <form class="card" @submit.prevent="pinMode ? unlockWithPin() : unlock()">
       <Avatar :user-id="session.user.value.id" :name="session.user.value.name" :photo-id="session.user.value.photo_id" :size="76" status="away" />
-      <h2>{{ session.user.value.name }}</h2>
+      <h2>{{ isManagement(session.user.value.role_id) ? `Welcome back, ${session.user.value.name.split(' ')[0]}` : session.user.value.name }}</h2>
       <p class="muted">{{ session.user.value.role_label }} · screen locked</p>
+      <p v-if="isManagement(session.user.value.role_id)" class="muted small">Your workspace was locked to keep it secure. Your work is still open.</p>
+      <button v-if="quick && !pinMode" type="button" class="btn btn-primary btn-block" :disabled="busy" @click="unlockWithPasskey">
+        Unlock with fingerprint, Face ID or device PIN
+      </button>
       <template v-if="staffPin && !pinMode">
         <PinPad ref="pad" :busy="busy" label="Enter your staff PIN" @done="unlockWithStaffPin" />
         <p v-if="error" class="error">{{ error }}</p>
@@ -139,7 +167,7 @@ async function switchPerson() {
       </template>
       <template v-if="!staffPin || pinMode">
         <p v-if="error" class="error">{{ error }}</p>
-        <button class="btn btn-primary btn-block" :disabled="busy || (pinMode ? !pin : !password)">{{ busy ? 'Checking…' : 'Unlock' }}</button>
+        <button :class="['btn', 'btn-block', quick && !pinMode ? 'btn-ghost' : 'btn-primary']" :disabled="busy || (pinMode ? !pin : !password)">{{ busy ? 'Checking…' : (quick && !pinMode ? 'Unlock with password' : 'Unlock') }}</button>
       </template>
       <button v-if="!staffPin && !pinMode && till?.quick_login && session.user.value.pin_set" type="button"
               class="btn btn-ghost btn-block" @click="staffPin = true; error = ''">Use my staff PIN</button>
@@ -147,6 +175,7 @@ async function switchPerson() {
       <button type="button" class="btn btn-ghost btn-block" :disabled="busy" @click="switchPerson">
         Not {{ session.user.value.name.split(' ')[0] }}? Switch employee
       </button>
+      <RouterLink v-if="isManagement(session.user.value.role_id)" to="/help/sign-in" class="small" target="_blank">Need help?</RouterLink>
       <p class="hint muted small">What was on screen is kept. Switching employee signs this account out here;
         anything left in the till basket waits for {{ session.user.value.name.split(' ')[0] }}.</p>
     </form>

@@ -91,7 +91,8 @@ async function withPasskey() {
   try {
     finish(await passkeySignIn())
   } catch (e) {
-    error.value = e instanceof ApiError ? explain(e, 'Device sign-in was unsuccessful. Use your password.') : ((e instanceof Error ? e.message : 'Device sign-in was unsuccessful.') + ' You can always sign in with your password.')
+    error.value = e instanceof ApiError ? explain(e, 'Quick sign-in did not work. Use your email and password.')
+      : ((e instanceof Error ? e.message : 'Quick sign-in did not work.') + ' You can always sign in with your email and password.')
   } finally {
     busy.value = false
   }
@@ -185,6 +186,13 @@ const code = ref('')
 const codeBox = ref<HTMLInputElement | null>(null)
 const mayTrust = ref(false)
 const trust = ref(false)
+// 1.49.0: how long the owners let management devices be remembered, and an
+// optional name for this device ("My office laptop") shown under My devices.
+const trustDays = ref(0)
+const deviceName = ref('')
+// A till approved on this browser is a shared workplace device: nothing is
+// remembered on it and the emailed code is always asked for.
+const shared = computed(() => !!till.value?.approved)
 const codeLeft = ref(0)
 let codeTimer: number | undefined
 function startCodeClock(seconds: number) {
@@ -232,7 +240,8 @@ async function submitCode() {
   error.value = ''
   busy.value = true
   try {
-    const result = await session.signInCode(ticket.value, code.value.replace(/\s/g, ''), mayTrust.value && trust.value, email.value)
+    const result = await session.signInCode(ticket.value, code.value.replace(/\s/g, ''), mayTrust.value && trust.value,
+      email.value, shared.value, trust.value ? deviceName.value.trim() : '')
     ticket.value = ''
     router.replace(result.user.must_change_password ? '/change-password' : landingPage(session.can))
   } catch (e) {
@@ -252,13 +261,16 @@ async function submit() {
   busy.value = true
   try {
     // No role is sent: the server works out the account's role itself.
-    const result = await session.signIn(email.value.trim(), password.value)
+    const result = await session.signIn(email.value.trim(), password.value, undefined, shared.value)
     if (result.needs_code) {
       ticket.value = result.ticket ?? ''
       codeBy.value = result.code_by === 'app' ? 'app' : 'email'
       sentTo.value = result.sent_to ?? ''
-      mayTrust.value = !!result.may_trust
+      mayTrust.value = !!result.may_trust && !shared.value
+      trustDays.value = result.trust_days ?? 0
       trust.value = false
+      deviceName.value = ''
+
       if (codeBy.value === 'email') {
         startResendClock()
         startCodeClock(result.code_seconds ?? 300)
@@ -326,7 +338,7 @@ async function submit() {
                autocapitalize="off" spellcheck="false" required :aria-invalid="emailBad ? 'true' : undefined"
                aria-describedby="email-msg" @blur="emailTouched = true" />
       </div>
-      <p class="muted-note">Owners, managers, business analysts, accountants and IT administrators: use your registered email and password, then your email sign-in code. Cashier and kitchen staff may use a username or staff number instead.</p>
+      <p class="muted-note">Owners, managers, accountants, business analysts and IT administrators: use your registered email and password. On a new device we email you a sign-in code; on a device you chose to trust, the password is enough. Cashier and kitchen staff may use a username or staff number instead.</p>
       <p class="muted-note">New staff without email: use your one-time access code to choose a password before signing in.</p>
       <PasswordInput id="password" v-model="password" label="Password" autocomplete="current-password" />
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
@@ -343,9 +355,11 @@ async function submit() {
 
     <div v-if="canPasskey && mode === 'password'" class="passkey">
       <button type="button" class="secondary-btn" :disabled="busy" @click="withPasskey">
-        <Icon name="phone" :size="18" /> Sign in with Face ID, fingerprint or device PIN
+        <Icon name="phone" :size="18" /> Sign in with fingerprint, Face ID or device PIN
       </button>
-      <p class="muted-note">Already set up a passkey? Use this option. New staff should activate their account or sign in with a password first, then add a passkey under Profile → Security.</p>
+      <p class="muted-note">Use a quick sign-in method you previously set up. Not set up yet? Sign in with your email and password first, then choose <b>Set up quick sign-in</b> under My profile → Security.
+        <RouterLink to="/help/sign-in">How quick sign-in works</RouterLink></p>
+      <p v-if="shared" class="muted-note"><Icon name="info" :size="14" /> This is a shared workplace device. Your sign-in will not be remembered here.</p>
     </div>
 
     <section class="signin-support" aria-label="Sign-in support and app installation">
@@ -395,11 +409,17 @@ async function submit() {
           <template v-else><b>This code has expired.</b> Send a new one.</template>
         </p>
       </div>
-      <label v-if="mayTrust" class="trust">
+      <label v-if="mayTrust && trustDays > 0" class="trust">
         <input v-model="trust" type="checkbox" />
-        <span>Trust this device for up to 7 days<small>Only on your own phone or computer, never on a shared till.
-          Your password is still needed.</small></span>
+        <span>Trust this device for {{ trustDays }} {{ trustDays === 1 ? 'day' : 'days' }}<small>You will not need an email
+          code on this device until then. Your password is still needed, and you can remove this device at any time under
+          My profile → Security. Only tick this on your own phone or computer, never on a shared or public device.</small></span>
       </label>
+      <div v-if="mayTrust && trust" class="field">
+        <label for="device-name">Name this device (optional)</label>
+        <input id="device-name" v-model="deviceName" class="in" maxlength="60" placeholder="e.g. My office laptop" autocomplete="off" />
+      </div>
+      <p v-if="shared" class="muted-note"><Icon name="info" :size="14" /> This is a shared workplace device, so it will not be remembered. You will be asked for a code each time.</p>
       <p v-if="error" class="alert error" role="alert"><Icon name="alert" :size="18" /><span>{{ error }}</span></p>
       <button class="primary" :disabled="busy || code.replace(/\s/g, '').length < 6">
         <span v-if="busy" class="spinner" aria-hidden="true" />{{ busy ? 'Checking…' : 'Verify and sign in' }}
@@ -413,7 +433,7 @@ async function submit() {
       <ul>
         <li>It can take a minute. Check Spam, Junk or Promotions.</li>
         <li>Check that {{ sentTo || 'the address' }} is your email.</li>
-        <li>Still nothing: type one of your recovery codes, or ask an owner to reset your sign-in.</li>
+        <li>Still nothing: use quick sign-in if you set it up on this device, or ask an owner to help you recover your account.</li>
       </ul>
     </details>
     <p class="muted-note">Nobody at the restaurant will ever ask you for this code.</p>
