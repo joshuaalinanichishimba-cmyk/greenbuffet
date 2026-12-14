@@ -13,7 +13,7 @@ from app.schemas.access import (
     PasswordResetOut, PermissionOut, RoleCreateIn, RoleOut, RoleUpdateIn, UserCreateIn,
     UserCreateOut, UserOut, UserPatchIn,
 )
-from app.services.accounts import end_sessions, notify_owners, two_step_roles
+from app.services.accounts import PRIVILEGED, end_sessions, notify_owners, two_step_roles
 from app.services import authpolicy, dual, staffcreds
 from app.services import email as mail
 import secrets
@@ -247,6 +247,12 @@ def _may_manage(db: Session, manager: User, role: Role | None) -> None:
                             "Managers look after cashier and kitchen accounts. An owner handles this one.")
 
 
+
+# Roles whose new accounts get an emailed invitation instead of a password
+# or code shown on screen: the owner and the management roles that always
+# sign in with email and a code (services.accounts.PRIVILEGED, 1.47.2).
+INVITED_ROLES = PRIVILEGED
+
 @router.post("/users", response_model=UserCreateOut, status_code=status.HTTP_201_CREATED)
 def create_user(body: UserCreateIn, db: Session = Depends(get_db),
                 user: User = Depends(requires("staff.manage", "hr.manage"))):
@@ -266,19 +272,23 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
                             "Give a username or a staff number, so the person has something to sign in with.")
     access_code = until = None
     temporary = None
-    # An owner is invited by email (1.41.0): a single-use link to the
-    # person's own address, so nobody, the inviting owner included, ever
-    # sees or chooses their password. Only an owner may invite one.
-    invite = role.id == "owner"
+    # Owners (1.41.0) and every role that signs in with email and a code,
+    # Manager, Accountant, Business Analyst and IT (1.47.2), are invited by
+    # email: a single-use link to the person's own address, so nobody, the
+    # person creating the account included, ever sees or chooses their
+    # password. Only an owner may invite another owner.
+    invite = role.id in INVITED_ROLES
     if invite:
-        if user.role_id != "owner":
+        if role.id == "owner" and user.role_id != "owner":
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can invite another owner.")
         if not mail.configured():
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                                "Owner invitations are sent by email, and email is not set up on this server yet.")
+                                f"{role.label} accounts are invited by email, and email is not set up on this "
+                                "server yet.")
         if body.password:
             raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY,
-                                "An owner chooses their own password from the invitation. Leave the password empty.")
+                                f"A {role.label.lower()} chooses their own password from the invitation. "
+                                "Leave the password empty.")
         secret_hash = hash_password(secrets.token_urlsafe(32))
     elif email:
         temporary = body.password or generate_temp_password()
@@ -333,27 +343,28 @@ def create_user(body: UserCreateIn, db: Session = Depends(get_db),
 @router.post("/users/{user_id}/invite")
 def resend_invite(user_id: str, db: Session = Depends(get_db),
                   user: User = Depends(requires("staff.manage"))) -> dict:
-    """Sends a fresh owner invitation to someone who has not used theirs yet.
-    The earlier link stops working. Only an owner may do this, and only for an
-    owner account that has never signed in (1.41.0)."""
-    if user.role_id != "owner":
-        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can invite another owner.")
+    """Sends a fresh invitation to someone who has not used theirs yet. The
+    earlier link stops working. For owner and management accounts that have
+    never signed in; only an owner re-invites an owner (1.41.0, 1.47.2)."""
     target = db.get(User, user_id)
-    if not target or target.role_id != "owner" or not target.is_active or not target.email:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "No owner invitation to send for that account.")
+    if not target or target.role_id not in INVITED_ROLES or not target.is_active or not target.email \
+            or target.archived_at:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No invitation to send for that account.")
+    if target.role_id == "owner" and user.role_id != "owner":
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can invite another owner.")
     if target.last_login_at is not None or not target.must_change_password:
         raise HTTPException(status.HTTP_409_CONFLICT,
-                            "This owner has already set up their account. They can use Forgot password.")
+                            "This person has already set up their account. They can use Forgot password.")
     if not mail.configured():
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE,
-                            "Owner invitations are sent by email, and email is not set up on this server yet.")
+                            "Invitations are sent by email, and email is not set up on this server yet.")
     code, _until = staffcreds.new_access_code(db, target, user.name, emailed=True)
     try:
         mail.send_invite(db, target, code, user.name, staffcreds.ACCESS_CODE_HOURS)
     except mail.EmailNotSent:
         db.rollback()
         raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The invitation email could not be sent. Try again.")
-    record(db, user.name, "security", "Owner invitation sent again", target.name, target.id)
+    record(db, user.name, "security", f"{target.role.label} invitation sent again", target.name, target.id)
     db.commit()
     return {"sent_to": mail.mask(target.email), "hours": staffcreds.ACCESS_CODE_HOURS}
 

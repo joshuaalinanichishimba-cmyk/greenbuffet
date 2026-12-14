@@ -30,7 +30,7 @@ from app.models.access import User
 from app.models.offline import OfflineDevice
 from app.models.staffauth import HelpRequest
 
-from testenv import BASE, OWNER  # noqa: E402
+from testenv import BASE, OWNER, temporary_password  # noqa: E402
 
 ORIGIN = os.environ.get("APP_URL", "http://127.0.0.1:18000").rstrip("/")
 
@@ -174,9 +174,10 @@ def test_privileged_roles_need_email_and_managers_only_make_everyday_accounts(ow
     assert r.status_code == 422
     # A manager (hr.manage) can add a cashier, but never a manager or an owner.
     manager, manager_name = new_staff(owner, "manager", email=True)
-    mtoken = login(manager["email"], manager["temporary_password"])
+    mtemp = temporary_password(manager, owner)
+    mtoken = login(manager["email"], mtemp)
     mtoken = api("POST", "/auth/change-password", mtoken,
-                 json={"current_password": manager["temporary_password"], "new_password": strong()}).json()["token"]
+                 json={"current_password": mtemp, "new_password": strong()}).json()["token"]
     ok = api("POST", "/admin/users", mtoken, json={"name": "Made By Manager", "username": f"c{uuid.uuid4().hex[:8]}",
                                                    "role_id": "cashier"})
     assert ok.status_code == 201, ok.text
@@ -381,9 +382,10 @@ def test_forgotten_pin_help_and_manager_reset(owner):
 
 def test_unauthorised_recovery_is_refused(owner):
     manager, _ = new_staff(owner, "manager", email=True)
-    mtoken = login(manager["email"], manager["temporary_password"])
+    mtemp = temporary_password(manager, owner)
+    mtoken = login(manager["email"], mtemp)
     mtoken = api("POST", "/auth/change-password", mtoken,
-                 json={"current_password": manager["temporary_password"], "new_password": strong()}).json()["token"]
+                 json={"current_password": mtemp, "new_password": strong()}).json()["token"]
     accountant, _ = new_staff(owner, "accountant", email=True)
     with SessionLocal() as db:
         owner_id = db.scalar(select(User.id).where(User.email == OWNER["email"]))

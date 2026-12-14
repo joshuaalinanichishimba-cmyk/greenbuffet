@@ -26,7 +26,7 @@ from sqlalchemy import delete, select
 from app.core.database import SessionLocal
 from app.models.access import LoginAttempt, User
 from test_email import MAIL, api, login
-from testenv import OWNER
+from testenv import OWNER, temporary_password
 
 
 def _verify(email_):
@@ -40,7 +40,7 @@ def _new_person(owner_token, role="cashier"):
     email_ = f"guard-{uuid.uuid4().hex[:6]}@test.zm"
     r = api("POST", "/admin/users", owner_token, json={"name": "Guard Test", "email": email_, "role_id": role})
     assert r.status_code in (200, 201), r.text
-    temp = r.json()["temporary_password"]
+    temp = temporary_password(r.json(), owner_token)
     token = login(email_, temp)["token"]
     password = "Kp-" + uuid.uuid4().hex[:12]
     r = api("POST", "/auth/change-password", token, json={"current_password": temp, "new_password": password})

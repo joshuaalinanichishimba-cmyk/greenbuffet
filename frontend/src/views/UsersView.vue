@@ -12,6 +12,8 @@ const error = ref('')
 const busyId = ref('')
 
 /** Shown once after a password or access code is issued; never retrievable afterwards. */
+/** Roles invited by email with a one-time link: owners and the management roles (1.47.2). */
+const INVITED = ['owner', 'manager', 'accountant', 'analyst', 'it']
 const issued = ref<{ name: string; email: string; password: string; code?: boolean; account?: string; until?: string; invited?: boolean } | null>(null)
 
 const form = reactive({ name: '', email: '', username: '', employee_no: '', role_id: '', saving: false })
@@ -51,7 +53,7 @@ async function addUser() {
       name: form.name.trim(), email: form.email.trim() || null, username: form.username.trim() || null,
       employee_no: form.employee_no.trim() || null, role_id: form.role_id,
     })
-    issued.value = created.role_id === 'owner' && !created.temporary_password
+    issued.value = INVITED.includes(created.role_id) && !created.temporary_password && !created.access_code
       ? { name: created.name, email: created.email ?? '', password: '', invited: true }
       : created.access_code
       ? { name: created.name, email: '', password: created.access_code, code: true,
@@ -190,8 +192,8 @@ function changeEmail(user: User) {
       <code v-if="!issued.invited">{{ issued.password }}</code>
       <p v-if="issued.invited" class="muted">
         An invitation went to {{ issued.email }}. {{ issued.name.split(' ')[0] }} opens the link (it works once, for
-        24 hours) and chooses their own password; signing in then also asks for a code sent to that address. You
-        and the other owners are told when they activate it. Nobody ever sees their password.
+        24 hours) and chooses their own password; signing in then also asks for a code sent to that address. The
+        owners are told when they activate it. Nobody ever sees their password.
       </p>
       <p v-else-if="issued.code" class="muted">
         Give this to {{ issued.name.split(' ')[0] }} in person. On the sign-in page they choose
@@ -274,12 +276,12 @@ function changeEmail(user: User) {
             <td>
               <span class="tag" :class="{ off: !u.is_active }">{{ u.is_active ? 'Active' : 'Disabled' }}</span>
               <span v-if="u.must_change_password" class="muted pending">
-                {{ u.role_id === 'owner' ? 'Invitation not used yet' : 'Temporary password' }}</span>
+                {{ INVITED.includes(u.role_id) ? 'Invitation not used yet' : 'Temporary password' }}</span>
             </td>
             <td class="actions">
               <button class="btn-quiet btn-small" :disabled="busyId === u.id" @click="rename(u)">Rename</button>
               <button class="btn-quiet btn-small" :disabled="busyId === u.id" @click="changeEmail(u)">Email</button>
-              <button v-if="u.role_id === 'owner' && u.must_change_password && session.user.value?.role_id === 'owner'"
+              <button v-if="INVITED.includes(u.role_id) && u.must_change_password && (u.role_id !== 'owner' || session.user.value?.role_id === 'owner')"
                       class="btn-quiet btn-small" :disabled="busyId === u.id" @click="resendInvite(u)">
                 Send invitation again
               </button>

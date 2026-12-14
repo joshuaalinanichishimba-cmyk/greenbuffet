@@ -42,8 +42,8 @@ def make_user(owner, role, name=None):
                                                   "email": email, "role_id": role})
     assert r.status_code in (200, 201), r.text
     body = r.json()
-    if role == "owner":
-        # Since 1.41.0 an owner is invited by email and chooses their own
+    if role in ("owner", "manager", "accountant", "analyst", "it"):
+        # Since 1.41.0 an owner, and since 1.47.2 every management role, is invited by email and chooses their own
         # password from the link; nobody is handed one.
         from test_connectivity_owner import _latest_invite
         _, code = _latest_invite(email, time.time() - 30)

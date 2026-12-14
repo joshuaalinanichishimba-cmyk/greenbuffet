@@ -26,7 +26,7 @@ from app.core.database import SessionLocal
 from app.models.access import Setting, User
 from app.models.people import Employee
 from app.models.staffauth import AuthChallenge
-from testenv import BASE, OWNER
+from testenv import BASE, OWNER, temporary_password
 
 MAIL = Path(os.environ.get("EMAIL_FILE_DIR", "/tmp/gbtest/mail"))
 MANAGEMENT = ("manager", "accountant", "analyst", "it")
@@ -56,32 +56,39 @@ def code_in(to: str) -> str:
 @pytest.fixture(scope="module")
 def owner():
     """The test owner with email two-step on, and test sign-in mode OFF for
-    this module, so mandatory two-step is enforced as in production."""
-    with SessionLocal() as db:
-        u = db.scalar(select(User).where(User.email == OWNER["email"]))
-        before_user = (u.two_step_method, u.email_verified_at)
-        u.two_step_method, u.email_verified_at = "email", u.email_verified_at or datetime.now(timezone.utc)
-        mode = db.get(Setting, "signin.fill_passwords")
-        before_mode = mode.value if mode else None
-        db.commit()
+    this module, so mandatory two-step is enforced as in production.
+
+    The owner signs in first, while test sign-in mode is still on, so no
+    emailed code is needed (a burst of codes would hit the rate limit). Then
+    the stricter settings are applied, and always put back afterwards, even
+    if something fails half-way."""
     r = api("POST", "/auth/login", json={"email": OWNER["email"], "password": OWNER["password"]})
     if r.json().get("needs_code"):
         r = api("POST", "/auth/login/code", json={"ticket": r.json()["ticket"], "code": code_in(OWNER["email"])})
+    assert r.status_code == 200 and r.json().get("token"), r.text
     token = r.json()["token"]
     with SessionLocal() as db:
-        mode = db.get(Setting, "signin.fill_passwords")
-        if mode:
-            mode.value = "false"
-        db.commit()
-    yield token
-    with SessionLocal() as db:
         u = db.scalar(select(User).where(User.email == OWNER["email"]))
-        u.two_step_method, u.email_verified_at = before_user
+        before_user = (u.two_step_method, u.email_verified_at)
         mode = db.get(Setting, "signin.fill_passwords")
-        if mode and before_mode is not None:
-            mode.value = before_mode
-        db.commit()
-
+        before_mode = mode.value if mode else None
+    try:
+        with SessionLocal() as db:
+            u = db.scalar(select(User).where(User.email == OWNER["email"]))
+            u.two_step_method, u.email_verified_at = "email", u.email_verified_at or datetime.now(timezone.utc)
+            mode = db.get(Setting, "signin.fill_passwords")
+            if mode:
+                mode.value = "false"
+            db.commit()
+        yield token
+    finally:
+        with SessionLocal() as db:
+            u = db.scalar(select(User).where(User.email == OWNER["email"]))
+            u.two_step_method, u.email_verified_at = before_user
+            mode = db.get(Setting, "signin.fill_passwords")
+            if mode and before_mode is not None:
+                mode.value = before_mode
+            db.commit()
 
 def no_email_staff(owner, role="cashier", **extra):
     username = f"{role[:4]}{uuid.uuid4().hex[:8]}"
@@ -120,7 +127,9 @@ def test_management_sign_in_is_email_password_then_emailed_code(owner, role):
     made = api("POST", "/admin/users", owner, json={"name": f"Fictional {role}", "email": address,
                                                     "username": username, "role_id": role})
     assert made.status_code == 201, made.text
-    temp = made.json()["temporary_password"]
+    # Invited by email (1.47.2); the owner's Reset password gives a temporary one.
+    assert made.json()["temporary_password"] is None
+    temp = temporary_password(made.json(), owner)
     # Username or staff number alone is refused for this role.
     assert api("POST", "/auth/login", json={"email": username, "password": temp}).status_code == 403
     # Email not yet confirmed: only a setup session, no business access.

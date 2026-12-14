@@ -23,7 +23,7 @@ from sqlalchemy import select, text, update
 from app.core.database import SessionLocal
 from app.models.access import EmailChallenge, User
 
-from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
+from testenv import BASE, OWNER, temporary_password  # noqa: E402  (isolated test API and synthetic owner)
 MAIL = Path(os.environ.get("EMAIL_FILE_DIR", "/tmp/claude-0/-home-claude/3ae775c2-97b3-536f-9598-87ad6854b09c/scratchpad/mail"))
 
 
@@ -73,7 +73,7 @@ def make_user(owner, role="cashier"):
     if role == "owner":     # invited by email since 1.41.0
         from test_connectivity_owner import activate_invited_owner
         return {"id": r.json()["id"], "email": address, **activate_invited_owner(address, since)}
-    temp, uid = r.json()["temporary_password"], r.json()["id"]
+    temp, uid = temporary_password(r.json(), owner), r.json()["id"]
     token = login(address, temp)["token"]
     password = "Kp-" + uuid.uuid4().hex[:12]
     r = api("POST", "/auth/change-password", token, json={"current_password": temp, "new_password": password})

@@ -498,12 +498,15 @@ def send_reset(db: Session, user: User, token: str) -> None:
 
 
 def send_invite(db: Session, user: User, code: str, made_by: str, hours: int) -> None:
-    """An owner invitation (1.41.0). The code rides after a "#" so it never
-    reaches a server log; the person chooses their own password with it."""
+    """An account invitation, for owners (1.41.0) and the management roles
+    (1.47.2). The code rides after a "#" so it never reaches a server log;
+    the person chooses their own password with it."""
     account = user.email or ""
     link = f"{settings.APP_URL.rstrip('/')}/activate#account={quote(account)}&code={quote(code)}"
-    send(db, account, "Your Green Buffet owner account", (
-        f"Hello {user.name},\n\n{made_by} has set up an owner account for you at The Green Buffet.\n\n"
+    label = (user.role.label if user.role else "staff").lower()
+    article = "an" if label[:1] in "aeiou" else "a"
+    send(db, account, f"Your Green Buffet {label} account", (
+        f"Hello {user.name},\n\n{made_by} has set up {article} {label} account for you at The Green Buffet.\n\n"
         f"Open this link to choose your own password (it works once, for {hours} hours):\n{link}\n\n"
         "Nobody else knows or will ever be told your password. After this, signing in also asks for a "
         "code sent to this address.\n\nIf you did not expect this, ignore this email and tell the restaurant."),

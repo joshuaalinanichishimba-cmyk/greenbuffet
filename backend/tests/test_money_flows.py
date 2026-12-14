@@ -13,7 +13,7 @@ import uuid
 import pytest
 import requests
 
-from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
+from testenv import BASE, OWNER, temporary_password  # noqa: E402  (isolated test API and synthetic owner)
 
 
 def api(method, path, token=None, key=False, **kwargs):
@@ -37,7 +37,7 @@ def make_user(owner, role):
     if role == "owner":     # invited by email since 1.41.0
         from test_connectivity_owner import activate_invited_owner
         return {"email": email, "id": r.json()["id"], **activate_invited_owner(email, since)}
-    temp = r.json()["temporary_password"]
+    temp = temporary_password(r.json(), owner)
     token = login(email, temp)
     new_password = "Kp-" + uuid.uuid4().hex[:12]
     r = api("POST", "/auth/change-password", token, json={"current_password": temp, "new_password": new_password})

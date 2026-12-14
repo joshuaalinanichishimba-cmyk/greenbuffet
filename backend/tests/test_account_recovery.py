@@ -22,7 +22,7 @@ from app.core.database import SessionLocal
 from app.models.access import EmailChallenge, User
 from app.services.email import _hash
 
-from testenv import BASE, OWNER, OWNER2  # noqa: E402
+from testenv import BASE, OWNER, OWNER2, temporary_password  # noqa: E402
 
 
 def api(method, path, token=None, **kw):
@@ -47,8 +47,9 @@ def make_user(owner, role="cashier"):
     assert r.status_code in (200, 201), r.text
     body = r.json()
     password = "Recover-" + uuid.uuid4().hex[:10]
-    t = login(email, body["temporary_password"])["token"]
-    assert api("POST", "/auth/change-password", t, json={"current_password": body["temporary_password"],
+    temp = temporary_password(body, owner)
+    t = login(email, temp)["token"]
+    assert api("POST", "/auth/change-password", t, json={"current_password": temp,
                                                   "new_password": password}).status_code == 200
     with SessionLocal() as db:
         db.execute(update(User).where(User.id == body["id"]).values(email_verified_at=datetime.now(timezone.utc)))

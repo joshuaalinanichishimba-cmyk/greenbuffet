@@ -18,7 +18,7 @@ from app.models.ops import RepairRun
 from app.models.sales import Order
 from app.services.ops import clean
 
-from testenv import BASE, OWNER  # noqa: E402  (isolated test API and synthetic owner)
+from testenv import BASE, OWNER, temporary_password  # noqa: E402  (isolated test API and synthetic owner)
 
 
 def api(method, path, token=None, key=False, **kwargs):
@@ -38,7 +38,7 @@ def make_user(owner, role):
     email = f"{role}-{uuid.uuid4().hex[:6]}@test.zm"
     r = api("POST", "/admin/users", owner, json={"name": f"Test {role} {uuid.uuid4().hex[:4]}", "email": email, "role_id": role})
     assert r.status_code in (200, 201), r.text
-    temp = r.json()["temporary_password"]
+    temp = temporary_password(r.json(), owner)
     token = login(email, temp)
     password = "Kp-" + uuid.uuid4().hex[:12]
     r = api("POST", "/auth/change-password", token, json={"current_password": temp, "new_password": password})

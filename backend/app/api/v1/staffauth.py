@@ -406,13 +406,14 @@ def activate(body: ActivateIn, request: Request, response: Response, db: Session
     for req in db.scalars(select(HelpRequest).where(HelpRequest.user_id == user.id, HelpRequest.status == "open")).all():
         req.status, req.handled_by, req.handled_at = "done", "access code used", _now()
     record(db, user.name, "security",
-           "Owner account activated from the email invitation" if user.role_id == "owner" and emailed
+           f"{user.role.label} account activated from the email invitation" if emailed
            else "Account activated with a temporary password" if temp_password
            else "Account activated with an access code",
            "password chosen" + (" and PIN set" if body.pin else "") + (", email confirmed" if emailed else ""),
            user.id)
-    if user.role_id == "owner":
-        notify_owners(db, "account_created", f"{user.name} activated their owner account",
+    from app.services.accounts import PRIVILEGED as _INVITED
+    if user.role_id in _INVITED and emailed:
+        notify_owners(db, "account_created", f"{user.name} activated their {user.role.label.lower()} account",
                       f"{user.name} chose their own password from the emailed invitation.", "/team",
                       level="warn", exclude=user.id)
     db.flush()
