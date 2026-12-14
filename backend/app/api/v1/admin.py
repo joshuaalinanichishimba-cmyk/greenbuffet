@@ -608,14 +608,27 @@ def reset_password(user_id: str, db: Session = Depends(get_db), user: User = Dep
     target = db.get(User, user_id)
     if not target:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found.")
-    # A temporary password chosen for someone else is a way into their
-    # account. Between the two owners that would let one take over the other,
-    # so an owner who has lost their password uses the emailed link, or
-    # scripts\reset-owner.ps1 on the server computer, which is recorded.
+    # Another owner may request recovery, but never choose their password,
+    # obtain the reset token, or terminate their sessions before redemption.
     if target.role_id == "owner" and target.id != user.id:
-        raise HTTPException(status.HTTP_409_CONFLICT,
-                            "One owner cannot set a password for the other. They can use Forgot your password on "
-                            "the sign-in screen, or scripts\\reset-owner.ps1 on the server computer.")
+        if user.role_id != "owner":
+            raise HTTPException(status.HTTP_403_FORBIDDEN, "Only an owner can request another owner's recovery email.")
+        if not target.is_active or not target.email or "@" not in target.email:
+            raise HTTPException(status.HTTP_409_CONFLICT, "The owner must have an active account with a registered email address.")
+        if not mail.configured():
+            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Email delivery is not configured.")
+        try:
+            _, token = mail.issue(db, target, "reset", target.email, link=True)
+            mail.send_reset(db, target, token)
+        except mail.TooSoon:
+            db.rollback()
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "A reset email was requested recently. Please use the latest email or try again later.")
+        except mail.EmailNotSent:
+            db.rollback()
+            raise HTTPException(status.HTTP_502_BAD_GATEWAY, "The reset email could not be sent. No password was changed.")
+        record(db, user.name, "security", "Owner recovery email requested", target.name, target.id)
+        db.commit()
+        return PasswordResetOut(user=_user_out(target), sent_to=mail.mask(target.email), sent="reset link")
     if target.role_id in INVITED_ROLES and target.id != user.id:
         return _reset_by_email(db, user, target)
     temporary = generate_temp_password()
