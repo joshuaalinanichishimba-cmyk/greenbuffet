@@ -274,15 +274,21 @@ async function act(path: string, body?: unknown, done?: string) {
   }
 }
 async function resetPassword() {
-  if (!profile.value) return
+  if (!profile.value || busy.value) return
+  const target = profile.value
+  const ownerRecovery = target.role_id === 'owner'
+  if (ownerRecovery && !window.confirm(`Send a secure password reset link to ${target.name}'s registered email? Their password stays unchanged until they use the link.`)) return
   busy.value = true
+  error.value = ''
+  notice.value = ''
   try {
-    const r = await api.resetUserPassword(profile.value.id)
-    if (r.temporary_password) tempPassword.value = r.temporary_password
-    else notice.value = `A password ${r.sent ?? 'reset link'} went to ${r.sent_to}. Nothing is shown here: ${profile.value.name} opens the email and chooses their own password. Their old password and devices are switched off.`
+    const r = await api.resetUserPassword(target.id)
     await load()
+    if (r.temporary_password) tempPassword.value = r.temporary_password
+    else if (ownerRecovery) notice.value = `Password reset link sent to ${r.sent_to}. ${target.name} can choose their own password using the email. Their current password and sessions remain unchanged until they complete the reset.`
+    else notice.value = `A password ${r.sent ?? 'reset link'} was sent to ${r.sent_to}. ${target.name} can choose their own password using the email.`
   } catch (e) {
-    fail(e, 'Could not reset the password.')
+    fail(e, 'Could not send the password recovery request.')
   } finally {
     busy.value = false
   }
@@ -616,7 +622,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
         </div>
         <div v-if="!isMe" class="acts">
           <button v-if="profile.can.edit_details && !other.open" class="btn btn-primary btn-sm" :disabled="busy" @click="startOther"><Icon name="user" :size="16" /> Edit details</button>
-          <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Reset password</button>
+          <button v-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">{{ profile.role_id === 'owner' ? 'Send password reset email' : 'Reset password' }}</button>
           <button v-if="profile.can.suspend" class="btn btn-danger btn-sm" :disabled="busy" @click="asking = 'suspend'">Suspend</button>
           <button v-if="profile.can.restore" class="btn btn-primary btn-sm" :disabled="busy" @click="act('restore', undefined, 'Access restored.')">Restore access</button>
           <button v-if="profile.can.archive" class="btn btn-ghost btn-sm" :disabled="busy" @click="asking = 'archive'">Remove account</button>
@@ -1103,7 +1109,7 @@ const variance = (v: number | null) => (v === null ? 'Open' : v === 0 ? 'Exact' 
           <div class="card-head"><h3>Password</h3></div>
           <p class="muted">Changing the password signs out every other device.</p>
           <RouterLink v-if="isMe" to="/change-password" class="btn btn-outline btn-sm">Change password</RouterLink>
-          <button v-else-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">Give a temporary password</button>
+          <button v-else-if="profile.can.reset_password" class="btn btn-outline btn-sm" :disabled="busy" @click="resetPassword">{{ profile.role_id === 'owner' ? 'Send password reset email' : 'Reset password' }}</button>
         </div>
 
         <SignInMethods v-if="isMe" />
