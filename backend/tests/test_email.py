@@ -342,13 +342,28 @@ def test_a_sign_in_code_is_not_a_reset_link(owner):
     assert api("POST", "/auth/password/reset", json={"token": "1" * 20, "new_password": "Kp-" + uuid.uuid4().hex[:12]}).status_code == 400
 
 
-def test_one_owner_cannot_set_the_others_password():
+def test_one_owner_can_request_email_but_cannot_set_the_others_password():
     from testenv import OWNER2
-    a = login(OWNER["email"], OWNER["password"])["token"]
+    auth = login(OWNER["email"], OWNER["password"])
+    if auth.get("needs_code"):
+        auth = api("POST", "/auth/login/code", json={"ticket": auth["ticket"],
+                   "code": code_in(OWNER["email"])}).json()
+    a = auth["token"]
     with SessionLocal() as db:
         other = db.scalar(select(User).where(User.email == OWNER2["email"]))
-    r = api("POST", f"/admin/users/{other.id}/reset-password", a)
-    assert r.status_code == 409 and "Forgot your password" in r.json()["detail"]
+        uid = other.id
+        before = (other.password_hash, other.token_version, other.must_change_password)
+    r = api("POST", f"/admin/users/{uid}/reset-password", a)
+    assert r.status_code == 200, r.text
+    assert r.json()["sent"] == "reset link"
+    assert not r.json().get("temporary_password")
+    token = _reset_token(OWNER2["email"])
+    assert token not in r.text
+    with SessionLocal() as db:
+        other = db.get(User, uid)
+        assert (other.password_hash, other.token_version, other.must_change_password) == before
+    assert api("POST", f"/admin/users/{uid}/reset-password", a).status_code == 429
+
 
 
 def test_tokens_are_blanked_in_the_access_log():
